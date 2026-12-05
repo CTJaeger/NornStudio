@@ -110,6 +110,7 @@ const sidebars = $derived(sidebarModules());
 			<Main />
 		{:else}
 			<div class="welcome">
+				<img class="logo" src="/favicon.png" alt="" width="96" height="96" />
 				<h1>{t('shell.welcome')}</h1>
 				<p>{t('shell.welcomeHint')}</p>
 			</div>
@@ -188,6 +189,11 @@ const sidebars = $derived(sidebarModules());
 		height: 100%;
 		text-align: center;
 		color: var(--fg-muted);
+	}
+	.welcome .logo {
+		margin: 0 auto 12px;
+		border-radius: 18px;
+		display: block;
 	}
 	.welcome h1 {
 		font-size: 20px;

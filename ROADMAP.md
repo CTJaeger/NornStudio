@@ -80,6 +80,13 @@ them in **Settings → Modules**.
 - [ ] Chat panel: streaming responses, markdown rendering, model switcher per conversation
 - [ ] Conversation persistence (local storage, per project)
 - [ ] Token/cost awareness: per-response token counts, simple usage view
+- [ ] **Local-model slot & context awareness** (local LLMs like the gx10 box):
+      - detect the server's parallel-slot capacity where the backend exposes it
+        (llama.cpp `/props`, Ollama `num_parallel`, etc.)
+      - concurrency governor: our requests use at most **75% of the free slots**,
+        leaving headroom so other processes on the machine can run in parallel
+      - **status strip under the chat**: active model, slot usage (used/total/free),
+        context-token usage and the point at which compaction kicks in
 - [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
 
 ## Phase 1b — Local AI Tools Discovery (module `core.tools`)
