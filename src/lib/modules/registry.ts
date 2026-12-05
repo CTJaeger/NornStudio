@@ -43,7 +43,12 @@ export function isActive(manifest: ModuleManifest): boolean {
 export function loadView(manifest: ModuleManifest): Promise<{ component: unknown }> {
 	let pending = loadedViews.get(manifest.id);
 	if (!pending) {
-		pending = manifest.load();
+		pending = manifest.load().catch((err: unknown) => {
+			// Never cache a failed load: a transient error (or a bad module)
+			// must not permanently kill the module for the session.
+			loadedViews.delete(manifest.id);
+			throw err;
+		});
 		loadedViews.set(manifest.id, pending);
 	}
 	return pending;

@@ -8,7 +8,7 @@
  * reporting, and a Mod+S save binding. Callers should key this component on
  * the open file path so switching tabs remounts it with the new document.
  */
-import { onDestroy } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
@@ -63,6 +63,11 @@ function languageExtension(name: string): Extension {
 function build(): void {
 	if (!host) return;
 	view?.destroy();
+	// `doc` must NOT be an effect dependency here: reading it reactively would
+	// re-run this effect on every keystroke (onChange -> store -> prop -> effect),
+	// tearing down the editor mid-typing and reversing input. The initial document
+	// is captured untracked; later external changes go through the sync effect.
+	const initialDoc = untrack(() => doc);
 	const extensions: Extension[] = [
 		basicSetup,
 		languageExtension(filename),
@@ -83,17 +88,28 @@ function build(): void {
 		])
 	];
 	view = new EditorView({
-		state: EditorState.create({ doc, extensions }),
+		state: EditorState.create({ doc: initialDoc, extensions }),
 		parent: host
 	});
 }
 
 // One reactive build path: runs after mount (host bound) and again whenever
-// the resolved theme flips.
+// the resolved theme flips. `doc` is read untracked inside build().
 $effect(() => {
 	const theme = settings.resolvedTheme;
 	void theme;
 	build();
+});
+
+// External document changes (e.g. a future reload-from-disk) replace the CM6
+// content only when it actually differs, so the onChange -> store -> prop loop
+// settles without dispatching.
+$effect(() => {
+	const d = doc;
+	const v = view;
+	if (v && d !== v.state.doc.toString()) {
+		v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: d } });
+	}
 });
 
 onDestroy(() => view?.destroy());

@@ -9,7 +9,7 @@
  */
 import { onMount, type Component } from 'svelte';
 import '../lib/modules/builtin';
-import { sidebarModules, allModules, loadView } from '../lib/modules/registry';
+import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
@@ -32,23 +32,39 @@ $effect(() => {
 		sidebarComponent = null;
 		return;
 	}
-	void loadView(mod).then((v) => {
-		if (token === sidebarToken) sidebarComponent = v.component as Component;
-	});
+	void loadView(mod)
+		.then((v) => {
+			if (token === sidebarToken) sidebarComponent = v.component as Component;
+		})
+		.catch((err: unknown) => {
+			if (token === sidebarToken) {
+				sidebarComponent = null;
+				ui.statusMessage = `module failed to load: ${mod.id} — ${String(err)}`;
+			}
+		});
 });
 
 let mainToken = 0;
 $effect(() => {
 	const id = ui.mainView;
-	const mod = allModules().find((m) => m.id === id && m.surface === 'main');
+	// Activation applies to main-surface modules too (review finding C4):
+	// a deactivated module must not render even if something sets mainView.
+	const mod = allModules().find((m) => m.id === id && m.surface === 'main' && isActive(m));
 	const token = ++mainToken;
 	if (!mod) {
 		mainComponent = null;
 		return;
 	}
-	void loadView(mod).then((v) => {
-		if (token === mainToken) mainComponent = v.component as Component;
-	});
+	void loadView(mod)
+		.then((v) => {
+			if (token === mainToken) mainComponent = v.component as Component;
+		})
+		.catch((err: unknown) => {
+			if (token === mainToken) {
+				mainComponent = null;
+				ui.statusMessage = `module failed to load: ${mod.id} — ${String(err)}`;
+			}
+		});
 });
 
 const sidebars = $derived(sidebarModules());

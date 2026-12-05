@@ -11,6 +11,13 @@ export interface DirEntry {
 	name: string;
 	path: string;
 	is_dir: boolean;
+	is_symlink: boolean;
+}
+
+/** Directory listing with truncation flag (mirrors Rust `DirListing`). */
+export interface DirListing {
+	entries: DirEntry[];
+	truncated: boolean;
 }
 
 /** App identity for the status bar / about view. */
@@ -20,8 +27,8 @@ export interface AppInfo {
 }
 
 /** Lists one directory level; rejects invalid paths and >1000-entry dirs. */
-export function listDir(path: string): Promise<DirEntry[]> {
-	return invoke<DirEntry[]>('list_dir', { path });
+export function listDir(path: string): Promise<DirListing> {
+	return invoke<DirListing>('list_dir', { path });
 }
 
 /** Reads a text file (max 5 MiB, UTF-8); binary/oversized files are rejected. */

@@ -67,7 +67,8 @@ them in **Settings → Modules**.
 - [x] i18n scaffolding (EN first; structure ready for more locales)
 - [x] File explorer: open folder/workspace, tree view
 - [x] CodeMirror 6 editor tab: open file, syntax highlighting, dirty-state tracking
-- [ ] Packaging smoke test: `tauri build` produces a working artifact on this platform
+- [x] Packaging smoke test: `tauri build` produces a working artifact on this platform
+      (.deb 2.8 MB, .rpm, .AppImage 83 MB, pacman tar.gz — 2026-12-05)
 
 ## Phase 1 — Provider Registry & Chat (MVP core)
 
@@ -81,7 +82,32 @@ them in **Settings → Modules**.
 - [ ] Token/cost awareness: per-response token counts, simple usage view
 - [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
 
-## Phase 1b — Skills Module (model-agnostic context)
+## Phase 1b — Local AI Tools Discovery (module `core.tools`)
+
+Auto-discover AI tools running on the local machine or LAN and offer them to the
+environment with one click, so local capabilities (text, image, audio) are found
+and used naturally instead of hand-configured.
+
+- [ ] **Discovery scanner** (Rust): probe known endpoints for well-known tools —
+      Ollama (`/api/tags`), LM Studio (`/v1/models`), llama.cpp server
+      (`/v1/models`), ComfyUI (`/system_stats`), AUTOMATIC1111/Forge (`/sdapi/v1/options`),
+      Imagination Studio (`/api/state`) — plus a user-defined probe list
+- [ ] **Local AI Tools panel** (mirrors the familiar tools-picker UX): one row per
+      detected tool with live **Connected** status, the models it serves, an
+      **Open/Use** action, and a **+ Register Tool** button for custom endpoints
+      (name, base URL, API flavor)
+- [ ] Detected tools feed the provider bus directly: a discovered Ollama/llama.cpp/
+      LM Studio endpoint becomes a usable text provider; image/audio tools (ComfyUI,
+      A1111, Imagination Studio) register as *capability* providers for the
+      skills/agent layer (Phase 1b/3)
+- [ ] Re-scan on demand + optional background rescan (new tool appears without restart);
+      results cached with last-seen timestamps
+- [ ] Privacy: scanning is LAN-local only (no external telemetry); registered
+      endpoints/keys go through the OS keyring like all other providers
+- [ ] Security review of the scanner: probe timeouts, no request amplification,
+      user-confirmed registration of arbitrary URLs
+
+## Phase 1c — Skills Module (model-agnostic context)
 
 A module that lets users load **external Skills** — reusable instruction/capability
 packages — and use them with **whatever model is active**, cloud or local.
@@ -143,6 +169,34 @@ packages — and use them with **whatever model is active**, cloud or local.
 - [ ] Auto-update mechanism (Tauri updater)
 
 ---
+
+## Phase 0 Review Follow-ups (specialist review 2026-12-05 — scheduled, not blocking)
+
+Fixed in the review pass: C1/P1 (per-keystroke editor rebuild), S1/S2 (temp-file
+collision + permission loss on save), C2 (openFile duplicate/stale-tab race),
+C3 (symlinked dirs unreadable), C7 (lazy-load failures cached & stale view),
+S3 read-side (bounded reads via `take`), C8 (sorted cap + truncation flag),
+C10 (Windows path separators in tab names).
+
+Still open — schedule into Phase 1+:
+
+- [ ] S4: remove unused `opener:default` capability (live URL-open/reveal surface, zero users)
+- [ ] S5: replace `core:default`/`dialog:default` with narrow per-feature permissions
+- [ ] S7: symlink-loop guard when expanding trees on Windows (reparse points)
+- [ ] S8: IPC rate limiting / in-flight guard for rapid saves (global rule §5C)
+- [ ] S9: external-change detection before save (last-writer-wins today)
+- [ ] S10: rename app identifier away from `dev.` prefix before first ship (config dir + updater)
+- [ ] C5: apply theme before first paint (module-scope init) — kills dark-mode white flash
+- [ ] C6: confirm (or refuse) closing dirty tabs; window-close guard
+- [ ] C9: validate localStorage shape per field, not just version
+- [ ] C11/C12: status message dismiss + correct close tooltip
+- [ ] C13: extension sniffing for dotfiles/Makefile/multi-suffix names
+- [ ] C14: guard `persist()` against QuotaExceededError
+- [ ] C15: shell reads the settings icon from the manifest instead of duplicating it
+- [ ] P2: virtualize explorer tree (1000-row directories stall)
+- [ ] P3: debounce settings persistence (~250 ms)
+- [ ] P4: apply CM6 theme via `EditorView.theme()` (no rebuild on theme flip)
+- [ ] P5: async fs commands (`spawn_blocking`) for slow network filesystems
 
 ## Working Agreements
 

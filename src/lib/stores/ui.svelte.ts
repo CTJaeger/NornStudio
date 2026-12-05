@@ -37,12 +37,23 @@ class UiStore {
 	tabs = $state<EditorTab[]>([]);
 	activeTabPath = $state<string | null>(null);
 	statusMessage = $state<string | null>(null);
+	/** In-flight file reads, keyed by path (duplicate-open guard). */
+	private opening = new Map<string, Promise<void>>();
+	/** Monotonic request counter so the latest open click wins (C2). */
+	private openSeq = 0;
 
 	get activeTab(): EditorTab | undefined {
 		return this.tabs.find((tab) => tab.path === this.activeTabPath);
 	}
 
-	/** Opens (or focuses) a file tab and switches the main area to the editor. */
+	/**
+	 * Opens (or focuses) a file tab and switches the main area to the editor.
+	 *
+	 * Race guards (review finding C2): an in-flight map prevents a double
+	 * click from starting two reads of the same path and appending duplicate
+	 * tabs; a request sequence makes the *latest* click win, so a slow read
+	 * for an earlier click cannot steal focus back.
+	 */
 	async openFile(path: string): Promise<void> {
 		const existing = this.tabs.find((tab) => tab.path === path);
 		if (existing) {
@@ -50,15 +61,30 @@ class UiStore {
 			this.mainView = 'core.editor';
 			return;
 		}
-		try {
-			const content = await readTextFile(path);
-			const name = path.split('/').pop() ?? path;
-			this.tabs = [...this.tabs, { path, name, content, dirty: false }];
-			this.activeTabPath = path;
-			this.mainView = 'core.editor';
-		} catch (err) {
-			this.statusMessage = String(err);
+		const seq = ++this.openSeq;
+		let pending = this.opening.get(path);
+		if (!pending) {
+			pending = (async () => {
+				try {
+					const content = await readTextFile(path);
+					// Re-check after the await: a concurrent open may have won.
+					if (!this.tabs.some((tab) => tab.path === path)) {
+						const name = path.split(/[/\\]/).pop() ?? path;
+						this.tabs = [...this.tabs, { path, name, content, dirty: false }];
+					}
+					if (seq === this.openSeq) {
+						this.activeTabPath = path;
+						this.mainView = 'core.editor';
+					}
+				} catch (err) {
+					this.statusMessage = String(err);
+				} finally {
+					this.opening.delete(path);
+				}
+			})();
+			this.opening.set(path, pending);
 		}
+		await pending;
 	}
 
 	closeTab(path: string): void {
@@ -99,14 +125,15 @@ class UiStore {
 	async openWorkspace(path: string): Promise<void> {
 		this.workspacePath = path;
 		const name = path.split('/').filter(Boolean).pop() ?? path;
-		this.rootNode = {
-			entry: { name, path, is_dir: true },
+		const root: TreeNode = {
+			entry: { name, path, is_dir: true, is_symlink: false },
 			expanded: true,
 			children: null,
 			loading: true,
 			error: null
 		};
-		await this.loadChildren(this.rootNode);
+		this.rootNode = root;
+		await this.loadChildren(root);
 	}
 
 	/** Loads one directory level into a node (first expansion or refresh). */
@@ -114,7 +141,7 @@ class UiStore {
 		node.loading = true;
 		node.error = null;
 		try {
-			const entries = await listDir(node.entry.path);
+			const { entries, truncated } = await listDir(node.entry.path);
 			node.children = entries.map((entry) => ({
 				entry,
 				expanded: false,
@@ -122,6 +149,9 @@ class UiStore {
 				loading: false,
 				error: null
 			}));
+			if (truncated) {
+				this.statusMessage = `directory truncated at 1000 entries: ${node.entry.path}`;
+			}
 		} catch (err) {
 			node.error = String(err);
 		}
