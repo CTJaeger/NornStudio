@@ -81,6 +81,37 @@ them in **Settings → Modules**.
 - [ ] Token/cost awareness: per-response token counts, simple usage view
 - [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
 
+## Phase 1b — Skills Module (model-agnostic context)
+
+A module that lets users load **external Skills** — reusable instruction/capability
+packages — and use them with **whatever model is active**, cloud or local.
+
+- [ ] Skill format: Markdown file with YAML frontmatter (`name`, `description`,
+      optional `group`/`tags`); a skill may also be a directory containing `SKILL.md`
+- [ ] Skill sources: user adds **directories** (scanned for skill files) or **single
+      files**; sources managed in the module's settings (schema-driven list)
+- [ ] **Library layout (main-area view):** skill library with a group navigation rail
+      (left) and the skill list (right) — built for overview, not a flat dump
+- [ ] **Topic groups:** skills are grouped by topic; group comes from the frontmatter
+      `group` field, falling back to the containing folder name (so `skills/writing/*.md`
+      groups as "writing"); an "Ungrouped" bucket catches the rest. Groups are
+      collapsible, show active/total counts, and can be **toggled as a whole**
+      (enable/disable all skills in a group) in addition to per-skill toggles
+- [ ] Library extras: search/filter by name+description, per-skill preview pane,
+      sort by group/name
+- [ ] Registry: per-skill **activate/deactivate toggle** (persisted); disabled skills
+      never reach a model
+- [ ] **Deletion sync:** on rescan (manual button + automatic on app start; FS-watcher
+      via `notify` crate later), skills whose source file no longer exists are removed
+      from the registry automatically — no stale entries
+- [ ] Model-agnostic delivery: enabled skills are exposed to the provider bus and
+      injected into the active model's context (system-prompt section or skill tool
+      call) — identical behavior for Claude/OpenAI/Gemini/Ollama/local
+- [ ] UI: module `core.skills` — main-area library view (group rail + list + preview),
+      add-directory / add-file buttons, rescan; activity-bar entry opens it
+- [ ] Rust: `commands/skills.rs` (scan, frontmatter parse, source management) with the
+      same path-validation + size-cap posture as `commands/fs.rs`
+
 ## Phase 2 — GitHub Integration
 
 - [ ] GitHub auth (PAT or `gh` CLI credential reuse; keyring-stored)
