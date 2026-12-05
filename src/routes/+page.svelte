@@ -4,8 +4,8 @@
  *
  * Everything visible here is driven by the module registry: the activity bar
  * lists active sidebar modules, the sidebar and main areas render the lazy
- * views of the selected modules. The scaffold demo page was replaced by this
- * shell; no feature logic is hardcoded beyond the settings entry point.
+ * views of the selected modules. Chat and Settings have fixed activity-bar
+ * entry points; all other feature logic stays in modules.
  */
 import { onMount, type Component } from 'svelte';
 import '../lib/modules/builtin';
@@ -84,6 +84,17 @@ const sidebars = $derived(sidebarModules());
 			</button>
 		{/each}
 		<span class="spacer"></span>
+		<!-- Chat-first core: chat is a main-surface module with a fixed entry
+		     point in the activity bar (same pattern as Settings). -->
+		<button
+			class:active={ui.mainView === 'core.chat'}
+			title={t('chat.title')}
+			onclick={() => (ui.mainView = ui.mainView === 'core.chat' ? null : 'core.chat')}
+		>
+			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
+				<path d="M4 4h16v12H8l-4 4V4z" />
+			</svg>
+		</button>
 		<button
 			class:active={ui.mainView === 'core.settings'}
 			title={t('shell.settings')}

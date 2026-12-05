@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 1 chat core: provider bus in Rust (OpenAI-compatible incl. Ollama/
+  llama.cpp/LM Studio, Anthropic, Gemini) with SSE streaming; streaming chat
+  view with sanitized markdown (marked + DOMPurify), stop/cancel, and local
+  image thumbnails opening the built-in viewer.
+- Secret storage: OS keyring primary, `age`-encrypted vault fallback with
+  master-password unlock (scrypt, armored file, 0600); keys never reach the
+  frontend or logs.
+- Provider manager: add/edit/delete providers, connection test (model list),
+  per-provider key entry with vault-unlock prompt.
+- Local-slot concurrency governor: at most 75% of a backend's configured
+  parallel slots for our streams; status strip under the chat shows model,
+  slot usage, governor cap, context-token estimate and a compaction hint.
+- Conversation persistence (bounded local history) and chat entry point in
+  the activity bar (chat is a main-surface module).
+
 - Tauri 2 + SvelteKit 3 + TypeScript app shell ("AI Studio"), single-binary
   desktop app for Windows/macOS/Linux.
 - Module contract v0: manifest format, registry, lazy view loading, and a

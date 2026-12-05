@@ -72,25 +72,30 @@ them in **Settings → Modules**.
 
 ## Phase 1 — Provider Registry & Chat (MVP core)
 
-- [ ] Provider bus abstraction in Rust: unified streaming chat interface (SSE/WebSocket);
-      each provider ships as a bundled module using the module contract
-- [ ] Providers: Anthropic (Claude), OpenAI, Google (Gemini), Ollama, generic OpenAI-compatible base URL (covers llama.cpp, LM Studio, remote hosts like gx10)
-- [ ] API key storage in OS keyring; provider config UI (add/edit/test connection)
-- [ ] Connection health check per provider (ping/list models)
-- [ ] Chat panel: streaming responses, markdown rendering, model switcher per conversation
-- [ ] Conversation persistence (local storage, per project)
+- [x] Provider bus abstraction in Rust: unified streaming chat interface (SSE);
+      wire protocols ship as Rust modules (`providers/{openai_compat,anthropic,gemini}`)
+- [x] Providers: Anthropic (Claude), Google (Gemini), generic OpenAI-compatible base URL
+      (covers OpenAI, Ollama, llama.cpp, LM Studio, remote hosts like gx10)
+- [x] API key storage: OS keyring primary, `age`-encrypted vault fallback (master password);
+      provider config UI (add/edit/delete/test connection, key entry)
+- [x] Connection health check per provider (list models via stored key)
+- [x] Chat panel (main surface): streaming responses, sanitized markdown rendering,
+      per-conversation provider/model
+- [x] Conversation persistence (local storage, bounded history)
 - [ ] In-chat images: generated/received images render as **thumbnails** in the
       conversation; clicking one opens the built-in viewer (`core.imageviewer`,
       already shipped) at full size with zoom — users never leave the studio
       to look at an image
-- [ ] Token/cost awareness: per-response token counts, simple usage view
+- [x] Token awareness: per-response token counts (when the backend reports them),
+      usage shown in the status strip
 - [ ] **Local-model slot & context awareness** (local LLMs like the gx10 box):
-      - detect the server's parallel-slot capacity where the backend exposes it
-        (llama.cpp `/props`, Ollama `num_parallel`, etc.)
-      - concurrency governor: our requests use at most **75% of the free slots**,
-        leaving headroom so other processes on the machine can run in parallel
-      - **status strip under the chat**: active model, slot usage (used/total/free),
-        context-token usage and the point at which compaction kicks in
+      - [ ] detect the server's parallel-slot capacity where the backend exposes it
+        (llama.cpp `/props`, Ollama `num_parallel`, etc.) — for now configured
+        per provider (`slots_total`)
+      - [x] concurrency governor: our requests use at most **75% of the configured
+        slots**, leaving headroom so other processes can run in parallel
+      - [x] **status strip under the chat**: active model, slot usage (in-flight/total),
+        governor cap, context-token estimate and a compaction hint
 - [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
 
 ## Phase 1b — Local AI Tools Discovery (module `core.tools`)

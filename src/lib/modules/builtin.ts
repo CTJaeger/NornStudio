@@ -32,8 +32,10 @@ registerModule({
 	id: 'core.chat',
 	name: 'Chat',
 	version: '0.1.0',
-	description: 'Multi-provider AI chat (Phase 1: provider registry + streaming).',
-	surface: 'sidebar',
+	description: 'Multi-provider AI chat with streaming, key vault and slot governor.',
+	// Chat-first core: the conversation lives in the main area, opened from
+	// the activity bar (like Settings), not squeezed into the sidebar.
+	surface: 'main',
 	icon: ICON_CHAT,
 	defaultActive: true,
 	settingsSchema: [],
