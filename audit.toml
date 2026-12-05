@@ -9,8 +9,11 @@
 ignore = [
     # --- Unmaintained (informational, no known exploit) ---
 
-    # RUSTSEC-2026-0543: chrono unmaintained. Transitive dep of Tauri's stack;
-    # no drop-in replacement announced. Re-check on every Tauri update.
+    # RUSTSEC-2026-0543: chrono unmaintained (all versions affected). Enters
+    # ONLY via Tauri's own build chain: tauri-build -> tauri-utils ->
+    # serde_with[chrono]; not fixable at our layer (transitive feature).
+    # User-approved allowance 2026-12-05. RE-CHECK: remove this entry as soon
+    # as a Tauri update drops chrono (verify with: cargo tree -i chrono).
     "RUSTSEC-2026-0543",
 
     # RUSTSEC-2026-0370/0371/0372: zvariant / zbus_names / zvariant_derive
