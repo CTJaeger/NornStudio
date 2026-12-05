@@ -5,6 +5,7 @@
 //! was replaced by the real command modules, not merely deleted.
 
 mod commands;
+mod providers;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -13,12 +14,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // Remembers window size/position across sessions (user request 2026-12-05).
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        .manage(commands::chat::ChatState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_info,
             commands::fs::list_dir,
             commands::fs::read_text_file,
             commands::fs::read_image_file,
-            commands::fs::write_text_file
+            commands::fs::write_text_file,
+            commands::keys::key_status,
+            commands::keys::vault_unlock,
+            commands::keys::vault_lock,
+            commands::keys::key_save,
+            commands::keys::key_get,
+            commands::keys::key_delete,
+            commands::chat::chat_stream,
+            commands::chat::chat_cancel,
+            commands::chat::chat_status,
+            commands::chat::provider_models_with_key
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

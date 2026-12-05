@@ -5,4 +5,6 @@
 //! its own input-validation and failure behaviour.
 
 pub mod app;
+pub mod chat;
 pub mod fs;
+pub mod keys;

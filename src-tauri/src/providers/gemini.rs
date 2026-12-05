@@ -1,0 +1,133 @@
+//! Google Gemini generateContent (streaming SSE).
+//!
+//! The key is sent via the `x-goog-api-key` header — never as a URL query
+//! parameter, so it cannot leak into logs or error strings.
+
+use super::{sse::SseReader, ChatEvent, ChatMessage, ProviderConfig};
+
+fn base(config: &ProviderConfig) -> String {
+    config
+        .base_url
+        .clone()
+        .unwrap_or_else(|| super::default_base_url(config.kind).to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))
+}
+
+/// Maps our roles to Gemini's `user` / `model` role names.
+fn gemini_role(role: &str) -> &'static str {
+    match role {
+        "assistant" => "model",
+        _ => "user",
+    }
+}
+
+pub async fn stream(
+    config: &ProviderConfig,
+    api_key: Option<&str>,
+    messages: &[ChatMessage],
+    on_event: &(dyn Fn(ChatEvent) + Send + Sync),
+) -> Result<(), String> {
+    let key = api_key.ok_or("Gemini provider requires an API key")?;
+    let client = client()?;
+    let contents: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "role": gemini_role(&m.role),
+                "parts": [{ "text": m.content }],
+            })
+        })
+        .collect();
+    let body = serde_json::json!({ "contents": contents });
+    let url = format!(
+        "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+        base(config),
+        config.model
+    );
+    let response = client
+        .post(&url)
+        .header("x-goog-api-key", key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("backend returned {status}: {text}"));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut reader = SseReader::new();
+    let mut usage = None;
+
+    use futures_util::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("stream interrupted: {e}"))?;
+        for payload in reader.push(&chunk)? {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+                continue;
+            };
+            if let Some(u) = value.get("usageMetadata").filter(|u| !u.is_null()) {
+                usage = Some(super::Usage {
+                    input_tokens: u.get("promptTokenCount").and_then(|v| v.as_u64()),
+                    output_tokens: u.get("candidatesTokenCount").and_then(|v| v.as_u64()),
+                });
+            }
+            let Some(parts) = value
+                .get("candidates")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.as_array())
+            else {
+                continue;
+            };
+            for part in parts {
+                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                    on_event(ChatEvent::Delta { text: text.to_string() });
+                }
+            }
+        }
+    }
+    on_event(ChatEvent::Done { usage });
+    Ok(())
+}
+
+pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
+    let key = api_key.ok_or("Gemini provider requires an API key")?;
+    let client = client()?;
+    let response = client
+        .get(format!("{}/v1beta/models", base(config)))
+        .header("x-goog-api-key", key)
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("backend returned {status}: {text}"));
+    }
+    let value: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("invalid model list: {e}"))?;
+    Ok(value
+        .get("models")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("name").and_then(|v| v.as_str()))
+                .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
+                .collect()
+        })
+        .unwrap_or_default())
+}

@@ -1,0 +1,139 @@
+//! Chat streaming commands: dispatch into the provider bus, emit events to
+//! the frontend, and enforce the local-slot concurrency governor.
+//!
+//! Governor rule (user request 2026-12-05): when a backend reports (or the
+//! user configures) its parallel-slot capacity, AI Studio uses at most 75% of
+//! it for our own streams, leaving headroom for other processes on the same
+//! machine (typical for local LLM servers like the gx10 box).
+//!
+//! Secrets are fetched here from the key store (commands/keys.rs) inside Rust;
+//! the frontend never handles raw API keys in chat payloads.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use tauri::{Emitter, State};
+
+use crate::commands::keys;
+use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
+
+/// Shared state for in-flight streams and cancellation handles.
+#[derive(Default)]
+pub struct ChatState {
+    /// provider id -> in-flight stream count
+    inflight: Arc<Mutex<HashMap<String, u32>>>,
+    /// channel -> join handle of the running stream task
+    cancels: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+}
+
+/// Slot capacity report for the status strip.
+#[derive(serde::Serialize)]
+pub struct ChatStatus {
+    /// Configured/detected parallel slots, if any.
+    pub slots_total: Option<u32>,
+    /// Our in-flight streams for this provider right now.
+    pub inflight: u32,
+    /// Governor cap: 75% of slots (min 1), or None when unlimited.
+    pub governor_cap: Option<u32>,
+}
+
+/// Governor cap for a capacity: 75%, at least 1 when capacity is known.
+pub fn governor_cap(slots_total: Option<u32>) -> Option<u32> {
+    slots_total.map(|total| ((total as f64) * 0.75).floor().max(1.0) as u32)
+}
+
+/// Streams a chat turn. Emits `chat://<channel>` events:
+/// `{type:"delta",text}` per token, `{type:"done",usage}`, `{type:"failed",message}`.
+#[tauri::command]
+pub async fn chat_stream(
+    app: tauri::AppHandle,
+    state: State<'_, ChatState>,
+    channel: String,
+    config: ProviderConfig,
+    messages: Vec<ChatMessage>,
+) -> Result<(), String> {
+    let inflight = state.inflight.clone();
+    let cancels = state.cancels.clone();
+
+    // Governor: reject (with a clear message) when we already use our share.
+    let cap = governor_cap(config.slots_total);
+    {
+        let mut map = inflight.lock().map_err(|_| "state lock poisoned".to_string())?;
+        let used = map.get(&config.id).copied().unwrap_or(0);
+        if let Some(cap) = cap && used >= cap {
+            return Err(format!(
+                "provider busy: {used}/{} slots in use, governor cap {cap} (75% of configured slots)",
+                config.slots_total.unwrap_or(0)
+            ));
+        }
+        *map.entry(config.id.clone()).or_insert(0) += 1;
+    }
+
+    let provider_id = config.id.clone();
+    let emit_channel = format!("chat://{channel}");
+    let app_for_task = app.clone();
+    let handle = tokio::spawn(async move {
+        let result = async {
+            let api_key = keys::read_secret(&app_for_task, &provider_id)?;
+            providers::stream_chat(&config, api_key.as_deref(), &messages, &|event| {
+                let _ = app_for_task.emit(&emit_channel, &event);
+            })
+            .await
+        }
+        .await;
+
+        // Release the slot no matter how the stream ended.
+        if let Ok(mut map) = inflight.lock()
+            && let Some(used) = map.get_mut(&provider_id)
+        {
+            *used = used.saturating_sub(1);
+        }
+        if let Err(message) = result {
+            let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
+        }
+    });
+
+    if let Ok(mut map) = cancels.lock() {
+        map.insert(channel, handle);
+    }
+    Ok(())
+}
+
+/// Aborts a running stream; the frontend shows the partial text as final.
+#[tauri::command]
+pub fn chat_cancel(state: State<'_, ChatState>, channel: String) -> Result<(), String> {
+    let handle = state
+        .cancels
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .remove(&channel);
+    if let Some(handle) = handle {
+        handle.abort();
+    }
+    Ok(())
+}
+
+/// Current slot usage + governor cap for one provider (status strip).
+#[tauri::command]
+pub fn chat_status(state: State<'_, ChatState>, config: ProviderConfig) -> ChatStatus {
+    let inflight = state
+        .inflight
+        .lock()
+        .map(|m| m.get(&config.id).copied().unwrap_or(0))
+        .unwrap_or(0);
+    ChatStatus {
+        slots_total: config.slots_total,
+        inflight,
+        governor_cap: governor_cap(config.slots_total),
+    }
+}
+
+/// Lists models for a provider, reading its secret from the key store.
+#[tauri::command]
+pub async fn provider_models_with_key(
+    app: tauri::AppHandle,
+    config: ProviderConfig,
+) -> Result<Vec<String>, String> {
+    let api_key = keys::read_secret(&app, &config.id)?;
+    providers::list_models(&config, api_key.as_deref()).await
+}
