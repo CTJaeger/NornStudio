@@ -138,6 +138,44 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 /// is then renamed over the target — so a crash mid-write cannot truncate the
 /// original, and saving `foo.aitmp`-named files cannot collide (review
 /// findings S1/S2). Same size cap as reading.
+/// Upper bound for binary (image) reads — larger than the text cap because
+/// cameras/renderers produce big PNGs, still bounded for webview memory.
+const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Reads an image/binary file as raw bytes (returned via `ipc::Response`,
+/// which crosses the bridge as an ArrayBuffer instead of a giant JSON array).
+///
+/// Fails on: invalid path, non-file target, or files above [`MAX_IMAGE_BYTES`].
+#[tauri::command]
+pub fn read_image_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let file = validate_path(&path)?;
+    let meta = fs::metadata(&file).map_err(|e| format!("cannot stat {}: {e}", file.display()))?;
+    if !meta.is_file() {
+        return Err(format!("not a file: {}", file.display()));
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "image too large ({} bytes > {MAX_IMAGE_BYTES} byte limit)",
+            meta.len()
+        ));
+    }
+    let mut handle =
+        fs::File::open(&file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    let mut buf: Vec<u8> = Vec::new();
+    handle
+        .by_ref()
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    if buf.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "image too large (> {MAX_IMAGE_BYTES} byte limit): {}",
+            file.display()
+        ));
+    }
+    Ok(tauri::ipc::Response::new(buf))
+}
+
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     let file = validate_path(&path)?;

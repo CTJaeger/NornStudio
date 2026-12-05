@@ -17,6 +17,7 @@ pub fn run() {
             commands::app::app_info,
             commands::fs::list_dir,
             commands::fs::read_text_file,
+            commands::fs::read_image_file,
             commands::fs::write_text_file
         ])
         .run(tauri::generate_context!())

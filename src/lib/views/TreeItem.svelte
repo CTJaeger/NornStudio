@@ -6,6 +6,7 @@
  */
 import type { TreeNode } from '../stores/ui.svelte';
 import { ui } from '../stores/ui.svelte';
+import { isImageName } from '../media';
 import TreeItem from './TreeItem.svelte';
 
 let { node, depth = 0 }: { node: TreeNode; depth?: number } = $props();
@@ -13,6 +14,9 @@ let { node, depth = 0 }: { node: TreeNode; depth?: number } = $props();
 function onClick(): void {
 	if (node.entry.is_dir) {
 		void ui.toggleNode(node);
+	} else if (isImageName(node.entry.name)) {
+		// Images go to the built-in viewer, not the text editor.
+		void ui.openImage(node.entry.path);
 	} else {
 		void ui.openFile(node.entry.path);
 	}

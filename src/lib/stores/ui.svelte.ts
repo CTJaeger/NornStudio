@@ -3,7 +3,8 @@
  * tabs. Not persisted (a future session-restore feature may persist the
  * workspace path; tabs are rebuilt from disk on demand).
  */
-import { listDir, readTextFile, writeTextFile, type DirEntry } from '../ipc';
+import { listDir, readImageFile, readTextFile, writeTextFile, type DirEntry } from '../ipc';
+import { mimeForName } from '../media';
 
 /** One open file in the editor. */
 export interface EditorTab {
@@ -25,6 +26,15 @@ export interface TreeNode {
 	error: string | null;
 }
 
+/** A binary file (image) shown in the built-in viewer. */
+export interface ImageDoc {
+	path: string;
+	name: string;
+	/** Blob URL; revoked when replaced. */
+	url: string;
+	size: number;
+}
+
 class UiStore {
 	/** Module id shown in the main area; null = welcome screen. */
 	mainView = $state<string | null>(null);
@@ -41,6 +51,25 @@ class UiStore {
 	private opening = new Map<string, Promise<void>>();
 	/** Monotonic request counter so the latest open click wins (C2). */
 	private openSeq = 0;
+	/** Image currently shown in the viewer, if any. */
+	image = $state<ImageDoc | null>(null);
+
+	/**
+	 * Opens an image in the built-in viewer as a blob URL (review-driven
+	 * feature: view images in-app, no external application).
+	 */
+	async openImage(path: string): Promise<void> {
+		try {
+			const buf = await readImageFile(path);
+			const name = path.split(/[/\\]/).pop() ?? path;
+			const url = URL.createObjectURL(new Blob([buf], { type: mimeForName(name) }));
+			if (this.image) URL.revokeObjectURL(this.image.url);
+			this.image = { path, name, url, size: buf.byteLength };
+			this.mainView = 'core.imageviewer';
+		} catch (err) {
+			this.statusMessage = String(err);
+		}
+	}
 
 	get activeTab(): EditorTab | undefined {
 		return this.tabs.find((tab) => tab.path === this.activeTabPath);

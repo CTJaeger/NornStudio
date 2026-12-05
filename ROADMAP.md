@@ -79,6 +79,10 @@ them in **Settings → Modules**.
 - [ ] Connection health check per provider (ping/list models)
 - [ ] Chat panel: streaming responses, markdown rendering, model switcher per conversation
 - [ ] Conversation persistence (local storage, per project)
+- [ ] In-chat images: generated/received images render as **thumbnails** in the
+      conversation; clicking one opens the built-in viewer (`core.imageviewer`,
+      already shipped) at full size with zoom — users never leave the studio
+      to look at an image
 - [ ] Token/cost awareness: per-response token counts, simple usage view
 - [ ] **Local-model slot & context awareness** (local LLMs like the gx10 box):
       - detect the server's parallel-slot capacity where the backend exposes it

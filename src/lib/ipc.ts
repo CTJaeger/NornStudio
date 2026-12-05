@@ -36,6 +36,14 @@ export function readTextFile(path: string): Promise<string> {
 	return invoke<string>('read_text_file', { path });
 }
 
+/**
+ * Reads an image/binary file as raw bytes. Tauri returns `ipc::Response`
+ * payloads as an ArrayBuffer, avoiding a JSON array of millions of numbers.
+ */
+export function readImageFile(path: string): Promise<ArrayBuffer> {
+	return invoke<ArrayBuffer>('read_image_file', { path });
+}
+
 /** Writes text back (atomic temp+rename); same size cap as reading. */
 export function writeTextFile(path: string, content: string): Promise<void> {
 	return invoke<void>('write_text_file', { path, content });
