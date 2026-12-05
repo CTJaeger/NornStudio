@@ -1,0 +1,17 @@
+# cargo audit configuration
+#
+# Allowed warnings: known upstream maintenance notices (not exploitable
+# vulnerabilities) with no available fix. Each entry is re-checked when
+# dependencies are updated; remove an entry as soon as upstream publishes a fix.
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (RUSTSEC-2026-0543). Transitive dependency of Tauri;
+    # no alternative announced. Re-check on every Tauri update.
+    "RUSTSEC-2026-0543",
+    # zbus_names / zvariant / zvariant_derive unmaintained (RUSTSEC-2026-0370..0372).
+    # Pulled in by Tauri's Linux (DBus) support; upstream Tauri must migrate first.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+]
