@@ -13,11 +13,6 @@ ignore = [
     # no drop-in replacement announced. Re-check on every Tauri update.
     "RUSTSEC-2026-0543",
 
-    # RUSTSEC-2024-0370: proc-macro-error unmaintained. Build-time proc-macro
-    # crate (compile-host only, never shipped in the binary). No runtime
-    # exposure; removal depends on upstream crates still pinning syn 1.x.
-    "RUSTSEC-2024-0370",
-
     # RUSTSEC-2026-0370/0371/0372: zvariant / zbus_names / zvariant_derive
     # merged into zbus 6.0 upstream. Pulled in by Tauri's Linux (DBus) stack;
     # Tauri must migrate first.
@@ -25,14 +20,9 @@ ignore = [
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
 
-    # --- Unsound ---
-
-    # RUSTSEC-2024-0429: unsoundness in glib::VariantStrIter (UB -> possible
-    # NULL-deref crash), glib 0.18.5. Fixed only in glib >= 0.20, which is
-    # incompatible with gtk 0.18 — the series Tauri's Linux webview stack
-    # (tao -> gtk 0.18) requires. Blocked upstream; cannot be fixed here.
-    # Our code never calls VariantStrIter (no D-Bus variant-string iteration
-    # in AI Studio). RE-CHECK: remove this entry as soon as Tauri upgrades to
-    # the gtk-rs 0.20/glib 0.20 stack.
-    "RUSTSEC-2024-0429",
+    # --- Resolved (kept as history) ---
+    # RUSTSEC-2024-0429 (glib unsoundness, fixed in glib >= 0.20): resolved
+    # 2026-12-05 by updating rustup stable to 1.100.1 and cargo-updating the
+    # GTK stack to gtk 0.19 / glib 0.22.11. Entry removed from the ignore
+    # list so a future regression would be flagged again.
 ]

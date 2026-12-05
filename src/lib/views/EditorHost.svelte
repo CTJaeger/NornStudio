@@ -1,0 +1,110 @@
+<script lang="ts">
+/**
+ * Main-area editor host: tab bar over a CodeMirror document. Registered as
+ * module `core.editor`. Tab switching remounts the editor via {#key} so each
+ * file gets a fresh CM6 state.
+ */
+import { ui } from '../stores/ui.svelte';
+import CodeEditor from '../components/CodeEditor.svelte';
+import { t } from '../i18n';
+
+const active = $derived(ui.activeTab);
+</script>
+
+<div class="editor-host">
+	{#if ui.tabs.length > 0}
+		<div class="tabbar" role="tablist">
+			{#each ui.tabs as tab (tab.path)}
+				<div class:active={tab.path === ui.activeTabPath} role="tab" class="tab">
+					<button
+						type="button"
+						class="tab-select"
+						onclick={() => (ui.activeTabPath = tab.path)}
+					>
+						<span class:dirty={tab.dirty}>{tab.name}</span>
+					</button>
+					<button
+						type="button"
+						class="close"
+						title={t('editor.unsaved')}
+						onclick={() => ui.closeTab(tab.path)}>×</button
+					>
+				</div>
+			{/each}
+		</div>
+
+		{#if active}
+			<div class="doc">
+				{#key active.path}
+					<CodeEditor
+						doc={active.content}
+						filename={active.name}
+						onChange={(doc) => ui.updateTabContent(active.path, doc)}
+						onSave={() => void ui.saveActiveTab()}
+					/>
+				{/key}
+			</div>
+		{/if}
+	{:else}
+		<p class="hint">{t('shell.welcomeHint')}</p>
+	{/if}
+</div>
+
+<style>
+	.editor-host {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+	}
+	.tabbar {
+		display: flex;
+		overflow-x: auto;
+		border-bottom: 1px solid var(--border);
+		background: var(--bg-panel);
+		flex-shrink: 0;
+	}
+	.tab {
+		display: flex;
+		align-items: center;
+		border-right: 1px solid var(--border);
+		color: var(--fg-muted);
+		font-size: 12px;
+		white-space: nowrap;
+	}
+	.tab.active {
+		background: var(--bg-main);
+		color: var(--fg);
+		box-shadow: inset 0 2px 0 var(--accent);
+	}
+	.tab .tab-select {
+		border: none;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		padding: 6px 4px 6px 10px;
+		cursor: pointer;
+	}
+	.tab .close {
+		border: none;
+		background: transparent;
+		color: inherit;
+		padding: 0 8px 0 4px;
+		cursor: pointer;
+		opacity: 0.5;
+	}
+	.tab .close:hover {
+		opacity: 1;
+	}
+	.tab .dirty {
+		font-style: italic;
+	}
+	.doc {
+		flex: 1;
+		min-height: 0;
+	}
+	.hint {
+		color: var(--fg-muted);
+		padding: 16px;
+		font-size: 13px;
+	}
+</style>

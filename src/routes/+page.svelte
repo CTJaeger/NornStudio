@@ -1,156 +1,202 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+/**
+ * App shell — the single page of the studio (v0).
+ *
+ * Everything visible here is driven by the module registry: the activity bar
+ * lists active sidebar modules, the sidebar and main areas render the lazy
+ * views of the selected modules. The scaffold demo page was replaced by this
+ * shell; no feature logic is hardcoded beyond the settings entry point.
+ */
+import { onMount, type Component } from 'svelte';
+import '../lib/modules/builtin';
+import { sidebarModules, allModules, loadView } from '../lib/modules/registry';
+import { ui } from '../lib/stores/ui.svelte';
+import { appInfo, type AppInfo } from '../lib/ipc';
+import { t } from '../lib/i18n';
 
-  let name = $state("");
-  let greetMsg = $state("");
+let info = $state<AppInfo | null>(null);
+let sidebarComponent = $state<Component | null>(null);
+let mainComponent = $state<Component | null>(null);
 
-  async function greet(event: Event) {
-    event.preventDefault();
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    greetMsg = await invoke("greet", { name });
-  }
+onMount(async () => {
+	info = await appInfo();
+});
+
+// Guard against out-of-order lazy loads when the user switches views fast.
+let sidebarToken = 0;
+$effect(() => {
+	const id = ui.sidebarView;
+	const mod = sidebarModules().find((m) => m.id === id);
+	const token = ++sidebarToken;
+	if (!mod) {
+		sidebarComponent = null;
+		return;
+	}
+	void loadView(mod).then((v) => {
+		if (token === sidebarToken) sidebarComponent = v.component as Component;
+	});
+});
+
+let mainToken = 0;
+$effect(() => {
+	const id = ui.mainView;
+	const mod = allModules().find((m) => m.id === id && m.surface === 'main');
+	const token = ++mainToken;
+	if (!mod) {
+		mainComponent = null;
+		return;
+	}
+	void loadView(mod).then((v) => {
+		if (token === mainToken) mainComponent = v.component as Component;
+	});
+});
+
+const sidebars = $derived(sidebarModules());
 </script>
 
-<main class="container">
-  <h1>Welcome to Tauri + Svelte</h1>
+<div class="shell">
+	<nav class="activity" aria-label="Activity bar">
+		{#each sidebars as mod (mod.id)}
+			<button
+				class:active={ui.sidebarView === mod.id}
+				title={mod.name}
+				onclick={() => (ui.sidebarView = ui.sidebarView === mod.id ? null : mod.id)}
+			>
+				<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
+					<path d={mod.icon} />
+				</svg>
+			</button>
+		{/each}
+		<span class="spacer"></span>
+		<button
+			class:active={ui.mainView === 'core.settings'}
+			title={t('shell.settings')}
+			onclick={() => (ui.mainView = ui.mainView === 'core.settings' ? null : 'core.settings')}
+		>
+			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
+				<path
+					d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.9 4a8.9 8.9 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a9 9 0 0 0-2-1.2L16 3h-4l-.4 2.6a9 9 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a8.9 8.9 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a9 9 0 0 0 2 1.2L12 21h4l.4-2.6a9 9 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"
+				/>
+			</svg>
+		</button>
+	</nav>
 
-  <div class="row">
-    <a href="https://vite.dev" target="_blank">
-      <img src="/vite.svg" class="logo vite" alt="Vite Logo" />
-    </a>
-    <a href="https://tauri.app" target="_blank">
-      <img src="/tauri.svg" class="logo tauri" alt="Tauri Logo" />
-    </a>
-    <a href="https://svelte.dev" target="_blank">
-      <img src="/svelte.svg" class="logo svelte-kit" alt="SvelteKit Logo" />
-    </a>
-  </div>
-  <p>Click on the Tauri, Vite, and SvelteKit logos to learn more.</p>
+	{#if ui.sidebarView && sidebarComponent}
+		{@const Sidebar = sidebarComponent}
+		<aside class="sidebar">
+			<Sidebar />
+		</aside>
+	{/if}
 
-  <form class="row" onsubmit={greet}>
-    <input id="greet-input" placeholder="Enter a name..." bind:value={name} />
-    <button type="submit">Greet</button>
-  </form>
-  <p>{greetMsg}</p>
-</main>
+	<main class="main">
+		{#if mainComponent}
+			{@const Main = mainComponent}
+			<Main />
+		{:else}
+			<div class="welcome">
+				<h1>{t('shell.welcome')}</h1>
+				<p>{t('shell.welcomeHint')}</p>
+			</div>
+		{/if}
+	</main>
+
+	<footer class="statusbar">
+		<span>{ui.workspacePath ?? t('shell.noFolder')}</span>
+		{#if ui.statusMessage}
+			<span class="status-error">{ui.statusMessage}</span>
+		{/if}
+		<span class="spacer"></span>
+		{#if info}<span>{info.name} {info.version}</span>{/if}
+	</footer>
+</div>
 
 <style>
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.svelte-kit:hover {
-  filter: drop-shadow(0 0 2em #ff3e00);
-}
-
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: 0;
-  padding-top: 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-  button:active {
-    background-color: #0f0f0f69;
-  }
-}
-
+	.shell {
+		display: grid;
+		grid-template-columns: 44px auto 1fr;
+		grid-template-rows: 1fr 24px;
+		grid-template-areas:
+			'activity sidebar main'
+			'status status status';
+		height: 100vh;
+		width: 100vw;
+		overflow: hidden;
+		background: var(--bg-main);
+		color: var(--fg);
+	}
+	.activity {
+		grid-area: activity;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 4px;
+		padding: 8px 0;
+		background: var(--bg-activity);
+		border-right: 1px solid var(--border);
+	}
+	.activity button {
+		width: 36px;
+		height: 36px;
+		display: grid;
+		place-items: center;
+		border: none;
+		border-radius: 8px;
+		background: transparent;
+		color: var(--fg-muted);
+		cursor: pointer;
+	}
+	.activity button:hover {
+		background: var(--bg-hover);
+		color: var(--fg);
+	}
+	.activity button.active {
+		color: var(--accent);
+		background: var(--bg-hover);
+	}
+	.sidebar {
+		grid-area: sidebar;
+		width: 260px;
+		overflow: hidden;
+		background: var(--bg-panel);
+		border-right: 1px solid var(--border);
+	}
+	.main {
+		grid-area: main;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.welcome {
+		display: grid;
+		place-content: center;
+		height: 100%;
+		text-align: center;
+		color: var(--fg-muted);
+	}
+	.welcome h1 {
+		font-size: 20px;
+		font-weight: 600;
+		color: var(--fg);
+	}
+	.statusbar {
+		grid-area: status;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 0 10px;
+		font-size: 11px;
+		color: var(--fg-muted);
+		background: var(--bg-activity);
+		border-top: 1px solid var(--border);
+		overflow: hidden;
+		white-space: nowrap;
+	}
+	.status-error {
+		color: var(--fg-error);
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.spacer {
+		flex: 1;
+	}
 </style>

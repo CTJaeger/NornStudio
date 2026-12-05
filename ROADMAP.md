@@ -57,16 +57,16 @@ them in **Settings → Modules**.
 
 ## Phase 0 — App Skeleton
 
-- [ ] `git init` + initial commit; repo hygiene (`.gitignore` for Tauri/Vite)
-- [ ] Tauri 2 project scaffold (Rust backend + Svelte 5 frontend, Vite, strict TS)
-- [ ] App shell layout: activity bar, sidebar, main panel, status bar — minimal, modern;
+- [x] `git init` + initial commit; repo hygiene (`.gitignore` for Tauri/Vite)
+- [x] Tauri 2 project scaffold (Rust backend + Svelte 5 frontend, Vite, strict TS)
+- [x] App shell layout: activity bar, sidebar, main panel, status bar — minimal, modern;
       views are registered through the module contract from day one (no hardcoded feature UI)
-- [ ] Module contract v0: manifest format + module registry in the app core;
+- [x] Module contract v0: manifest format + module registry in the app core;
       Settings → Modules menu (list, activate/deactivate, schema-driven config form)
-- [ ] Settings menu: theme (system/light/dark), language (system + list), persisted config
-- [ ] i18n scaffolding (EN first; structure ready for more locales)
-- [ ] File explorer: open folder/workspace, tree view
-- [ ] CodeMirror 6 editor tab: open file, syntax highlighting, dirty-state tracking
+- [x] Settings menu: theme (system/light/dark), language (system + list), persisted config
+- [x] i18n scaffolding (EN first; structure ready for more locales)
+- [x] File explorer: open folder/workspace, tree view
+- [x] CodeMirror 6 editor tab: open file, syntax highlighting, dirty-state tracking
 - [ ] Packaging smoke test: `tauri build` produces a working artifact on this platform
 
 ## Phase 1 — Provider Registry & Chat (MVP core)
