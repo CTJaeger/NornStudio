@@ -7,11 +7,15 @@
 //! - When no keyring backend exists (typical: headless Linux without a
 //!   Secret Service daemon), secrets fall back to an `age`-encrypted JSON
 //!   vault in the app config dir. The vault is decrypted only while unlocked
-//!   with the user's master password (Argon2/scrypt via age passphrase);
-//!   the password itself is never stored, only held in memory per session.
-//! - Plaintext secrets never touch disk or logs in either mode.
+//!   with the user's master password (scrypt via age); the password itself is
+//!   never stored, only held in memory per session.
+//! - Plaintext secrets never touch disk or logs in either mode. There is no
+//!   IPC command that returns a stored secret to the frontend: reads happen
+//!   inside Rust ([`read_secret`]) and are consumed there directly.
+//! - Slow work (scrypt derivation, file IO) runs in `spawn_blocking` and the
+//!   state mutex is never held across it (review findings 9/10).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tauri::Manager;
 
@@ -51,6 +55,12 @@ fn vault_state() -> &'static Mutex<VaultState> {
     STATE.get_or_init(|| Mutex::new(VaultState { password: None }))
 }
 
+/// Locks the vault state, mapping poisoning to an error instead of panicking
+/// (review finding 9: no `.expect()` on command paths).
+fn lock_state() -> Result<MutexGuard<'static, VaultState>, String> {
+    vault_state().lock().map_err(|_| "vault state lock poisoned".to_string())
+}
+
 /// Path of the age-encrypted vault inside the app config dir.
 fn vault_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app
@@ -71,9 +81,8 @@ fn vault_load(path: &std::path::Path, password: &str) -> Result<Vault, String> {
         Err(e) => return Err(format!("cannot read vault: {e}")),
     };
     let identity = age::secrecy::SecretString::from(password.to_string());
-    let plaintext =
-        age::decrypt(&age::scrypt::Identity::new(identity), raw.as_bytes())
-            .map_err(|_| format!("vault is corrupt or wrong master password ({ERR_VAULT_LOCKED})"))?;
+    let plaintext = age::decrypt(&age::scrypt::Identity::new(identity), raw.as_bytes())
+        .map_err(|_| format!("vault is corrupt or wrong master password ({ERR_VAULT_LOCKED})"))?;
     let text = String::from_utf8(plaintext).map_err(|e| format!("vault content invalid: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("vault content invalid: {e}"))
 }
@@ -86,13 +95,28 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
         plaintext.as_bytes(),
     )
     .map_err(|e| format!("cannot encrypt vault: {e}"))?;
-    std::fs::write(path, ciphertext).map_err(|e| format!("cannot write vault: {e}"))?;
+
+    // Atomic write (review finding 10): temp file in the same directory,
+    // owner-only permissions set *before* the content lands, then rename.
+    // A crash mid-write can no longer leave a corrupt vault behind.
+    let dir = path
+        .parent()
+        .ok_or_else(|| "vault path has no parent directory".to_string())?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("cannot create vault temp: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot set vault permissions: {e}"))?;
     }
+    use std::io::Write;
+    file.write_all(ciphertext.as_bytes())
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| format!("cannot write vault: {e}"))?;
+    file.persist(path)
+        .map_err(|e| format!("cannot replace vault file: {e}"))?;
     Ok(())
 }
 
@@ -108,7 +132,8 @@ fn keyring_get(provider_id: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let service = format!("ai-studio:{provider_id}");
-    let entry = keyring::Entry::new(&service, "api-key").map_err(|e| format!("keyring init failed: {e}"))?;
+    let entry = keyring::Entry::new(&service, "api-key")
+        .map_err(|e| format!("keyring init failed: {e}"))?;
     match entry.get_password() {
         Ok(secret) => Ok(Some(secret)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -118,69 +143,97 @@ fn keyring_get(provider_id: &str) -> Result<Option<String>, String> {
 
 fn keyring_set(provider_id: &str, secret: &str) -> Result<(), String> {
     let service = format!("ai-studio:{provider_id}");
-    let entry = keyring::Entry::new(&service, "api-key").map_err(|e| format!("keyring init failed: {e}"))?;
-    entry.set_password(secret).map_err(|e| format!("keyring write failed: {e}"))
+    let entry = keyring::Entry::new(&service, "api-key")
+        .map_err(|e| format!("keyring init failed: {e}"))?;
+    entry
+        .set_password(secret)
+        .map_err(|e| format!("keyring write failed: {e}"))
 }
 
 /// Reports which store is active and the vault lock state.
 #[tauri::command]
-pub fn key_status(app: tauri::AppHandle) -> KeyStatus {
+pub fn key_status(app: tauri::AppHandle) -> Result<KeyStatus, String> {
     let keyring_available = keyring_backend_available();
-    let path = vault_path(&app).unwrap_or_default();
-    let state = vault_state().lock().expect("vault state lock poisoned");
-    KeyStatus {
-        mode: if keyring_available { StoreMode::OsKeyring } else { StoreMode::VaultFile },
+    let path = vault_path(&app)?;
+    let vault_unlocked = lock_state()?.password.is_some();
+    Ok(KeyStatus {
+        mode: if keyring_available {
+            StoreMode::OsKeyring
+        } else {
+            StoreMode::VaultFile
+        },
         keyring_available,
-        vault_unlocked: state.password.is_some(),
+        vault_unlocked,
         vault_exists: path.exists(),
-    }
+    })
 }
 
-/// Unlocks (or creates) the vault with the master password.
+/// Unlocks (or creates) the vault with the master password. Validation runs
+/// off the async runtime: scrypt derivation takes ~0.5–1 s (review finding 9).
 #[tauri::command]
-pub fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
+pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
     let path = vault_path(&app)?;
     // Validates the password against an existing vault; for a new vault any
     // password defines it (the UI asks twice on first creation).
     if path.exists() {
-        vault_load(&path, &password)?;
+        let pw = password.clone();
+        let check = tokio::task::spawn_blocking(move || vault_load(&path, &pw))
+            .await
+            .map_err(|e| format!("vault check failed: {e}"))?;
+        check?;
     }
-    vault_state().lock().expect("vault state lock poisoned").password = Some(password);
+    lock_state()?.password = Some(password);
     Ok(())
 }
 
 /// Drops the in-memory master password; the vault file stays encrypted.
 #[tauri::command]
 pub fn vault_lock() -> Result<(), String> {
-    vault_state().lock().expect("vault state lock poisoned").password = None;
+    lock_state()?.password = None;
     Ok(())
 }
 
-/// Stores a secret: OS keyring when the backend exists, else the unlocked vault.
+/// Stores a secret: OS keyring when the backend exists, else the unlocked
+/// vault. The state lock is released before any crypto/file work.
 #[tauri::command]
-pub fn key_save(app: tauri::AppHandle, provider_id: String, secret: String) -> Result<(), String> {
+pub async fn key_save(
+    app: tauri::AppHandle,
+    provider_id: String,
+    secret: String,
+) -> Result<(), String> {
     if keyring_backend_available() {
         return keyring_set(&provider_id, &secret);
     }
     let path = vault_path(&app)?;
-    let state = vault_state().lock().expect("vault state lock poisoned");
     // Distinguish "vault exists but is locked" from "no master password yet",
     // so the UI can offer vault creation instead of only an unlock prompt.
-    let password = match state.password.clone() {
-        Some(password) => password,
-        None if path.exists() => return Err(ERR_VAULT_LOCKED.to_string()),
-        None => return Err(ERR_VAULT_NO_PASSWORD.to_string()),
+    let password = {
+        let state = lock_state()?;
+        match state.password.clone() {
+            Some(password) => password,
+            None if path.exists() => return Err(ERR_VAULT_LOCKED.to_string()),
+            None => return Err(ERR_VAULT_NO_PASSWORD.to_string()),
+        }
     };
-    let mut vault = vault_load(&path, &password)?;
-    vault.insert(provider_id, secret);
-    vault_save(&path, &password, &vault)
+    let pid = provider_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut vault = vault_load(&path, &password)?;
+        vault.insert(pid, secret);
+        vault_save(&path, &password, &vault)
+    })
+    .await
+    .map_err(|e| format!("vault save failed: {e}"))?
 }
 
 /// Reads a secret from keyring or vault (vault must be unlocked).
 ///
-/// Internal entry point shared by the IPC command and the chat command, so
-/// secrets are always fetched inside Rust.
-pub fn read_secret(app: &tauri::AppHandle, provider_id: &str) -> Result<Option<String>, String> {
+/// Internal entry point shared by the chat commands, so secrets are always
+/// fetched inside Rust — there is deliberately **no** IPC command that
+/// returns a secret to the frontend (review finding 3).
+pub async fn read_secret(
+    app: &tauri::AppHandle,
+    provider_id: &str,
+) -> Result<Option<String>, String> {
     if keyring_backend_available() {
         return keyring_get(provider_id);
     }
@@ -188,25 +241,25 @@ pub fn read_secret(app: &tauri::AppHandle, provider_id: &str) -> Result<Option<S
     if !path.exists() {
         return Ok(None);
     }
-    let password = vault_state()
-        .lock()
-        .expect("vault state lock poisoned")
-        .password
-        .clone()
-        .ok_or(ERR_VAULT_LOCKED)?;
-    let vault = vault_load(&path, &password)?;
-    Ok(vault.get(provider_id).cloned())
-}
-
-/// IPC command wrapper around [`read_secret`].
-#[tauri::command]
-pub fn key_get(app: tauri::AppHandle, provider_id: String) -> Result<Option<String>, String> {
-    read_secret(&app, &provider_id)
+    let password = {
+        let state = lock_state()?;
+        state
+            .password
+            .clone()
+            .ok_or_else(|| ERR_VAULT_LOCKED.to_string())?
+    };
+    let pid = provider_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let vault = vault_load(&path, &password)?;
+        Ok(vault.get(&pid).cloned())
+    })
+    .await
+    .map_err(|e| format!("vault read failed: {e}"))?
 }
 
 /// Removes a secret from whichever store holds it.
 #[tauri::command]
-pub fn key_delete(app: tauri::AppHandle, provider_id: String) -> Result<(), String> {
+pub async fn key_delete(app: tauri::AppHandle, provider_id: String) -> Result<(), String> {
     let service = format!("ai-studio:{provider_id}");
     if let Ok(entry) = keyring::Entry::new(&service, "api-key") {
         let _ = entry.delete_credential();
@@ -215,17 +268,22 @@ pub fn key_delete(app: tauri::AppHandle, provider_id: String) -> Result<(), Stri
     if !path.exists() {
         return Ok(());
     }
-    let password = vault_state()
-        .lock()
-        .expect("vault state lock poisoned")
-        .password
-        .clone()
-        .ok_or(ERR_VAULT_LOCKED)?;
-    let mut vault = vault_load(&path, &password)?;
-    vault.remove(&provider_id);
-    vault_save(&path, &password, &vault)
+    let password = {
+        let state = lock_state()?;
+        state
+            .password
+            .clone()
+            .ok_or_else(|| ERR_VAULT_LOCKED.to_string())?
+    };
+    let pid = provider_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut vault = vault_load(&path, &password)?;
+        vault.remove(&pid);
+        vault_save(&path, &password, &vault)
+    })
+    .await
+    .map_err(|e| format!("vault delete failed: {e}"))?
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -251,5 +309,25 @@ mod tests {
         // Wrong master password must fail with the stable error code.
         let err = vault_load(&path, "wrong password").expect_err("wrong password");
         assert!(err.contains(ERR_VAULT_LOCKED));
+    }
+
+    #[test]
+    fn vault_save_replaces_existing_file_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("secrets.age");
+        let mut vault = Vault::new();
+        vault.insert("a".to_string(), "1".to_string());
+        vault_save(&path, "pw", &vault).expect("first save");
+        vault.insert("b".to_string(), "2".to_string());
+        vault_save(&path, "pw", &vault).expect("second save");
+        let loaded = vault_load(&path, "pw").expect("load");
+        assert_eq!(loaded.len(), 2);
+        // No temp files left behind next to the vault.
+        let leftovers = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name() != std::ffi::OsStr::new("secrets.age"))
+            .count();
+        assert_eq!(leftovers, 0);
     }
 }

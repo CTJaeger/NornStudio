@@ -74,6 +74,24 @@ pub enum ChatEvent {
     Failed { message: String },
 }
 
+/// Idle bound for streaming reads: a backend that sends nothing for this
+/// long is treated as stalled (the task — and its governor slot — would
+/// otherwise hang forever while the frontend already saw a final answer).
+pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Caps a backend error body before it reaches the UI: a hostile or broken
+/// endpoint must not force large allocations or dump arbitrary content into
+/// the error strip. Keys never appear here (they travel in headers only).
+pub fn cap_error_body(text: String) -> String {
+    const MAX_CHARS: usize = 2048;
+    if text.chars().count() <= MAX_CHARS {
+        return text;
+    }
+    let mut capped: String = text.chars().take(MAX_CHARS).collect();
+    capped.push('…');
+    capped
+}
+
 /// Default base URLs per protocol; overridable via `ProviderConfig.base_url`.
 pub fn default_base_url(kind: ProviderKind) -> &'static str {
     match kind {

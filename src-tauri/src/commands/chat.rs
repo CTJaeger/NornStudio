@@ -26,6 +26,27 @@ pub struct ChatState {
     cancels: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
 }
 
+/// Releases the in-flight governor slot when dropped.
+///
+/// Drop — not sequential code — is the only reliable release point: when
+/// `chat_cancel` aborts the task, the future is dropped at its current await
+/// point and any code after the stream would never run (review blocker 1:
+/// that leaked a slot per cancel until restart).
+struct SlotGuard {
+    inflight: Arc<Mutex<HashMap<String, u32>>>,
+    provider_id: String,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.inflight.lock()
+            && let Some(used) = map.get_mut(&self.provider_id)
+        {
+            *used = used.saturating_sub(1);
+        }
+    }
+}
+
 /// Slot capacity report for the status strip.
 #[derive(serde::Serialize)]
 pub struct ChatStatus {
@@ -72,9 +93,18 @@ pub async fn chat_stream(
     let provider_id = config.id.clone();
     let emit_channel = format!("chat://{channel}");
     let app_for_task = app.clone();
+    let guard_provider = config.id.clone();
+    let channel_for_map = channel.clone();
+    let cancels_for_task = cancels.clone();
     let handle = tokio::spawn(async move {
+        // The guard releases the slot on every exit path, including abort:
+        // a dropped future runs Drop, not the code after the await (blocker 1).
+        let _slot = SlotGuard {
+            inflight: inflight.clone(),
+            provider_id: guard_provider,
+        };
         let result = async {
-            let api_key = keys::read_secret(&app_for_task, &provider_id)?;
+            let api_key = keys::read_secret(&app_for_task, &provider_id).await?;
             providers::stream_chat(&config, api_key.as_deref(), &messages, &|event| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             })
@@ -82,14 +112,13 @@ pub async fn chat_stream(
         }
         .await;
 
-        // Release the slot no matter how the stream ended.
-        if let Ok(mut map) = inflight.lock()
-            && let Some(used) = map.get_mut(&provider_id)
-        {
-            *used = used.saturating_sub(1);
-        }
         if let Err(message) = result {
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
+        }
+        // Remove our own handle so the map does not grow one entry per turn
+        // (finding 6). chat_cancel removes it earlier when aborting.
+        if let Ok(mut map) = cancels_for_task.lock() {
+            map.remove(&channel_for_map);
         }
     });
 
@@ -134,6 +163,6 @@ pub async fn provider_models_with_key(
     app: tauri::AppHandle,
     config: ProviderConfig,
 ) -> Result<Vec<String>, String> {
-    let api_key = keys::read_secret(&app, &config.id)?;
+    let api_key = keys::read_secret(&app, &config.id).await?;
     providers::list_models(&config, api_key.as_deref()).await
 }

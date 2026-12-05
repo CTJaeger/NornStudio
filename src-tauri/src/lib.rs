@@ -25,7 +25,6 @@ pub fn run() {
             commands::keys::vault_unlock,
             commands::keys::vault_lock,
             commands::keys::key_save,
-            commands::keys::key_get,
             commands::keys::key_delete,
             commands::chat::chat_stream,
             commands::chat::chat_cancel,

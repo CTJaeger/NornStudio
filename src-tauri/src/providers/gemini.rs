@@ -62,7 +62,10 @@ pub async fn stream(
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!("backend returned {status}: {text}"));
+        return Err(format!(
+            "backend returned {status}: {}",
+            super::cap_error_body(text)
+        ));
     }
 
     let mut stream = response.bytes_stream();
@@ -70,8 +73,13 @@ pub async fn stream(
     let mut usage = None;
 
     use futures_util::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("stream interrupted: {e}"))?;
+    loop {
+        let next = tokio::time::timeout(super::STREAM_IDLE_TIMEOUT, stream.next()).await;
+        let chunk = match next {
+            Ok(Some(chunk)) => chunk.map_err(|e| format!("stream interrupted: {e}"))?,
+            Ok(None) => break,
+            Err(_) => return Err("stream stalled: no data within the idle timeout".to_string()),
+        };
         for payload in reader.push(&chunk)? {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
                 continue;
@@ -114,7 +122,10 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!("backend returned {status}: {text}"));
+        return Err(format!(
+            "backend returned {status}: {}",
+            super::cap_error_body(text)
+        ));
     }
     let value: serde_json::Value = response
         .json()
