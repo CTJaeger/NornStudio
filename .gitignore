@@ -11,3 +11,10 @@ vite.config.ts.timestamp-*
 
 # Generated design assets (icons, favicons, samples) — not versioned
 assets/
+
+# Build output (cargo)
+src-tauri/target/
+
+# Local tooling / editor state — never pushed
+.claude/
+.vscode/
