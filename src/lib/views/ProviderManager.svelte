@@ -54,13 +54,15 @@ function startAdd(): void {
 		kind: 'openai_compat',
 		model: '',
 		base_url: null,
-		slots_total: null
+		slots_total: null,
+		instructions: ''
 	};
 	extraModelsText = '';
 }
 
 function startEdit(p: Provider): void {
-	draft = { ...p };
+	// Normalise to '' so the textarea binds to a string, never undefined.
+	draft = { ...p, instructions: p.instructions ?? '' };
 	extraModelsText = (p.extra_models ?? []).join(', ');
 }
 
@@ -76,7 +78,10 @@ function saveForm(): void {
 		model,
 		extra_models: extra.length ? extra : undefined,
 		base_url: draft.base_url?.trim() || null,
-		slots_total: draft.slots_total && draft.slots_total > 0 ? draft.slots_total : null
+		slots_total: draft.slots_total && draft.slots_total > 0 ? draft.slots_total : null,
+		// Phase 1e provider scope: standing instructions for this provider.
+		// Blank means "no instructions" rather than storing an empty string.
+		instructions: draft.instructions?.trim() || undefined
 	});
 	draft = null;
 }
@@ -231,6 +236,14 @@ function submitUnlock(): void {
 					<span>{t('chat.slotsTotal')}</span>
 					<input type="number" min="0" bind:value={draft.slots_total} />
 				</label>
+				<label>
+					<span>{t('chat.providerInstructions')}</span>
+					<textarea
+						rows="3"
+						bind:value={draft.instructions}
+						placeholder={t('chat.providerInstructionsHint')}
+					></textarea>
+				</label>
 				<div class="row">
 					<button type="submit" class="primary">{t('chat.save')}</button>
 					<button
@@ -251,6 +264,11 @@ function submitUnlock(): void {
 						<span class="model">{p.model}</span>
 						{#if p.slots_total}
 							<span class="badge">{p.slots_total} slots</span>
+						{/if}
+						{#if p.instructions}
+							<span class="badge" title={t('chat.providerInstructionsHint')}>
+								{t('chat.rules')}
+							</span>
 						{/if}
 					</div>
 					<div class="row">
@@ -403,13 +421,18 @@ function submitUnlock(): void {
 	}
 	/* Selects keep the global baseline from app.css (height + arrow space);
 	   a scoped padding override here would sit under the arrow. */
-	input {
+	input,
+	textarea {
 		background: var(--bg-main);
 		color: var(--fg);
 		border: 1px solid var(--border);
 		border-radius: 6px;
 		padding: 6px 8px;
 		font-size: 13px;
+		font-family: inherit;
+	}
+	textarea {
+		resize: vertical;
 	}
 	button {
 		background: var(--bg-hover);

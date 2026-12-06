@@ -33,6 +33,8 @@ import {
 	type ProviderKind,
 	type Usage
 } from '../ipc';
+import { rules } from './rules.svelte';
+import { ui } from './ui.svelte';
 
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
 export type Provider = ProviderConfig;
@@ -105,7 +107,10 @@ function isProvider(v: unknown): v is Provider {
 		typeof p.model === 'string' &&
 		typeof p.kind === 'string' &&
 		(p.extra_models === undefined || Array.isArray(p.extra_models)) &&
-		(p.api_models === undefined || Array.isArray(p.api_models))
+		(p.api_models === undefined || Array.isArray(p.api_models)) &&
+		// Phase 1e: a non-string `instructions` would break every turn at the
+		// Rust Option<String> boundary and crash the edit form (review finding).
+		(p.instructions === undefined || typeof p.instructions === 'string')
 	);
 }
 
@@ -380,7 +385,17 @@ class ChatStore {
 		});
 
 		try {
-			await chatStream(channel, { ...provider, model }, history);
+			// Phase 1e: Rust assembles the enabled rule scopes (global file,
+			// the opened workspace's AGENTS.md/NORN.md, this provider's
+			// instructions) into the system section for this turn. With every
+			// scope off the request is omitted entirely, so "disable all
+			// rules" costs no file I/O per turn.
+			const allOff =
+				!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
+			await chatStream(channel, { ...provider, model }, history, allOff ? null : {
+				project_root: ui.workspacePath,
+				enabled: rules.enabled
+			});
 		} catch (err) {
 			// Invoke-level failure (e.g. governor rejection) before streaming.
 			// Only finalize if nobody else already did (stop/done race, finding 2).

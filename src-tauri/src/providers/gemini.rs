@@ -33,6 +33,7 @@ pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
+    system: Option<&str>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
 ) -> Result<(), String> {
     let key = api_key.ok_or("Gemini provider requires an API key")?;
@@ -46,7 +47,11 @@ pub async fn stream(
             })
         })
         .collect();
-    let body = serde_json::json!({ "contents": contents });
+    let mut body = serde_json::json!({ "contents": contents });
+    // Rules (Phase 1e) go out as Gemini's dedicated systemInstruction field.
+    if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
+        body["systemInstruction"] = serde_json::json!({ "parts": [{ "text": rules }] });
+    }
     let url = format!(
         "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
         base(config),

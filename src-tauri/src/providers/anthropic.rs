@@ -43,14 +43,19 @@ fn is_oauth_secret(key: &str) -> bool {
 /// block; any entrypoint value is accepted, so we attribute the app
 /// honestly instead of posing as the CLI. API keys (`sk-ant-api…`) are
 /// billed per key and need no block.
-fn billing_system_block() -> serde_json::Value {
-    serde_json::json!([{
+/// The billing block as a block list (not a JSON Value): the caller appends
+/// it to the system blocks directly, so a future shape change here cannot
+/// silently drop the gate block through a failed `as_array()` unpack — that
+/// would re-introduce the endless 429 loop the block exists to prevent
+/// (review finding).
+fn billing_system_blocks() -> Vec<serde_json::Value> {
+    vec![serde_json::json!({
         "type": "text",
         "text": format!(
             "x-anthropic-billing-header: cc_version={}; cc_entrypoint=norn;",
             env!("CARGO_PKG_VERSION")
         )
-    }])
+    })]
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -64,6 +69,7 @@ pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
+    system: Option<&str>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
 ) -> Result<(), String> {
     let key = api_key.ok_or("Anthropic provider requires an API key")?;
@@ -74,10 +80,19 @@ pub async fn stream(
         "messages": messages,
         "stream": true,
     });
-    // Subscription OAuth turns are 429-gated without the billing block
-    // (see `billing_system_block`); API-key turns go out untouched.
+    // System content is a block list: the billing block stays FIRST (the
+    // subscription gate only accepts it in that position), then the
+    // assembled rules text (Phase 1e). API-key turns without rules send no
+    // system field at all.
+    let mut system_blocks: Vec<serde_json::Value> = Vec::new();
     if is_oauth_secret(key) {
-        body["system"] = billing_system_block();
+        system_blocks.extend(billing_system_blocks());
+    }
+    if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
+        system_blocks.push(serde_json::json!({ "type": "text", "text": rules }));
+    }
+    if !system_blocks.is_empty() {
+        body["system"] = serde_json::Value::Array(system_blocks);
     }
     // 429s are retried with backoff (honouring `retry-after` when present):
     // burst limits clear in seconds, and the user's first subscription turn

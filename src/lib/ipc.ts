@@ -79,6 +79,10 @@ export interface ProviderConfig {
 	 *  list over the settings model + extras so nothing is shown twice.
 	 *  Frontend-only cache: Rust ignores the unknown field. */
 	api_models?: string[];
+	/** Phase 1e provider scope: standing instructions for this provider,
+	 *  delivered as part of the assembled rules system section (Rust reads
+	 *  it from the config on every turn). Not a secret. */
+	instructions?: string;
 }
 
 /** One chat turn sent to a provider. */
@@ -154,13 +158,16 @@ export function connectSubscription(providerId: string): Promise<void> {
 	return invoke<void>('subscription_connect', { providerId });
 }
 
-/** Starts a streaming chat turn; events arrive on `chat://<channel>`. */
+/** Starts a streaming chat turn; events arrive on `chat://<channel>`.
+ *  `rules` (Phase 1e) selects which rule scopes Rust assembles into the
+ *  system section for this turn; null sends no rules at all. */
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
-	messages: ChatMessage[]
+	messages: ChatMessage[],
+	rules: ChatRulesRequest | null
 ): Promise<void> {
-	return invoke<void>('chat_stream', { channel, config, messages });
+	return invoke<void>('chat_stream', { channel, config, messages, rules });
 }
 
 /** Aborts the running stream for a channel; partial text stays as final. */
@@ -176,4 +183,77 @@ export function chatStatus(config: ProviderConfig): Promise<ChatStatus> {
 /** Connection test: lists the models a provider's backend offers. */
 export function providerModels(config: ProviderConfig): Promise<string[]> {
 	return invoke<string[]>('provider_models_with_key', { config });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1e: rules (global / project / provider instructions)
+// ---------------------------------------------------------------------------
+
+/** Per-scope enable flags (mirrors Rust `RulesEnabled`; all default on). */
+export interface RulesEnabled {
+	global: boolean;
+	project: boolean;
+	provider: boolean;
+}
+
+/** What `chat_stream` assembles for one turn (mirrors Rust `ChatRulesRequest`). */
+export interface ChatRulesRequest {
+	/** Opened workspace root; null when no folder is open. */
+	project_root: string | null;
+	enabled: RulesEnabled;
+}
+
+/** The three rule scopes, in delivery order (mirrors Rust `RuleScope`). */
+export type RuleScope = 'global' | 'project' | 'provider';
+
+/** Per-scope status for the strip chips (mirrors Rust `RuleScopeReport`). */
+export interface RuleScopeReport {
+	scope: RuleScope;
+	/** Source file path for disk-backed scopes; null for provider scope. */
+	path: string | null;
+	/** Characters of rule text this scope contributes (0 when off/absent). */
+	chars: number;
+	/** True when the source exceeded the size cap and was cut. */
+	truncated: boolean;
+	/** Set when the scope is enabled but its source could not be read
+	 *  (corrupt bytes, permissions, symlink): the scope contributes nothing
+	 *  and the UI must show the failure, never skip it silently. */
+	error: string | null;
+	enabled: boolean;
+}
+
+/** Assembled rules for one turn (mirrors Rust `RulesReport`). */
+export interface RulesReport {
+	scopes: RuleScopeReport[];
+	/** The exact text the provider bus injects; empty when nothing is active. */
+	text: string;
+	/** True when any scope was truncated (the UI warns explicitly). */
+	truncated: boolean;
+}
+
+/** The global rules file path — resolvable independently of any report, so
+ *  the "open global rules file" action never dead-ends. */
+export function rulesGlobalPath(): Promise<string> {
+	return invoke<string>('rules_global_path');
+}
+
+/** Creates the global rules file empty if it does not exist yet, and returns
+ *  its path. One round trip replaces a get-then-create dance that could not
+ *  distinguish "absent" from "exists and empty". */
+export function rulesGlobalEnsure(): Promise<string> {
+	return invoke<string>('rules_global_ensure');
+}
+
+/** Assembled rules report for the strip chips; reads the same sources the
+ *  next turn will, so the chips never disagree with what the model receives. */
+export function rulesReport(
+	projectRoot: string | null,
+	providerInstructions: string | null,
+	enabled: RulesEnabled
+): Promise<RulesReport> {
+	return invoke<RulesReport>('rules_report', {
+		projectRoot,
+		providerInstructions,
+		enabled
+	});
 }

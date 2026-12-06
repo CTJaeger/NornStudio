@@ -136,14 +136,6 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     String::from_utf8(buf).map_err(|_| format!("not valid UTF-8 (binary?): {}", file.display()))
 }
 
-/// Writes UTF-8 text back to a file (editor save).
-///
-/// Atomic and collision-safe: a uniquely-named temp file in the same
-/// directory (created with O_EXCL semantics by `tempfile`) receives the
-/// content, inherits the original file's permission bits when one exists, and
-/// is then renamed over the target — so a crash mid-write cannot truncate the
-/// original, and saving `foo.aitmp`-named files cannot collide (review
-/// findings S1/S2). Same size cap as reading.
 /// Upper bound for binary (image) reads — larger than the text cap because
 /// cameras/renderers produce big PNGs, still bounded for webview memory.
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
@@ -182,21 +174,22 @@ pub fn read_image_file(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(buf))
 }
 
-#[tauri::command]
-pub fn write_text_file(path: String, content: String) -> Result<(), String> {
-    let file = validate_path(&path)?;
-    if content.len() as u64 > MAX_FILE_BYTES {
-        return Err(format!(
-            "content too large ({} bytes > {MAX_FILE_BYTES} byte limit)",
-            content.len()
-        ));
-    }
+/// Atomic text write for the editor save (review finding: an earlier inline
+/// copy had drifted — missing the flush and the permission preservation).
+///
+/// Collision-safe: a uniquely-named temp file in the same directory
+/// (O_EXCL semantics via `tempfile`) receives the content, inherits the
+/// original file's permission bits when one exists, and is then renamed over
+/// the target — so a crash mid-write cannot truncate the original, and
+/// saving `foo.aitmp`-named files cannot collide (review findings S1/S2).
+/// The caller owns path validation and any size cap.
+fn write_file_atomic(file: &Path, content: &str) -> Result<(), String> {
     let dir = file
         .parent()
         .ok_or_else(|| format!("path has no parent directory: {}", file.display()))?;
 
     // Preserve the original mode (e.g. 0600 credential files) across the save.
-    let original_mode = fs::metadata(&file).ok().map(|m| m.permissions());
+    let original_mode = fs::metadata(file).ok().map(|m| m.permissions());
 
     let mut tmp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|e| format!("cannot create temp file in {}: {e}", dir.display()))?;
@@ -207,7 +200,23 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     if let Some(perms) = original_mode {
         let _ = fs::set_permissions(tmp.path(), perms);
     }
-    tmp.persist(file.clone())
+    tmp.persist(file)
         .map_err(|e| format!("cannot replace {}: {}", file.display(), e.error))?;
     Ok(())
+}
+
+/// Writes UTF-8 text back to a file (editor save).
+///
+/// Atomic and collision-safe via [`write_file_atomic`]; same size cap as
+/// reading ([`MAX_FILE_BYTES`]).
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let file = validate_path(&path)?;
+    if content.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "content too large ({} bytes > {MAX_FILE_BYTES} byte limit)",
+            content.len()
+        ));
+    }
+    write_file_atomic(&file, &content)
 }

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
 use crate::commands::keys;
+use crate::commands::rules::{self, ChatRulesRequest};
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Shared state for in-flight streams and cancellation handles.
@@ -65,6 +66,11 @@ pub fn governor_cap(slots_total: Option<u32>) -> Option<u32> {
 
 /// Streams a chat turn. Emits `chat://<channel>` events:
 /// `{type:"delta",text}` per token, `{type:"done",usage}`, `{type:"failed",message}`.
+///
+/// `rules` (Phase 1e) selects the rule scopes to assemble into the system
+/// section for this turn; loading happens here — inside Rust — so rule files
+/// are only ever read from the configured scopes (global config dir, the
+/// opened workspace root), never from arbitrary frontend-supplied paths.
 #[tauri::command]
 pub async fn chat_stream(
     app: tauri::AppHandle,
@@ -72,6 +78,7 @@ pub async fn chat_stream(
     channel: String,
     config: ProviderConfig,
     messages: Vec<ChatMessage>,
+    rules: Option<ChatRulesRequest>,
 ) -> Result<(), String> {
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
@@ -100,6 +107,7 @@ pub async fn chat_stream(
     let guard_provider = config.id.clone();
     let channel_for_map = channel.clone();
     let cancels_for_task = cancels.clone();
+    let instructions = config.instructions.clone();
     let handle = tokio::spawn(async move {
         // The guard releases the slot on every exit path, including abort:
         // a dropped future runs Drop, not the code after the await (blocker 1).
@@ -108,10 +116,48 @@ pub async fn chat_stream(
             provider_id: guard_provider,
         };
         let result = async {
+            // Key read first (review finding): a turn about to fail for a
+            // missing key must not pay the rules' file I/O (reads plus
+            // canonicalisation) before failing. Both steps are inside the
+            // cancellable task, so their order is free.
             let api_key = keys::read_secret(&app_for_task, &provider_id).await?;
-            providers::stream_chat(&config, api_key.as_deref(), &messages, &|event| {
-                let _ = app_for_task.emit(&emit_channel, &event);
-            })
+            // Rules assembly runs INSIDE the task (review finding): before
+            // the cancellable handle was registered, a Stop click during the
+            // file I/O could not abort the turn at all — the stream would run
+            // to completion behind a finalized UI. With the assembly here, an
+            // abort drops the turn's future promptly: no events, slot released
+            // via the guard. Note the blocking read itself is NOT cancellable
+            // (spawn_blocking runs to completion); it only ties up a pool
+            // thread, never the turn. A failure becomes a `failed` event like
+            // any other stream error.
+            let system = match rules {
+                Some(req) => {
+                    let app_for_load = app_for_task.clone();
+                    let root = req.project_root;
+                    let enabled = req.enabled;
+                    let report = tokio::task::spawn_blocking(move || {
+                        rules::load_and_assemble(
+                            &app_for_load,
+                            root.as_deref(),
+                            instructions.as_deref(),
+                            &enabled,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("rules load task failed: {e}"))??;
+                    (!report.text.is_empty()).then_some(report.text)
+                }
+                None => None,
+            };
+            providers::stream_chat(
+                &config,
+                api_key.as_deref(),
+                &messages,
+                system.as_deref(),
+                &|event| {
+                    let _ = app_for_task.emit(&emit_channel, &event);
+                },
+            )
             .await
         }
         .await;

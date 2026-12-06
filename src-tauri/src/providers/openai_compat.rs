@@ -27,18 +27,83 @@ fn auth_header(api_key: Option<&str>) -> Option<String> {
     api_key.map(|k| format!("Bearer {k}"))
 }
 
+/// True only when the base URL's *host* is exactly `api.openai.com`.
+///
+/// Substring-matching the whole URL (the previous approach) misrouted any
+/// lookalike host — e.g. a corporate gateway at
+/// `https://gw.corp.example/api.openai.com/v1` — into the `developer` role,
+/// which most non-OpenAI backends reject with a 400 (review finding). Host
+/// comparison is case-insensitive (DNS is); userinfo, ports and paths are
+/// ignored, and an unparseable URL is treated as "not OpenAI" (the safe
+/// default: `system` works on every backend, `developer` does not).
+fn is_official_openai(base: &str) -> bool {
+    reqwest::Url::parse(base)
+        .map(|url| {
+            url.host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("api.openai.com"))
+        })
+        .unwrap_or(false)
+}
+
+/// The OpenAI model names whose endpoint expects the `developer` role over
+/// `system`: the reasoning generation (o1/o3/… series, gpt-5 onward).
+///
+/// The host alone is not enough (review finding): `system` is the legacy
+/// role OpenAI accepts on *every* model for backwards compatibility, while
+/// `developer` is only guaranteed from the reasoning generation up — so a
+/// gpt-4o provider on api.openai.com must keep `system` or every rules-
+/// carrying turn 400s. Forward-looking: any future `o<digit>`/`gpt-5+`
+/// generation matches by prefix; an unknown new model falls back to
+/// `system`, the universally accepted spelling.
+fn is_reasoning_generation_model(model: &str) -> bool {
+    const REASONING_PREFIXES: [&str; 11] = [
+        "o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9", "gpt-5", "gpt-6",
+    ];
+    let id = model.trim().to_ascii_lowercase();
+    REASONING_PREFIXES.iter().any(|p| id.starts_with(p))
+}
+
 /// Streams a chat completion; emits Delta events per token and one Done with
 /// the final usage (backends that report it).
 pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
+    system: Option<&str>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
 ) -> Result<(), String> {
     let client = client()?;
+    // Rules (Phase 1e) ride as a leading system-style message. The role name
+    // differs across the family (review findings): reasoning-era OpenAI
+    // models (o1/o3/gpt-5 generation) expect `developer`, while everything
+    // else — Ollama, llama.cpp, LM Studio, proxies, and even older models on
+    // api.openai.com — takes the traditional `system` spelling, which OpenAI
+    // accepts on every model. The protocol does not expose which role a
+    // backend wants, so host *and* model decide together.
+    let system_role =
+        if is_official_openai(&base(config)) && is_reasoning_generation_model(&config.model) {
+            "developer"
+        } else {
+            "system"
+        };
+    // Serialize the history once and prepend the rules entry, instead of
+    // cloning every message into an intermediate Vec (review finding: the
+    // clone doubled transient allocation on long conversations). Going
+    // through `ChatMessage::Serialize` keeps the wire shape from drifting.
+    let mut message_values = match serde_json::to_value(messages) {
+        Ok(serde_json::Value::Array(arr)) => arr,
+        Ok(_) => return Err("message history did not serialize to an array".to_string()),
+        Err(e) => return Err(format!("cannot serialize message history: {e}")),
+    };
+    if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
+        message_values.insert(
+            0,
+            serde_json::json!({ "role": system_role, "content": rules }),
+        );
+    }
     let body = serde_json::json!({
         "model": config.model,
-        "messages": messages,
+        "messages": message_values,
         "stream": true,
         // Ask for token usage in the final chunk where the backend supports it.
         "stream_options": { "include_usage": true },
@@ -146,4 +211,47 @@ pub async fn list_models(
         })
         .unwrap_or_default();
     Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_official_openai, is_reasoning_generation_model};
+
+    /// Regression (review finding): the developer-vs-system role decision
+    /// must key on the URL *host*, not a substring of the whole URL — a
+    /// lookalike gateway path must not be misrouted.
+    #[test]
+    fn only_the_exact_openai_host_gets_developer() {
+        assert!(is_official_openai("https://api.openai.com/v1"));
+        assert!(is_official_openai("https://API.OpenAI.com"));
+        // Lookalikes: substring in the path, lookalike domain, subdomain.
+        assert!(!is_official_openai(
+            "https://gw.corp.example/api.openai.com/v1"
+        ));
+        assert!(!is_official_openai(
+            "https://api.openai.com.evil.example/v1"
+        ));
+        assert!(!is_official_openai("https://evil.example/api.openai.com"));
+        assert!(!is_official_openai("https://sub.api.openai.com/v1"));
+        // Local and unparseable bases stay on the traditional `system`.
+        assert!(!is_official_openai("http://localhost:1234/v1"));
+        assert!(!is_official_openai("not a url"));
+    }
+
+    /// Regression (review finding): the `developer` role is only for the
+    /// reasoning generation; older models on api.openai.com keep `system`,
+    /// which OpenAI accepts universally.
+    #[test]
+    fn reasoning_generation_models_take_developer() {
+        assert!(is_reasoning_generation_model("o3"));
+        assert!(is_reasoning_generation_model("o3-mini"));
+        assert!(is_reasoning_generation_model("o4-mini"));
+        assert!(is_reasoning_generation_model("GPT-5.1"));
+        assert!(is_reasoning_generation_model("gpt-5-codex"));
+        assert!(!is_reasoning_generation_model("gpt-4o"));
+        assert!(!is_reasoning_generation_model("gpt-4o-mini"));
+        assert!(!is_reasoning_generation_model("chatgpt-4o-latest"));
+        assert!(!is_reasoning_generation_model("gpt-3.5-turbo"));
+        assert!(!is_reasoning_generation_model("llama3.1"));
+    }
 }

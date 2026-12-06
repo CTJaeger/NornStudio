@@ -7,8 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 ### Added
 
+- **Rules (Phase 1e)**: standing instructions now reach every model on every
+  turn, from three scopes combined in order — **global** (a rules file in the
+  app config dir, edited from the chat strip), **project** (`AGENTS.md` and
+  `NORN.md` recognised at the opened workspace root) and **provider** (per-
+  provider instructions on the provider record). Delivery is the system-
+  prompt section of the provider bus: Anthropic `system` blocks (the billing
+  block stays first), an OpenAI-compatible system message, Gemini
+  `systemInstruction` — identical behaviour for every wire protocol.
+- Rules are **always loaded** and stay out of Settings (user request
+  2026-12-06): the chat strip shows a rules chip naming the active scopes,
+  with a small menu for per-scope toggles, "disable all rules", and opening
+  the global rules file in the built-in editor. Every source is size-capped
+  (128 KiB) with an explicit truncation warning; rule files are only read
+  from the configured scopes, with the `fs.rs` path-validation posture:
+  symlinked rule files are refused (a cloned repo cannot point a scope at a
+  file outside the workspace), and a source that cannot be read is reported
+  as an error on the chip instead of being skipped silently.
 - **CI pipeline** (GitHub Actions): every push to `develop`/`main` and every
   pull request runs the quality gates — `cargo fmt --check`, `clippy -D
   warnings`, `cargo test`, `cargo audit` (with the documented ignores from

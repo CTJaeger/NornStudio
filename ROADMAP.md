@@ -6,7 +6,8 @@
 
 **Status:** Phase 1 (provider bus, chat, key vault, slot governor) shipped in
 0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
-progress. Phase 1b–1e, 2 and 3 pending.
+progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06). Phase 1b–1d, 2 and 3
+pending.
 
 ---
 
@@ -192,28 +193,31 @@ up anywhere (verified 2026-12-06). Rules close that gap: standing
 instructions the model must see on every turn, scoped like the user
 expects from their agent tools.
 
-- [ ] **Three scopes**, combined in order (later wins on conflict, all are
-      sent): **global** (user-level rules file, managed in module settings),
-      **project** (rules file at the opened project/workspace root —
-      `AGENTS.md` recognized as the emerging cross-tool standard, plus a
-      Norn-specific name), **provider** (per-provider instructions on the
-      provider record, e.g. "answer in this model's house style")
-- [ ] **Delivery** reuses the Phase 1c injection path: rules become a
+- [x] **Three scopes**, combined in order (later wins on conflict, all are
+      sent): **global** (user-level rules file in the app config dir, edited
+      from the chat strip — the user moved it out of Settings 2026-12-06:
+      rules are always loaded), **project** (`AGENTS.md` recognized as the
+      emerging cross-tool standard, plus `NORN.md`), **provider** (per-provider
+      instructions on the provider record, e.g. "answer in this model's house
+      style")
+- [x] **Delivery** is the Phase 1c injection path, seeded here: rules become a
       system-prompt section on the provider bus, identical behavior for
-      Anthropic/OpenAI-compat/Gemini/Ollama (Anthropic `system` blocks are
-      already the transport — the billing block stays first)
-- [ ] **Discovery & visibility**: project rules are detected on project
-      open; the chat strip shows which rule scopes are active (chips), and
-      the assembled rules are previewable in Settings so nothing is sent
-      invisibly
-- [ ] **Controls**: per-scope enable/disable toggles (persisted), size caps
-      with an explicit warning when rules are truncated, and a one-click
-      "disable all rules" for a clean turn
-- [ ] Rust: rule-file loading in `commands/` with the same path-validation
-      + size-cap posture as `commands/fs.rs`; no rule file is ever read from
-      outside configured scopes
-- [ ] Depends on Phase 1c's injection mechanism; project scope becomes most
-      useful once Phase 2 workspaces exist, but ships with plain folders first
+      Anthropic/OpenAI-compat/Gemini/Ollama (Anthropic `system` blocks — the
+      billing block stays first; OpenAI-compat gets a leading system message;
+      Gemini a `systemInstruction` field)
+- [x] **Discovery & visibility**: project rules are detected on workspace
+      open; the chat strip shows which rule scopes are active (chips). Per the
+      user (2026-12-06) there is no Settings surface — the strip's rules menu
+      is the only control point
+- [x] **Controls**: per-scope enable/disable toggles (persisted), size caps
+      (128 KiB per source) with an explicit warning when rules are truncated,
+      and a one-click "disable all rules" for a clean turn
+- [x] Rust: rule-file loading in `commands/rules.rs` with the same
+      path-validation + size-cap posture as `commands/fs.rs`; no rule file is
+      ever read from outside configured scopes
+- [x] Injection mechanism shipped with 1e (Phase 1c can reuse it for skills);
+      project scope becomes most useful once Phase 2 workspaces exist, but
+      ships with plain folders first
 
 ## Phase 2 — GitHub Integration
 

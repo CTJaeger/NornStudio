@@ -61,6 +61,11 @@ pub struct ProviderConfig {
     /// unlimited (cloud APIs).
     #[serde(default)]
     pub slots_total: Option<u32>,
+    /// Phase 1e provider scope: standing instructions for this provider
+    /// ("answer in this model's house style"). Delivered as part of the
+    /// assembled rules system section; never a secret.
+    #[serde(default)]
+    pub instructions: Option<String>,
 }
 
 /// Token usage reported by a backend, when available.
@@ -127,20 +132,27 @@ pub fn default_base_url(kind: ProviderKind) -> &'static str {
 
 /// Streams a chat completion, invoking `on_event` for every parsed event.
 ///
+/// `system` carries the assembled rules text (Phase 1e) — the system-prompt
+/// section injected identically for every wire protocol. None/empty means no
+/// system content.
+///
 /// The callback is sync-friendly (used from async tasks to emit Tauri events).
 /// Implementations must not leak the API key into error strings.
 pub async fn stream_chat(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
+    system: Option<&str>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
 ) -> Result<(), String> {
     match config.kind {
         ProviderKind::OpenAiCompat => {
-            openai_compat::stream(config, api_key, messages, on_event).await
+            openai_compat::stream(config, api_key, messages, system, on_event).await
         }
-        ProviderKind::Anthropic => anthropic::stream(config, api_key, messages, on_event).await,
-        ProviderKind::Gemini => gemini::stream(config, api_key, messages, on_event).await,
+        ProviderKind::Anthropic => {
+            anthropic::stream(config, api_key, messages, system, on_event).await
+        }
+        ProviderKind::Gemini => gemini::stream(config, api_key, messages, system, on_event).await,
     }
 }
 

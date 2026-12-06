@@ -11,8 +11,10 @@
 import { onMount } from 'svelte';
 import { t } from '../i18n';
 import { chat, providerModelsList } from '../stores/chat.svelte';
+import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages } from '../markdown';
+import { rulesGlobalEnsure, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
 import Icon from '../components/Icon.svelte';
 import { providerIconName } from '../icons';
@@ -31,14 +33,98 @@ function avatarName(msg: { role: string; provider?: string }): string {
 let showProviders = $state(false);
 let input = $state('');
 let messagesEl = $state<HTMLElement | null>(null);
+/** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
+let showRulesMenu = $state(false);
+/** The rules chip + menu wrapper: outside-click dismissal compares against
+ *  it (review finding — the menu needs a way to close besides re-clicking
+ *  the chip). */
+let rulesWrap: HTMLElement | undefined = $state();
 
-onMount(() => chat.init());
+/** Closes the rules menu on a click outside the chip/menu, or on Escape. */
+function onWindowClick(e: MouseEvent): void {
+	if (!showRulesMenu) return;
+	const target = e.target;
+	if (target instanceof Node && rulesWrap?.contains(target)) return;
+	showRulesMenu = false;
+}
+
+function onWindowKeydown(e: KeyboardEvent): void {
+	if (e.key === 'Escape') showRulesMenu = false;
+}
+
+/** Typed scope list for the menu's checkbox rows (template arrays widen to
+ *  string[], which would break the RulesEnabled index). */
+const RULE_SCOPES: (keyof RulesEnabled)[] = ['global', 'project', 'provider'];
+
+onMount(() => {
+	chat.init();
+	// Rules-menu dismissal (review finding): a click outside the chip/menu or
+	// Escape closes it. Window listeners rather than <svelte:window> — the
+	// menu lives inside the status strip, where svelte:window is not allowed.
+	window.addEventListener('click', onWindowClick);
+	window.addEventListener('keydown', onWindowKeydown);
+	return () => {
+		window.removeEventListener('click', onWindowClick);
+		window.removeEventListener('keydown', onWindowKeydown);
+	};
+});
 
 // Keep the newest message in view while streaming.
 $effect(() => {
 	const text = chat.streaming?.text;
 	if (text !== undefined && messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
 });
+
+/** Inputs of the last refresh. The refresh effect below transitively tracks
+ *  the whole `chat.activeProvider` getter chain, so unrelated churn (a
+ *  conversation switch) re-runs it even when the rules inputs did not
+ *  change; the key guard skips the redundant IPC + disk re-read in that
+ *  case (review finding). A genuine input change always produces a new key. */
+let lastRefreshKey: string | null = null;
+
+/** Refreshes the rules report for the strip chips. Instructions are only
+ *  forwarded while the provider scope is on: Rust discards them otherwise,
+ *  and an uncapped instructions field must not ride across the IPC bridge on
+ *  every refresh (review finding). */
+function refreshRules(): void {
+	const instructions = rules.enabled.provider
+		? (chat.activeProvider?.instructions ?? null)
+		: null;
+	const key = JSON.stringify([ui.workspacePath, instructions, rules.enabled]);
+	if (key === lastRefreshKey) return;
+	lastRefreshKey = key;
+	void rules.refresh(ui.workspacePath, instructions);
+}
+
+$effect(() => {
+	// Dependencies: workspace root, active provider, its instructions, toggles.
+	ui.workspacePath;
+	chat.activeProvider?.instructions;
+	rules.enabled;
+	refreshRules();
+});
+
+/** Opens the global rules file in the built-in editor; creates it empty on
+ *  first use. The path comes from Rust directly (not the report), so a
+ *  corrupt/oversized file or a failed report never dead-ends the action
+ *  (review finding); failures surface in the status message — including the
+ *  file path — instead of silently doing nothing.
+ *
+ *  Known boundary: a *binary*-corrupt rules file cannot be opened in a text
+ *  editor at all; the status message names the path so the user can remove
+ *  or fix it (e.g. by opening the config folder in the Explorer). */
+async function openGlobalRules(): Promise<void> {
+	showRulesMenu = false;
+	try {
+		// Rust creates the file empty on first use and returns the path —
+		// no get-then-create dance that could not tell "absent" from "exists
+		// and empty", and no redundant write that could block the open.
+		const path = await rulesGlobalEnsure();
+		await ui.openFile(path);
+	} catch (err) {
+		ui.statusMessage = String(err);
+	}
+}
 
 function send(): void {
 	const text = input;
@@ -196,6 +282,63 @@ function openImage(path: string): void {
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
 			</span>
+			<!-- Rules chip (Phase 1e): which scopes feed the system section.
+			     The menu holds the only per-scope controls — rules are always
+			     loaded and stay out of Settings (user request 2026-12-06).
+			     Toggling a scope flips `rules.enabled`, which re-runs the
+			     refresh $effect above, so no manual refresh is needed here. -->
+			{#if chat.activeProvider}
+				<div class="rules-wrap" bind:this={rulesWrap}>
+					<button
+						class="rules-chip"
+						class:warn={rules.anyTruncated || rules.reportFailed || rules.failedScopes.length > 0}
+						onclick={() => (showRulesMenu = !showRulesMenu)}
+						title={rules.reportFailed
+							? t('chat.rules.stale')
+							: rules.failedScopes.length > 0
+								? t('chat.rules.scopeError')
+								: t('chat.rules.title')}
+					>
+						{t('chat.rules')}
+						{#if rules.activeScopes.length}
+							: {rules.activeScopes.map((s) => t(`chat.rules.scope.${s.scope}`)).join(' · ')}
+						{/if}
+						{#if rules.anyTruncated || rules.failedScopes.length > 0}⚠{/if}
+					</button>
+					{#if showRulesMenu}
+						<div class="rules-menu" role="menu">
+							{#each RULE_SCOPES as scope (scope)}
+								{@const scopeError = rules.errorFor(scope)}
+								<label class="rules-toggle">
+									<input
+										type="checkbox"
+										checked={rules.enabled[scope]}
+										onchange={(e) => rules.setScope(scope, e.currentTarget.checked)}
+									/>
+									<span>{t(`chat.rules.scope.${scope}`)}</span>
+								</label>
+								{#if scopeError}
+									<!-- A failed source must be visible: the scope is
+									     enabled but contributes nothing (review finding —
+									     silently skipping would hide a broken rules file). -->
+									<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
+								{/if}
+							{/each}
+							{#if rules.anyTruncated}
+								<p class="rules-warn">⚠ {t('chat.rules.truncated')}</p>
+							{/if}
+							<div class="rules-actions">
+								<button onclick={() => void openGlobalRules()}>{t('chat.rules.openGlobal')}</button>
+								{#if rules.enabled.global || rules.enabled.project || rules.enabled.provider}
+									<button onclick={() => rules.disableAll()}>{t('chat.rules.disableAll')}</button>
+								{:else}
+									<button onclick={() => rules.enableAll()}>{t('chat.rules.enableAll')}</button>
+								{/if}
+							</div>
+						</div>
+					{/if}
+				</div>
+			{/if}
 			<!-- Provider picker, styled as part of the strip (user request
 			     2026-12-06: after the context details, same row look). -->
 			{#if chat.providers.length}
@@ -441,5 +584,69 @@ function openImage(path: string): void {
 	}
 	.error {
 		color: var(--fg-error);
+	}
+	/* Rules chip + menu (Phase 1e). The menu opens upward from the strip so
+	   it never covers the composer. */
+	.rules-wrap {
+		position: relative;
+	}
+	.rules-chip {
+		font-size: 11px;
+		color: var(--fg-muted);
+		background: transparent;
+		border: 1px dashed var(--border);
+		border-radius: 999px;
+		padding: 1px 8px;
+		cursor: pointer;
+		max-width: 320px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.rules-chip:hover {
+		border-style: solid;
+		color: var(--fg);
+	}
+	.rules-chip.warn {
+		color: var(--fg-warning, #b26a00);
+		border-color: var(--fg-warning, #b26a00);
+	}
+	.rules-menu {
+		position: absolute;
+		bottom: calc(100% + 6px);
+		left: 0;
+		z-index: 30;
+		min-width: 240px;
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 10px;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	}
+	.rules-toggle {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12px;
+		cursor: pointer;
+	}
+	.rules-warn {
+		font-size: 11px;
+		color: var(--fg-warning, #b26a00);
+		margin: 0;
+	}
+	.rules-actions {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		border-top: 1px solid var(--border);
+		padding-top: 6px;
+	}
+	.rules-actions button {
+		font-size: 11px;
+		text-align: left;
 	}
 </style>

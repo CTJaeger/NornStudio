@@ -34,7 +34,10 @@ pub fn run() {
             commands::chat::chat_stream,
             commands::chat::chat_cancel,
             commands::chat::chat_status,
-            commands::chat::provider_models_with_key
+            commands::chat::provider_models_with_key,
+            commands::rules::rules_global_ensure,
+            commands::rules::rules_global_path,
+            commands::rules::rules_report
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
