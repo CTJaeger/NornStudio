@@ -16,9 +16,12 @@ pub mod sse;
 
 use serde::{Deserialize, Serialize};
 
-/// Wire protocol / backend family of a provider.
+/// Wire protocol / backend family of a provider. The wire form must match the
+/// frontend's `ProviderKind` strings (`openai_compat`), hence snake_case —
+/// `lowercase` produced `openaicompat` and every test failed with
+/// "unknown variant" (user report 2026-12-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     /// OpenAI chat-completions API; also Ollama `/v1`, llama.cpp server,
     /// LM Studio and any other OpenAI-compatible endpoint.
