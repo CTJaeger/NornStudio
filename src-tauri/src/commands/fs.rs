@@ -67,12 +67,14 @@ pub struct DirListing {
 #[tauri::command]
 pub fn list_dir(path: String) -> Result<DirListing, String> {
     let dir = validate_path(&path)?;
-    let rd = fs::read_dir(&dir).map_err(|e| format!("cannot read directory {}: {e}", dir.display()))?;
+    let rd =
+        fs::read_dir(&dir).map_err(|e| format!("cannot read directory {}: {e}", dir.display()))?;
 
     let mut entries = Vec::new();
     let mut truncated = false;
     for entry in rd {
-        let entry = entry.map_err(|e| format!("directory entry error in {}: {e}", dir.display()))?;
+        let entry =
+            entry.map_err(|e| format!("directory entry error in {}: {e}", dir.display()))?;
         if entries.len() == MAX_DIR_ENTRIES {
             truncated = true;
             break;
@@ -96,7 +98,11 @@ pub fn list_dir(path: String) -> Result<DirListing, String> {
         });
     }
 
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     Ok(DirListing { entries, truncated })
 }
 

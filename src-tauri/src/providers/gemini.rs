@@ -3,7 +3,7 @@
 //! The key is sent via the `x-goog-api-key` header — never as a URL query
 //! parameter, so it cannot leak into logs or error strings.
 
-use super::{sse::SseReader, ChatEvent, ChatMessage, ProviderConfig};
+use super::{ChatEvent, ChatMessage, ProviderConfig, sse::SseReader};
 
 fn base(config: &ProviderConfig) -> String {
     config
@@ -99,7 +99,9 @@ pub async fn stream(
             };
             for part in parts {
                 if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                    on_event(ChatEvent::Delta { text: text.to_string() });
+                    on_event(ChatEvent::Delta {
+                        text: text.to_string(),
+                    });
                 }
             }
         }
@@ -108,7 +110,10 @@ pub async fn stream(
     Ok(())
 }
 
-pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn list_models(
+    config: &ProviderConfig,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
     let key = api_key.ok_or("Gemini provider requires an API key")?;
     let client = client()?;
     let response = client

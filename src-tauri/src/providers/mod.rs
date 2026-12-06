@@ -104,7 +104,10 @@ pub const MAX_429_RETRIES: u32 = 2;
 /// that bit the first subscription turn (2026-12-06) — a hint that Anthropic
 /// is rate-limiting the subscription rather than the app misbehaving.
 pub fn error_message(status: reqwest::StatusCode, text: &str) -> String {
-    let mut msg = format!("backend returned {status}: {}", cap_error_body(text.to_string()));
+    let mut msg = format!(
+        "backend returned {status}: {}",
+        cap_error_body(text.to_string())
+    );
     if status.as_u16() == 429 && text.contains("rate_limit_error") {
         msg.push_str(
             " — Anthropic is rate-limiting this subscription (usage or burst limit); wait for the limit window and try again",
@@ -142,7 +145,10 @@ pub async fn stream_chat(
 }
 
 /// Lists model ids the backend offers (connection health check).
-pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn list_models(
+    config: &ProviderConfig,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
     match config.kind {
         ProviderKind::OpenAiCompat => openai_compat::list_models(config, api_key).await,
         ProviderKind::Anthropic => anthropic::list_models(config, api_key).await,

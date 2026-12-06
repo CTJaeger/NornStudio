@@ -140,14 +140,19 @@ fn visible_text(raw: &str) -> String {
 /// browser auth succeeded but the process stayed alive). The moment a token
 /// appears we stop the CLI and store what we have.
 #[tauri::command]
-pub async fn subscription_connect(app: tauri::AppHandle, provider_id: String) -> Result<(), String> {
+pub async fn subscription_connect(
+    app: tauri::AppHandle,
+    provider_id: String,
+) -> Result<(), String> {
     let mut child = wizard_command(&claude_bin())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("claude CLI not reachable ({e}); install it or paste a token manually"))?;
+        .map_err(|e| {
+            format!("claude CLI not reachable ({e}); install it or paste a token manually")
+        })?;
 
     // Answer the wizard's prompts: it waits for Enter between steps (browser
     // hand-off, token reveal). Drips are harmless while the browser auth is
@@ -194,7 +199,8 @@ pub async fn subscription_connect(app: tauri::AppHandle, provider_id: String) ->
     let _ = child.wait().await;
     let mut err_text = String::new();
     if let Some(mut stderr) = child.stderr.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), stderr.read_to_string(&mut err_text)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), stderr.read_to_string(&mut err_text))
+            .await;
     }
 
     let token = token.ok_or_else(|| {
@@ -215,7 +221,8 @@ mod tests {
 
     #[test]
     fn finds_token_amid_surrounding_output() {
-        let text = "Opening browser…\nAuthorized!\nYour token: sk-ant-oat01-AbCdEf1234567890xy\nAll done.";
+        let text =
+            "Opening browser…\nAuthorized!\nYour token: sk-ant-oat01-AbCdEf1234567890xy\nAll done.";
         assert_eq!(
             extract_token(text),
             Some("sk-ant-oat01-AbCdEf1234567890xy".to_string())
@@ -235,7 +242,8 @@ mod tests {
     /// `stty cols 500` in [`super::wizard_command`], not by rejoining lines.
     #[test]
     fn visible_text_recovers_token_despite_inline_styling() {
-        let styled = "\x1b[32m\x1b[1msk-ant-oat01-AbCdEf\x1b[0m1234\x1b[K\x1b[36m567890xy\x1b[0m\x1b[?25l";
+        let styled =
+            "\x1b[32m\x1b[1msk-ant-oat01-AbCdEf\x1b[0m1234\x1b[K\x1b[36m567890xy\x1b[0m\x1b[?25l";
         assert_eq!(
             extract_token(&visible_text(styled)),
             Some("sk-ant-oat01-AbCdEf1234567890xy".to_string())

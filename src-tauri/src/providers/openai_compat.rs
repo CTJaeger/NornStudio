@@ -3,7 +3,7 @@
 //! Covers OpenAI proper, Ollama `/v1`, llama.cpp server, LM Studio and any
 //! other endpoint speaking the OpenAI wire protocol.
 
-use super::{sse::SseReader, ChatEvent, ChatMessage, ProviderConfig};
+use super::{ChatEvent, ChatMessage, ProviderConfig, sse::SseReader};
 
 fn base(config: &ProviderConfig) -> String {
     config
@@ -57,7 +57,10 @@ pub async fn stream(
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        log::warn!("openai_compat {status}: {}", super::cap_error_body(text.clone()));
+        log::warn!(
+            "openai_compat {status}: {}",
+            super::cap_error_body(text.clone())
+        );
         return Err(super::error_message(status, &text));
     }
 
@@ -95,7 +98,9 @@ pub async fn stream(
                 .and_then(|d| d.get("content"))
                 .and_then(|v| v.as_str())
             {
-                on_event(ChatEvent::Delta { text: text.to_string() });
+                on_event(ChatEvent::Delta {
+                    text: text.to_string(),
+                });
             }
         }
     }
@@ -104,7 +109,10 @@ pub async fn stream(
 }
 
 /// Lists model ids (`GET /models`). Also used as the connection health check.
-pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn list_models(
+    config: &ProviderConfig,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
     let client = client()?;
     let mut request = client.get(format!("{}/models", base(config)));
     if let Some(auth) = auth_header(api_key) {
@@ -117,7 +125,10 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        log::warn!("openai_compat {status}: {}", super::cap_error_body(text.clone()));
+        log::warn!(
+            "openai_compat {status}: {}",
+            super::cap_error_body(text.clone())
+        );
         return Err(super::error_message(status, &text));
     }
     let value: serde_json::Value = response

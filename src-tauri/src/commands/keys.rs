@@ -61,7 +61,9 @@ fn vault_state() -> &'static Mutex<VaultState> {
 /// Locks the vault state, mapping poisoning to an error instead of panicking
 /// (review finding 9: no `.expect()` on command paths).
 fn lock_state() -> Result<MutexGuard<'static, VaultState>, String> {
-    vault_state().lock().map_err(|_| "vault state lock poisoned".to_string())
+    vault_state()
+        .lock()
+        .map_err(|_| "vault state lock poisoned".to_string())
 }
 
 /// Path of the age-encrypted vault inside the app config dir.
@@ -93,11 +95,9 @@ fn vault_load(path: &std::path::Path, password: &str) -> Result<Vault, String> {
 fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(), String> {
     let plaintext = serde_json::to_string_pretty(vault).map_err(|e| e.to_string())?;
     let identity = age::secrecy::SecretString::from(password.to_string());
-    let ciphertext = age::encrypt_and_armor(
-        &age::scrypt::Recipient::new(identity),
-        plaintext.as_bytes(),
-    )
-    .map_err(|e| format!("cannot encrypt vault: {e}"))?;
+    let ciphertext =
+        age::encrypt_and_armor(&age::scrypt::Recipient::new(identity), plaintext.as_bytes())
+            .map_err(|e| format!("cannot encrypt vault: {e}"))?;
 
     // Atomic write (review finding 10): temp file in the same directory,
     // owner-only permissions set *before* the content lands, then rename.
@@ -105,8 +105,8 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
     let dir = path
         .parent()
         .ok_or_else(|| "vault path has no parent directory".to_string())?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("cannot create vault temp: {e}"))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("cannot create vault temp: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

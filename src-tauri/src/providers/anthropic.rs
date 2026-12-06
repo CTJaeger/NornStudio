@@ -1,6 +1,8 @@
 //! Anthropic Messages API (streaming SSE).
 
-use super::{ChatEvent, ChatMessage, ProviderConfig, error_message, sse::SseReader, MAX_429_RETRIES};
+use super::{
+    ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, error_message, sse::SseReader,
+};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -114,7 +116,10 @@ pub async fn stream(
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        log::warn!("anthropic {status}: {}", super::cap_error_body(text.clone()));
+        log::warn!(
+            "anthropic {status}: {}",
+            super::cap_error_body(text.clone())
+        );
         return Err(error_message(status, &text));
     }
 
@@ -141,7 +146,9 @@ pub async fn stream(
                         .and_then(|d| d.get("text"))
                         .and_then(|v| v.as_str())
                     {
-                        on_event(ChatEvent::Delta { text: text.to_string() });
+                        on_event(ChatEvent::Delta {
+                            text: text.to_string(),
+                        });
                     }
                 }
                 Some("message_start") => {
@@ -166,13 +173,14 @@ pub async fn stream(
             }
         }
     }
-    on_event(ChatEvent::Done {
-        usage: Some(usage),
-    });
+    on_event(ChatEvent::Done { usage: Some(usage) });
     Ok(())
 }
 
-pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn list_models(
+    config: &ProviderConfig,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
     let key = api_key.ok_or("Anthropic provider requires an API key")?;
     let client = client()?;
     let response = with_auth(
@@ -182,12 +190,15 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
         key,
     )
     .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
+    .await
+    .map_err(|e| format!("request failed: {e}"))?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        log::warn!("anthropic list_models {status}: {}", super::cap_error_body(text.clone()));
+        log::warn!(
+            "anthropic list_models {status}: {}",
+            super::cap_error_body(text.clone())
+        );
         return Err(error_message(status, &text));
     }
     let value: serde_json::Value = response

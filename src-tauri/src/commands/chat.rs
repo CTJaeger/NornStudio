@@ -79,9 +79,13 @@ pub async fn chat_stream(
     // Governor: reject (with a clear message) when we already use our share.
     let cap = governor_cap(config.slots_total);
     {
-        let mut map = inflight.lock().map_err(|_| "state lock poisoned".to_string())?;
+        let mut map = inflight
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
         let used = map.get(&config.id).copied().unwrap_or(0);
-        if let Some(cap) = cap && used >= cap {
+        if let Some(cap) = cap
+            && used >= cap
+        {
             return Err(format!(
                 "provider busy: {used}/{} slots in use, governor cap {cap} (75% of configured slots)",
                 config.slots_total.unwrap_or(0)
