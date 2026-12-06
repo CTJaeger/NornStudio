@@ -1,0 +1,17 @@
+# Weekly dependency updates — the project's standing rule is "latest safe
+# packages always": safety outranks newness, and Dependabot PRs surface both
+# together. PRs land on develop (the default branch) per the branch model.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
