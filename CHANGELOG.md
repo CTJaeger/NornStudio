@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **CI pipeline** (GitHub Actions): every push to `develop`/`main` and every
+  pull request runs the quality gates — `cargo fmt --check`, `clippy -D
+  warnings`, `cargo test`, `cargo audit` (with the documented ignores from
+  `src-tauri/audit.toml`), `svelte-check`, the frontend build and `npm audit`.
+- **Branch model enforced**: `develop` is the integration branch and default
+  branch; a CI job fails any pull request that does not target `develop`
+  (release PRs `develop` → `main` are the only exception). Documented in the
+  README and the pull request template.
+- **Dependabot** (weekly): npm, cargo and GitHub Actions updates, landing as
+  PRs against `develop`.
+
+### Notes
+
+- TypeScript stays pinned to `~6.0.3` (see 0.3.0 Notes): TypeScript 7.1 is
+  expected to bring the API back and svelte-check is likely to follow, but
+  there is no ETA (checked 2026-12-06). Availability is re-checked
+  periodically; the pin is lifted once svelte-check supports TS 7.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
