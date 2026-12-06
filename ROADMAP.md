@@ -6,7 +6,7 @@
 
 **Status:** Phase 1 (provider bus, chat, key vault, slot governor) shipped in
 0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
-progress. Phase 1b/1c, 2 and 3 pending.
+progress. Phase 1b–1e, 2 and 3 pending.
 
 ---
 
@@ -184,6 +184,36 @@ bus — no external service, no API keys.
       cloud metadata IPs), response size + redirect caps, no cookies/auth
       leakage; scanning/registration review like the other network paths
 - [ ] Security review pass on the web module before it ships (global rule §5)
+
+## Phase 1e — Rules (global / project / provider instructions)
+
+Chat currently sends raw messages only — no instruction context is picked
+up anywhere (verified 2026-12-06). Rules close that gap: standing
+instructions the model must see on every turn, scoped like the user
+expects from their agent tools.
+
+- [ ] **Three scopes**, combined in order (later wins on conflict, all are
+      sent): **global** (user-level rules file, managed in module settings),
+      **project** (rules file at the opened project/workspace root —
+      `AGENTS.md` recognized as the emerging cross-tool standard, plus a
+      Norn-specific name), **provider** (per-provider instructions on the
+      provider record, e.g. "answer in this model's house style")
+- [ ] **Delivery** reuses the Phase 1c injection path: rules become a
+      system-prompt section on the provider bus, identical behavior for
+      Anthropic/OpenAI-compat/Gemini/Ollama (Anthropic `system` blocks are
+      already the transport — the billing block stays first)
+- [ ] **Discovery & visibility**: project rules are detected on project
+      open; the chat strip shows which rule scopes are active (chips), and
+      the assembled rules are previewable in Settings so nothing is sent
+      invisibly
+- [ ] **Controls**: per-scope enable/disable toggles (persisted), size caps
+      with an explicit warning when rules are truncated, and a one-click
+      "disable all rules" for a clean turn
+- [ ] Rust: rule-file loading in `commands/` with the same path-validation
+      + size-cap posture as `commands/fs.rs`; no rule file is ever read from
+      outside configured scopes
+- [ ] Depends on Phase 1c's injection mechanism; project scope becomes most
+      useful once Phase 2 workspaces exist, but ships with plain folders first
 
 ## Phase 2 — GitHub Integration
 
