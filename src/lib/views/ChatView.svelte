@@ -10,10 +10,23 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
-import { chat } from '../stores/chat.svelte';
+import { chat, providerModelsList } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages } from '../markdown';
 import ProviderManager from './ProviderManager.svelte';
+import Icon from '../components/Icon.svelte';
+import { providerIconName } from '../icons';
+
+/** Strato avatar for a message: the person icon for users; assistants get
+ *  the icon of the provider that produced THIS answer (stamped at send
+ *  time) — not the conversation's current provider, so switching providers
+ *  mid-chat does not repaint older bubbles (user report 2026-12-06). */
+function avatarName(msg: { role: string; provider?: string }): string {
+	if (msg.role === 'user') return 'user';
+	const id = msg.provider ?? chat.active?.providerId;
+	const kind = chat.providers.find((p) => p.id === id)?.kind;
+	return kind ? providerIconName(kind) : 'model';
+}
 
 let showProviders = $state(false);
 let input = $state('');
@@ -57,20 +70,27 @@ function openImage(path: string): void {
 
 <div class="chat">
 	<header class="bar">
-		<span class="select-wrap">
-			<select
-				aria-label={t('chat.conversations')}
-				value={chat.activeId ?? ''}
-				onchange={(e) => {
-					const v = (e.currentTarget as HTMLSelectElement).value;
-					if (v) chat.selectConversation(v);
-				}}
-			>
-				{#each chat.conversations as c (c.id)}
-					<option value={c.id}>{c.title || t('chat.newChat')}</option>
-				{/each}
-			</select>
-		</span>
+		<!-- History switcher: only once there is something to switch between
+		     (a lone/absent conversation made this look like a broken, empty
+		     provider dropdown — user screenshot 2026-12-06). The provider
+		     picker lives in the status strip below. -->
+		{#if chat.conversations.length > 1}
+			<span class="bar-label">{t('chat.conversations')}</span>
+			<span class="select-wrap">
+				<select
+					aria-label={t('chat.conversations')}
+					value={chat.activeId ?? ''}
+					onchange={(e) => {
+						const v = (e.currentTarget as HTMLSelectElement).value;
+						if (v) chat.selectConversation(v);
+					}}
+				>
+					{#each chat.conversations as c (c.id)}
+						<option value={c.id}>{c.title || t('chat.newChat')}</option>
+					{/each}
+				</select>
+			</span>
+		{/if}
 		<span class="spacer"></span>
 		<button onclick={newChat}>{t('chat.newChat')}</button>
 		<button onclick={() => (showProviders = true)}>{t('chat.manage')}</button>
@@ -84,8 +104,17 @@ function openImage(path: string): void {
 	{:else}
 		<div class="messages" bind:this={messagesEl}>
 			{#each chat.active?.messages ?? [] as msg, i (i)}
+				{@const streamingSlot = chat.streaming !== null && i === chat.streaming.assistantIndex && !msg.content && !msg.failed}
+				{#if !streamingSlot}
 				<div class="msg" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
-					<div class="role">{msg.role === 'user' ? '🧑' : '🤖'}</div>
+					<div class="role">
+				<Icon name={avatarName(msg)} size={18} />
+				<!-- Which model produced this answer (user request
+				     2026-12-06); older messages without a stamp show none. -->
+				{#if msg.role === 'assistant' && msg.model}
+					<span class="who" title={msg.model}>{msg.model}</span>
+				{/if}
+			</div>
 					<div class="body">
 						{#if msg.role === 'assistant'}
 							{@const html = renderMarkdown(msg.content)}
@@ -95,7 +124,7 @@ function openImage(path: string): void {
 								<div class="thumbs">
 									{#each images as img}
 										<button class="thumb" onclick={() => openImage(img.path)} title={img.path}>
-											🖼 {img.label}
+											<Icon name="image" size={12} /> {img.label}
 										</button>
 									{/each}
 								</div>
@@ -110,6 +139,7 @@ function openImage(path: string): void {
 						{/if}
 					</div>
 				</div>
+				{/if}
 			{:else}
 				<div class="empty">
 					<p>{t('chat.empty')}</p>
@@ -118,7 +148,7 @@ function openImage(path: string): void {
 
 			{#if chat.streaming}
 				<div class="msg assistant">
-					<div class="role">🤖</div>
+					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: chat.streaming.providerId })} size={18} /></div>
 					<div class="body">
 						{@html renderMarkdown(chat.streaming.text)}
 						<span class="cursor">▍</span>
@@ -145,7 +175,10 @@ function openImage(path: string): void {
 		<!-- Status strip below the chat (user request 2026-12-05): model,
 		     slots + governor cap, context estimate / compaction hint. -->
 		<div class="status">
-			<span>{t('chat.status.model')}: <code>{chat.activeProvider?.model ?? '—'}</code></span>
+			<!-- Model identification lives in the provider/model dropdowns
+			     below (user request 2026-12-06: no second "Model:" span);
+			     the model select lists the active provider's models, local
+			     ones included. -->
 			{#if chat.status}
 				<span>
 					{t('chat.status.slots')}: {chat.status.inflight}
@@ -163,6 +196,43 @@ function openImage(path: string): void {
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
 			</span>
+			<!-- Provider picker, styled as part of the strip (user request
+			     2026-12-06: after the context details, same row look). -->
+			{#if chat.providers.length}
+				<span class="select-wrap status-select">
+					<select
+						aria-label={t('chat.provider')}
+						value={chat.activeProvider?.id ?? ''}
+						onchange={(e) => {
+							const v = (e.currentTarget as HTMLSelectElement).value;
+							if (v) chat.setActiveProvider(v);
+						}}
+					>
+						{#each chat.providers as p (p.id)}
+							<option value={p.id}>{p.name}</option>
+						{/each}
+					</select>
+				</span>
+				<!-- Model switch for providers that serve several (Claude
+				     ships Opus/Sonnet/Fable/Haiku; user request 2026-12-06).
+				     Hidden while the provider offers only its one model. -->
+				{#if chat.activeProvider}
+					<span class="select-wrap status-select">
+						<select
+							aria-label={t('chat.model')}
+							value={chat.activeModel ?? ''}
+							onchange={(e) => {
+								const v = (e.currentTarget as HTMLSelectElement).value;
+								if (v) chat.setActiveModel(v);
+							}}
+						>
+							{#each providerModelsList(chat.activeProvider) as m (m)}
+								<option value={m}>{m}</option>
+							{/each}
+						</select>
+					</span>
+				{/if}
+			{/if}
 			{#if chat.suggestCompact}
 				<span class="compact">⚠ {t('chat.status.compact')}</span>
 			{/if}
@@ -191,15 +261,11 @@ function openImage(path: string): void {
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-panel);
 	}
-	/* The wrapper is the flex item; the select itself keeps the global
-	   baseline from app.css (height, padding, arrow space). */
-	.bar .select-wrap {
-			flex: 1;
-			min-width: 0;
-		}
-	.bar .select-wrap > select {
-			width: 100%;
-		}
+	.bar-label {
+		font-size: 12px;
+		color: var(--fg-muted);
+		white-space: nowrap;
+	}
 	button {
 		background: var(--bg-hover);
 		color: var(--fg);
@@ -246,6 +312,19 @@ function openImage(path: string): void {
 	.msg .role {
 		font-size: 16px;
 		line-height: 1.4;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 2px;
+	}
+	.msg .role .who {
+		font-size: 9px;
+		line-height: 1.2;
+		color: var(--fg-muted);
+		max-width: 72px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.msg .body {
 		background: var(--bg-panel);
@@ -337,8 +416,25 @@ function openImage(path: string): void {
 		background: var(--bg-panel);
 		flex-wrap: wrap;
 	}
-	.status code {
-		font-family: monospace;
+	/* Provider picker reads as part of the strip, not a form control: strip
+	   font size and muted color, border only appears on hover/focus. */
+	.status-select select {
+		height: 18px;
+		padding: 0 16px 0 4px;
+		font-size: 11px;
+		background: transparent;
+		border-color: transparent;
+		color: var(--fg-muted);
+		max-width: 240px;
+		text-overflow: ellipsis;
+	}
+	.status-select::after {
+		right: 5px;
+	}
+	.status-select:hover select,
+	.status-select select:focus-visible {
+		border-color: var(--border);
+		background: var(--bg-main);
 	}
 	.compact {
 		color: var(--fg-warning, #b26a00);

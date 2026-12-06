@@ -1,7 +1,7 @@
 [package]
-name = "ai-studio"
-version = "0.2.0"
-description = "AI Studio - a standalone multi-provider AI development environment"
+name = "norn-studio"
+version = "0.3.0"
+description = "Norn Studio - a standalone multi-provider AI development environment"
 authors = ["you"]
 edition = "2024"
 
@@ -11,7 +11,7 @@ edition = "2024"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "ai_studio_lib"
+name = "norn_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -24,11 +24,27 @@ tauri-plugin-window-state = "2"
 tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
-keyring = "3"
+# Features are mandatory, not optional cosmetics: keyring 3 compiles NO
+# backend without them, and the no-backend build stores secrets in process
+# memory only — writes "succeed" in-process and vanish on restart (user
+# report 2026-12-06: subscription token lost, "requires an API key" on the
+# next send). sync-secret-service talks to the same org.freedesktop.secrets
+# daemon as GNOME Keyring / secret-tool; crypto-rust keeps it openssl-free.
+keyring = { version = "3", features = [
+    "apple-native",
+    "windows-native",
+    "sync-secret-service",
+    "crypto-rust",
+] }
 age = { version = "0.13", features = ["armor"] }
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Structured logging: the debug-mandatory dev launch sets RUST_LOG; without a
+# logger init the "debug log" would contain nothing from our own code (user
+# report 2026-12-06 — a backend 429 left the log empty).
+log = "0.4"
+env_logger = "0.11"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -2,7 +2,7 @@
 //! the frontend, and enforce the local-slot concurrency governor.
 //!
 //! Governor rule (user request 2026-12-05): when a backend reports (or the
-//! user configures) its parallel-slot capacity, AI Studio uses at most 75% of
+//! user configures) its parallel-slot capacity, Norn Studio uses at most 75% of
 //! it for our own streams, leaving headroom for other processes on the same
 //! machine (typical for local LLM servers like the gx10 box).
 //!

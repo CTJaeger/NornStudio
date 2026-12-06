@@ -1,4 +1,4 @@
-//! AI Studio application core.
+//! Norn Studio application core.
 //!
 //! Wires the Tauri runtime: plugins first, then the modular IPC commands
 //! (see [`commands`]). The scaffold's demo `greet` command was removed — it
@@ -9,6 +9,9 @@ mod providers;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // RUST_LOG controls verbosity (npm run dev:debug sets it); without the
+    // variable only warn+ lands in the tee'd debug log.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     tauri::Builder::default()
         // Folder picker for "Open Folder…" in the explorer view.
         .plugin(tauri_plugin_dialog::init())
@@ -26,6 +29,8 @@ pub fn run() {
             commands::keys::vault_lock,
             commands::keys::key_save,
             commands::keys::key_delete,
+            commands::keys::key_present,
+            commands::subscription::subscription_connect,
             commands::chat::chat_stream,
             commands::chat::chat_cancel,
             commands::chat::chat_status,

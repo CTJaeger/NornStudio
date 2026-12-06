@@ -12,6 +12,9 @@
 //! - Plaintext secrets never touch disk or logs in either mode. There is no
 //!   IPC command that returns a stored secret to the frontend: reads happen
 //!   inside Rust ([`read_secret`]) and are consumed there directly.
+//! - The `keyring` crate needs explicit backend features (Cargo.toml); an
+//!   unfeatured build stores secrets in process memory only.
+//!   [`keyring_backend_available`] therefore probes with a real round trip.
 //! - Slow work (scrypt derivation, file IO) runs in `spawn_blocking` and the
 //!   state mutex is never held across it (review findings 9/10).
 
@@ -120,10 +123,22 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
     Ok(())
 }
 
-/// True when an OS keyring backend exists (Keychain / Credential Manager /
-/// Secret Service). Headless Linux without Secret Service answers false.
+/// True when a *real* OS keyring backend answers (Keychain / Credential
+/// Manager / Secret Service). A store-and-return round trip, not just
+/// `Entry::new`: keyring 3 compiles an in-memory no-op backend when no
+/// feature is enabled, and there `Entry::new` succeeds while nothing is
+/// persisted — which once made the app believe secrets were safe (user
+/// report 2026-12-06). Only trust a backend that stores and returns a value.
 fn keyring_backend_available() -> bool {
-    keyring::Entry::new("ai-studio:probe", "probe").is_ok()
+    let Ok(entry) = keyring::Entry::new("ai-studio:probe", "probe") else {
+        return false;
+    };
+    if entry.set_password("probe").is_err() {
+        return false;
+    }
+    let ok = entry.get_password().is_ok_and(|v| v == "probe");
+    let _ = entry.delete_credential();
+    ok
 }
 
 /// Reads from the OS keyring; Ok(None) when the backend is absent or empty.
@@ -255,6 +270,13 @@ pub async fn read_secret(
     })
     .await
     .map_err(|e| format!("vault read failed: {e}"))?
+}
+
+/// Whether a secret is stored for a provider — presence only, never the value
+/// (the UI shows a "connected" badge; the secret stays inside Rust).
+#[tauri::command]
+pub async fn key_present(app: tauri::AppHandle, provider_id: String) -> Result<bool, String> {
+    Ok(read_secret(&app, &provider_id).await?.is_some())
 }
 
 /// Removes a secret from whichever store holds it.

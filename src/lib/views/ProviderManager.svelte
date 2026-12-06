@@ -8,8 +8,10 @@
  * the unlock form below retries it automatically.
  */
 import { t } from '../i18n';
-import { chat, type Provider } from '../stores/chat.svelte';
+import { CLAUDE_FAMILY_MODELS, chat, type Provider } from '../stores/chat.svelte';
 import type { ProviderKind } from '../ipc';
+import Icon from '../components/Icon.svelte';
+import { providerIconName } from '../icons';
 
 let { onclose }: { onclose: () => void } = $props();
 
@@ -22,8 +24,28 @@ let unlocking = $state(false);
 let pw = $state('');
 let pw2 = $state('');
 let pwError = $state<string | null>(null);
+/** Subscription connect state: provider id being connected + result line. */
+let connecting = $state<string | null>(null);
+let connectMsg = $state<{ id: string; ok: boolean; text: string } | null>(null);
+/** Comma-separated extra models for the draft provider form. */
+let extraModelsText = $state('');
+/** Secret presence per provider (badge only; values never reach the UI). */
+let presence = $state<Record<string, boolean>>({});
 
 const KINDS: ProviderKind[] = ['openai_compat', 'anthropic', 'gemini'];
+
+function parseModels(text: string): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of text.split(',')) {
+		const m = raw.trim();
+		if (m && !seen.has(m)) {
+			seen.add(m);
+			out.push(m);
+		}
+	}
+	return out;
+}
 
 function startAdd(): void {
 	draft = {
@@ -34,10 +56,12 @@ function startAdd(): void {
 		base_url: null,
 		slots_total: null
 	};
+	extraModelsText = '';
 }
 
 function startEdit(p: Provider): void {
 	draft = { ...p };
+	extraModelsText = (p.extra_models ?? []).join(', ');
 }
 
 function saveForm(): void {
@@ -45,10 +69,12 @@ function saveForm(): void {
 	const name = draft.name.trim();
 	const model = draft.model.trim();
 	if (!name || !model) return;
+	const extra = parseModels(extraModelsText).filter((m) => m !== model);
 	chat.addProvider({
 		...draft,
 		name,
 		model,
+		extra_models: extra.length ? extra : undefined,
 		base_url: draft.base_url?.trim() || null,
 		slots_total: draft.slots_total && draft.slots_total > 0 ? draft.slots_total : null
 	});
@@ -76,9 +102,40 @@ async function test(p: Provider): Promise<void> {
 	testResult = { id: p.id, ok: false, text: t('chat.testing') };
 	try {
 		const models = await chat.testProvider(p);
+		// Cache what the backend actually reports: the strip's picker then
+		// offers exactly these models, never the settings model twice.
+		if (models.length) chat.setApiModels(p.id, models);
 		testResult = { id: p.id, ok: true, text: t('chat.testOk').replace('{n}', String(models.length)) };
 	} catch (err) {
 		testResult = { id: p.id, ok: false, text: `${t('chat.testFail')}: ${String(err)}` };
+	}
+}
+
+/** Refreshes the subscription badge for every Anthropic provider. */
+async function refreshPresence(): Promise<void> {
+	for (const p of chat.providers) {
+		if (p.kind === 'anthropic') presence[p.id] = await chat.keyPresent(p.id);
+	}
+}
+refreshPresence();
+
+/** Claude subscription connect (claude CLI setup-token → keyring/vault). */
+async function connect(p: Provider): Promise<void> {
+	connecting = p.id;
+	connectMsg = null;
+	try {
+		await chat.connectSubscription(p.id);
+		presence[p.id] = true;
+		connectMsg = { id: p.id, ok: true, text: t('chat.subscriptionConnected') };
+		// The token is stored now: fetch the API's model list so the picker
+		// shows the subscription's models right away (best effort — a failed
+		// fetch leaves the Claude family list in place).
+		const models = await chat.testProvider(p).catch(() => [] as string[]);
+		if (models.length) chat.setApiModels(p.id, models);
+	} catch (err) {
+		connectMsg = { id: p.id, ok: false, text: `${t('chat.connectFail')}: ${String(err)}` };
+	} finally {
+		connecting = null;
 	}
 }
 
@@ -139,7 +196,15 @@ function submitUnlock(): void {
 				<label>
 					<span>{t('chat.kind')}</span>
 					<span class="select-wrap">
-						<select bind:value={draft.kind}>
+						<select
+							bind:value={draft.kind}
+							onchange={(e) => {
+								const k = (e.currentTarget as HTMLSelectElement).value;
+								if (k === 'anthropic' && !extraModelsText.trim()) {
+									extraModelsText = CLAUDE_FAMILY_MODELS.join(', ');
+								}
+							}}
+						>
 							{#each KINDS as kind}
 								<option value={kind}>{t(`chat.kind.${kind}`)}</option>
 							{/each}
@@ -149,6 +214,14 @@ function submitUnlock(): void {
 				<label>
 					<span>{t('chat.model')}</span>
 					<input type="text" bind:value={draft.model} required placeholder="e.g. claude-sonnet-5-5" />
+				</label>
+				<label>
+					<span>{t('chat.extraModels')}</span>
+					<input
+						type="text"
+						bind:value={extraModelsText}
+						placeholder="claude-opus-5-5, claude-sonnet-5-5, …"
+					/>
 				</label>
 				<label>
 					<span>{t('chat.baseUrl')}</span>
@@ -172,6 +245,7 @@ function submitUnlock(): void {
 			{#each chat.providers as p (p.id)}
 				<li>
 					<div class="row-main">
+						<Icon name={providerIconName(p.kind)} size={16} />
 						<strong>{p.name}</strong>
 						<span class="badge">{t(`chat.kind.${p.kind}`)}</span>
 						<span class="model">{p.model}</span>
@@ -184,6 +258,23 @@ function submitUnlock(): void {
 						<button onclick={() => (keyFor = keyFor === p.id ? null : p.id)}>
 							{t('chat.apiKey')}
 						</button>
+						{#if p.kind === 'anthropic'}
+							<!-- Connected means the secret is in the keyring:
+							     connecting again would just overwrite it, so the
+							     button goes dark (user request 2026-12-06). -->
+							<button
+								onclick={() => void connect(p)}
+								disabled={connecting === p.id || !!presence[p.id]}
+								title={presence[p.id] ? t('chat.subscriptionConnected') : undefined}
+							>
+								{connecting === p.id
+									? t('chat.connectingSubscription')
+									: t('chat.connectSubscription')}
+							</button>
+							{#if presence[p.id]}
+								<span class="badge ok">{t('chat.subscriptionConnected')}</span>
+							{/if}
+						{/if}
 						<button onclick={() => startEdit(p)} title={t('chat.editProvider')}>✎</button>
 						<button
 							class="danger"
@@ -193,6 +284,9 @@ function submitUnlock(): void {
 					</div>
 					{#if testResult?.id === p.id}
 						<p class:ok={testResult.ok} class:bad={!testResult.ok}>{testResult.text}</p>
+					{/if}
+					{#if connectMsg?.id === p.id}
+						<p class:ok={connectMsg.ok} class:bad={!connectMsg.ok}>{connectMsg.text}</p>
 					{/if}
 					{#if keyFor === p.id}
 						<form

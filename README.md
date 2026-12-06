@@ -1,4 +1,4 @@
-# AI Studio
+# Norn Studio
 
 A fast, standalone desktop development environment that integrates AI agents
 and LLM models from multiple providers — Claude, OpenAI, Gemini, Ollama, and

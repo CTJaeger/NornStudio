@@ -8,3 +8,4 @@ pub mod app;
 pub mod chat;
 pub mod fs;
 pub mod keys;
+pub mod subscription;

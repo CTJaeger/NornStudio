@@ -1,4 +1,4 @@
-# AI Studio — Project Roadmap
+# Norn Studio — Project Roadmap
 
 > A fast, standalone desktop development environment that integrates AI agents and LLM models
 > from multiple providers (Claude, OpenAI, Gemini, Ollama, remote llama.cpp/OpenAI-compatible
@@ -98,6 +98,11 @@ them in **Settings → Modules**.
         slots**, leaving headroom so other processes can run in parallel
       - [x] **status strip under the chat**: active model, slot usage (in-flight/total),
         governor cap, context-token estimate and a compaction hint
+- [x] Claude **subscription connect** button: `claude setup-token` flow driven
+      from the provider manager, token stored in Rust (keyring/vault), presence
+      badge; manual token entry stays as fallback (0.3.0, 2026-12-06)
+- [x] Debug-mandatory dev launch: `npm run dev:debug` (WebKit inspector 9998,
+      `RUST_LOG=debug`, tee to /tmp/aistudio-dev.log) (0.3.0, 2026-12-06)
 - [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
 
 ## Phase 1b — Local AI Tools Discovery (module `core.tools`)
@@ -155,6 +160,30 @@ packages — and use them with **whatever model is active**, cloud or local.
       add-directory / add-file buttons, rescan; activity-bar entry opens it
 - [ ] Rust: `commands/skills.rs` (scan, frontmatter parse, source management) with the
       same path-validation + size-cap posture as `commands/fs.rs`
+
+## Phase 1d — Web Access (default on)
+
+Local models only know their training data; the user wants the internet
+reachable from chat without extra setup ("must be usable by default",
+2026-12-06). The studio ships its own fetch/search capability on the provider
+bus — no external service, no API keys.
+
+- [ ] **Web tool on the provider bus** (Rust, `commands/web.rs` or a
+      provider-bus tool module): `web_search` (keyless HTML/Instant-Answer
+      endpoint) and `web_fetch` (page → clean text/markdown extraction), with
+      the same path-validation/size-cap/timeout posture as `commands/fs.rs`
+- [ ] **Tool-call loop per wire protocol**: Anthropic tool use, OpenAI
+      `tools`, and llama.cpp server tool calls (gx10 jinja template) so the
+      model can decide to look things up; results re-enter the turn as tool
+      results
+- [ ] **Default on for every provider**, with a per-conversation toggle in the
+      chat strip (status row) and an explicit opt-out in Settings
+- [ ] **Citations**: sources render as chips/links under the answer; the model
+      may not invent URLs (fetch results are the only source of links)
+- [ ] **Safety**: outbound URL guard (block localhost/private ranges and
+      cloud metadata IPs), response size + redirect caps, no cookies/auth
+      leakage; scanning/registration review like the other network paths
+- [ ] Security review pass on the web module before it ships (global rule §5)
 
 ## Phase 2 — GitHub Integration
 

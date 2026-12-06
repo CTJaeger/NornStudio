@@ -7,6 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- Claude **subscription connect**: provider manager shows a "Connect
+  subscription" button for Anthropic providers. It runs `claude setup-token`
+  (Anthropic's supported subscription OAuth flow), captures the token inside
+  Rust and stores it in the OS keyring or age vault; a "Subscription
+  connected" badge comes from a new `key_present` IPC that reports secret
+  presence only. The token never crosses IPC; manual token entry stays as
+  fallback.
+- `npm run dev:debug`: debugging is now mandatory for dev launches — WebKit
+  remote inspector on 127.0.0.1:9998, `RUST_LOG=debug`, and all output teed to
+  `/tmp/aistudio-dev.log` so errors stay readable after the terminal or
+  session is gone (user requirement 2026-12-06).
+- Chat status strip gained a **provider picker** (after the context details,
+  styled as part of the strip); repoints the active conversation or the
+  pre-conversation pick. "Connect subscription" is disabled once a secret
+  exists (badge shows the state instead).
+- **Strato icon set adopted** (user choice 2026-12-06): the app's icons now
+  come from `assets/icons/strato` — activity bar, chat avatars (provider mark
+  per assistant bubble), image chips and provider rows; two new icons
+  (`user`, `image`) were drawn in the set's grammar. The five sample sets and
+  their comparison page live in `assets/icons/` (design material belongs in
+  `assets/`).
+- **Per-conversation model switch**: providers can carry additional models
+  (Anthropic ships the Claude family by default; existing Anthropic records
+  are migrated on first start). The strip shows a second picker, and every
+  assistant bubble is now stamped with the model that produced it.
+
+### Changed
+
+- **Renamed to Norn Studio** (user decision 2026-12-06): "AI Studio"
+  collides with Google's product line. The name takes the Norns of Norse
+  mythology — the weavers of fate, shaping what comes next; a studio is the
+  workshop that makes. Meaning, candidate list and background live in
+  `ABOUT.md`. All user-visible strings were renamed; internal identifiers
+  (bundle id, keyring service prefix, localStorage keys, dev log path) stay
+  on the old form on purpose so stored secrets and history survive.
+
+### Fixed
+
+- `static/favicon.png` still shipped the pre-prism icon artwork: the icon
+  replacement commit updated the window/taskbar set (PNG/ICO/ICNS) correctly
+  but wrote the old design into the web favicon; now the caret-prism sample.
+- The chat top bar no longer shows an empty, unlabeled dropdown before the
+  first conversation exists (it was the history switcher, misread as a broken
+  provider picker): it now appears labeled once there are ≥2 conversations;
+  provider selection moved to the status strip.
+- **Secrets are finally persistent**: the `keyring` crate was compiled
+  without backend features, so on Linux every key save landed in a
+  per-process in-memory store and died with the app — the subscription
+  token vanished on the next restart ("Anthropic provider requires an API
+  key" on send, smoke test 2026-12-06). The Secret Service / native backends
+  are now enabled (cross-platform), and backend detection probes with a real
+  store-and-return round trip instead of trusting `Entry::new`. Stored
+  secrets from before this fix need to be entered once more.
+- **Subscription turns no longer 429**: Anthropic gates OAuth (subscription)
+  `POST /v1/messages` on a billing-attribution system block — without it the
+  API returns `rate_limit_error` even while quota remains (bisected
+  2026-12-06; it is the only requirement, no special headers or URL flags
+  needed). OAuth turns now carry an honest `x-anthropic-billing-header`
+  block (`cc_entrypoint=norn`); API-key turns are unchanged.
+- **The model picker lists only what the API provides**: a connection test
+  (and the subscription connect) caches the backend's `/models` report on
+  the provider record; Anthropic falls back to the Claude family list until
+  the first test. The model typed in the provider settings is no longer
+  appended to the list, so it never appears twice (user report
+  2026-12-06).
+- **Assistant avatars follow the answering provider**: each assistant turn
+  is stamped with its provider and the Strato icon (per provider kind) is
+  picked per message — switching providers mid-conversation used to repaint
+  every older bubble with the newest provider's icon. The empty placeholder
+  bubble also no longer shows next to the streaming bubble.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
@@ -83,4 +158,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TypeScript deliberately pinned to `~6.0.3`: svelte-check crashes on
   TypeScript 7 (tested 2026-12-05). Unpin when svelte-check supports TS 7.
 
-[Unreleased]: https://github.com/maik/AIStudio/commits/main
+[Unreleased]: https://github.com/Test0rMaik/NornStudio/commits/main

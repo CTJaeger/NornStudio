@@ -17,14 +17,16 @@ pub mod sse;
 use serde::{Deserialize, Serialize};
 
 /// Wire protocol / backend family of a provider. The wire form must match the
-/// frontend's `ProviderKind` strings (`openai_compat`), hence snake_case —
-/// `lowercase` produced `openaicompat` and every test failed with
-/// "unknown variant" (user report 2026-12-06).
+/// frontend's `ProviderKind` strings exactly. serde's `snake_case` turns
+/// `OpenAiCompat` into `open_ai_compat` and `lowercase` into `openaicompat`;
+/// neither is what the frontend sends (`openai_compat`), so the variant is
+/// renamed explicitly (user reports 2026-12-06 — two wrong guesses before).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     /// OpenAI chat-completions API; also Ollama `/v1`, llama.cpp server,
     /// LM Studio and any other OpenAI-compatible endpoint.
+    #[serde(rename = "openai_compat")]
     OpenAiCompat,
     /// Anthropic Messages API (streaming SSE).
     Anthropic,
@@ -95,6 +97,22 @@ pub fn cap_error_body(text: String) -> String {
     capped
 }
 
+/// Automatic retry budget for 429 responses (backoff lives in the provider).
+pub const MAX_429_RETRIES: u32 = 2;
+
+/// User-facing backend error: raw status plus capped body, and — for the case
+/// that bit the first subscription turn (2026-12-06) — a hint that Anthropic
+/// is rate-limiting the subscription rather than the app misbehaving.
+pub fn error_message(status: reqwest::StatusCode, text: &str) -> String {
+    let mut msg = format!("backend returned {status}: {}", cap_error_body(text.to_string()));
+    if status.as_u16() == 429 && text.contains("rate_limit_error") {
+        msg.push_str(
+            " — Anthropic is rate-limiting this subscription (usage or burst limit); wait for the limit window and try again",
+        );
+    }
+    msg
+}
+
 /// Default base URLs per protocol; overridable via `ProviderConfig.base_url`.
 pub fn default_base_url(kind: ProviderKind) -> &'static str {
     match kind {
@@ -129,5 +147,26 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
         ProviderKind::OpenAiCompat => openai_compat::list_models(config, api_key).await,
         ProviderKind::Anthropic => anthropic::list_models(config, api_key).await,
         ProviderKind::Gemini => gemini::list_models(config, api_key).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The IPC wire strings are a contract with the frontend (`ipc.ts`
+    /// `ProviderKind`): a rename regression here breaks every provider test
+    /// with "unknown variant", so pin the exact strings on both directions.
+    #[test]
+    fn provider_kind_wire_strings_match_the_frontend() {
+        for (kind, wire) in [
+            (ProviderKind::OpenAiCompat, "openai_compat"),
+            (ProviderKind::Anthropic, "anthropic"),
+            (ProviderKind::Gemini, "gemini"),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{wire}\""));
+            let back: ProviderKind = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+            assert_eq!(back, kind);
+        }
     }
 }

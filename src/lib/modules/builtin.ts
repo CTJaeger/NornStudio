@@ -7,14 +7,14 @@
  */
 import { registerModule } from './registry';
 
-// Activity-bar icon path data (24x24 viewBox, stroke style).
-const ICON_EXPLORER =
-	'M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z';
-const ICON_CHAT = 'M4 4h16v12H8l-4 4V4z';
-const ICON_EDITOR = 'M8 6l-6 6 6 6M16 6l6 6-6 6';
-const ICON_IMAGE = 'M4 5h16v14H4V5zm0 10l4-4 4 4 3-3 5 5';
-const ICON_SETTINGS =
-	'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.9 4a8.9 8.9 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a9 9 0 0 0-2-1.2L16 3h-4l-.4 2.6a9 9 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a8.9 8.9 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a9 9 0 0 0 2 1.2L12 21h4l.4-2.6a9 9 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z';
+// Activity-bar icon markup: the inner SVG of the Strato set
+// (assets/icons/strato/*.svg, 24x24 viewBox). The shell wraps it in an svg
+// with the set's stroke defaults; keep new icons in that grammar.
+export const ICON_EXPLORER = `<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2.2 2.2h7.8A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8Z" fill="#6c93ff" fill-opacity="0.32"/>`;
+export const ICON_CHAT = `<path d="M21 14.6a2.4 2.4 0 0 1-2.4 2.4H8.2L4 21V5.4A2.4 2.4 0 0 1 6.4 3h12.2A2.4 2.4 0 0 1 21 5.4Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M8.6 9.8h.01M12 9.8h.01M15.4 9.8h.01"/>`;
+export const ICON_EDITOR = `<path d="M14.2 3.2H6.6a2.2 2.2 0 0 0-2.2 2.2v13.2a2.2 2.2 0 0 0 2.2 2.2h10.8a2.2 2.2 0 0 0 2.2-2.2V8.8Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M14.2 3.2V8.8h5.6M8.4 13h7.2M8.4 16.4h4.8"/>`;
+export const ICON_IMAGE = `<path d="M4 5.4h16v13.2H4Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M4 15.6l4.4-4.4 3.6 3.6 2.8-2.8 5.2 5.2"/><circle cx="9.2" cy="9.2" r="1.4"/>`;
+export const ICON_SETTINGS = `<path d="M10.34 5.82L10.47 2.83L13.53 2.83L13.66 5.82A6.4 6.4 0 0 1 15.2 6.46L15.2 6.46L17.4 4.43L19.57 6.6L17.54 8.8A6.4 6.4 0 0 1 18.18 10.34L18.18 10.34L21.17 10.47L21.17 13.53L18.18 13.66A6.4 6.4 0 0 1 17.54 15.2L17.54 15.2L19.57 17.4L17.4 19.57L15.2 17.54A6.4 6.4 0 0 1 13.66 18.18L13.66 18.18L13.53 21.17L10.47 21.17L10.34 18.18A6.4 6.4 0 0 1 8.8 17.54L8.8 17.54L6.6 19.57L4.43 17.4L6.46 15.2A6.4 6.4 0 0 1 5.82 13.66L5.82 13.66L2.83 13.53L2.83 10.47L5.82 10.34A6.4 6.4 0 0 1 6.46 8.8L6.46 8.8L4.43 6.6L6.6 4.43L8.8 6.46Z"/><circle cx="12" cy="12" r="2.8" fill="#6c93ff" fill-opacity="0.32"/>`;
 
 registerModule({
 	id: 'core.explorer',

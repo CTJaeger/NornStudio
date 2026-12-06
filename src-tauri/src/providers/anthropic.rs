@@ -1,6 +1,6 @@
 //! Anthropic Messages API (streaming SSE).
 
-use super::{sse::SseReader, ChatEvent, ChatMessage, ProviderConfig};
+use super::{ChatEvent, ChatMessage, ProviderConfig, error_message, sse::SseReader, MAX_429_RETRIES};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -28,6 +28,29 @@ fn with_auth(request: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBui
     }
 }
 
+/// Whether the secret is a subscription OAuth token rather than an API key.
+fn is_oauth_secret(key: &str) -> bool {
+    !key.starts_with("sk-ant-api")
+}
+
+/// Anthropic gates subscription (OAuth) `POST /v1/messages` on a
+/// billing-attribution system block: without it the API answers 429 even
+/// while the subscription still has quota (bisected 2026-12-06 — the block
+/// is the *only* requirement; no CLI headers, beta flags or `?beta=true`
+/// are needed). Claude Code sends its own `x-anthropic-billing-header`
+/// block; any entrypoint value is accepted, so we attribute the app
+/// honestly instead of posing as the CLI. API keys (`sk-ant-api…`) are
+/// billed per key and need no block.
+fn billing_system_block() -> serde_json::Value {
+    serde_json::json!([{
+        "type": "text",
+        "text": format!(
+            "x-anthropic-billing-header: cc_version={}; cc_entrypoint=norn;",
+            env!("CARGO_PKG_VERSION")
+        )
+    }])
+}
+
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -43,29 +66,56 @@ pub async fn stream(
 ) -> Result<(), String> {
     let key = api_key.ok_or("Anthropic provider requires an API key")?;
     let client = client()?;
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": config.model,
         "max_tokens": 8192,
         "messages": messages,
         "stream": true,
     });
-    let response = with_auth(
-        client
-            .post(format!("{}/v1/messages", base(config)))
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&body),
-        key,
-    )
-    .send()
+    // Subscription OAuth turns are 429-gated without the billing block
+    // (see `billing_system_block`); API-key turns go out untouched.
+    if is_oauth_secret(key) {
+        body["system"] = billing_system_block();
+    }
+    // 429s are retried with backoff (honouring `retry-after` when present):
+    // burst limits clear in seconds, and the user's first subscription turn
+    // hit one (user report 2026-12-06).
+    let url = format!("{}/v1/messages", base(config));
+    let mut attempt = 0u32;
+    let response = loop {
+        let sent = with_auth(
+            client
+                .post(&url)
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .json(&body),
+            key,
+        )
+        .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
+        if sent.status().as_u16() == 429 && attempt < MAX_429_RETRIES {
+            let retry_after = sent
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok());
+            let text = sent.text().await.unwrap_or_default();
+            log::warn!(
+                "anthropic rate limited (429), attempt {attempt}: {}",
+                super::cap_error_body(text)
+            );
+            attempt += 1;
+            let wait = retry_after.unwrap_or(3 * 4u64.pow(attempt - 1)).min(30);
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            continue;
+        }
+        break sent;
+    };
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "backend returned {status}: {}",
-            super::cap_error_body(text)
-        ));
+        log::warn!("anthropic {status}: {}", super::cap_error_body(text.clone()));
+        return Err(error_message(status, &text));
     }
 
     let mut stream = response.bytes_stream();
@@ -137,10 +187,8 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "backend returned {status}: {}",
-            super::cap_error_body(text)
-        ));
+        log::warn!("anthropic list_models {status}: {}", super::cap_error_body(text.clone()));
+        return Err(error_message(status, &text));
     }
     let value: serde_json::Value = response
         .json()

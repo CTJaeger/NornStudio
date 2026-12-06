@@ -71,6 +71,14 @@ export interface ProviderConfig {
 	base_url: string | null;
 	/** Parallel-slot capacity when known; null means unlimited (cloud). */
 	slots_total: number | null;
+	/** Further models the backend serves, switchable per conversation
+	 *  (Anthropic ships several; the strip renders a model picker). */
+	extra_models?: string[];
+	/** Models the backend's /models endpoint actually reported, cached by a
+	 *  connection test or the subscription connect. The picker prefers this
+	 *  list over the settings model + extras so nothing is shown twice.
+	 *  Frontend-only cache: Rust ignores the unknown field. */
+	api_models?: string[];
 }
 
 /** One chat turn sent to a provider. */
@@ -133,6 +141,17 @@ export function keySave(providerId: string, secret: string): Promise<void> {
 /** Removes a provider secret from whichever store holds it. */
 export function keyDelete(providerId: string): Promise<void> {
 	return invoke<void>('key_delete', { providerId });
+}
+
+/** Whether a secret is stored for a provider (presence only, never the value). */
+export function keyPresent(providerId: string): Promise<boolean> {
+	return invoke<boolean>('key_present', { providerId });
+}
+
+/** Connects a Claude subscription: runs `claude setup-token` in Rust and
+ *  stores the token in the keyring/vault; the token never reaches the UI. */
+export function connectSubscription(providerId: string): Promise<void> {
+	return invoke<void>('subscription_connect', { providerId });
 }
 
 /** Starts a streaming chat turn; events arrive on `chat://<channel>`. */

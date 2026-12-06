@@ -17,7 +17,9 @@ import {
 	chatCancel,
 	chatStatus,
 	chatStream,
+	connectSubscription,
 	keyDelete,
+	keyPresent,
 	keySave,
 	keyStatus,
 	providerModels,
@@ -35,12 +37,40 @@ import {
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
 export type Provider = ProviderConfig;
 
+/** Claude family the strip offers on Anthropic providers (user request
+ *  2026-12-06: "provide them all, so the user can switch"). */
+export const CLAUDE_FAMILY_MODELS = [
+	'claude-opus-5-5',
+	'claude-sonnet-5-5',
+	'claude-fable-5-1',
+	'claude-haiku-5-5'
+];
+
+/** Models a provider offers for the per-conversation model picker.
+ *  The API-provided list wins (cached from the backend's /models on test or
+ *  subscription connect; Anthropic falls back to the Claude family list) —
+ *  the model typed in the provider settings is NOT appended, so it never
+ *  appears twice (user report 2026-12-06). Only providers that offer no
+ *  list at all fall back to the settings model alone. */
+export function providerModelsList(p: Provider): string[] {
+	if (p.api_models?.length) return p.api_models;
+	if (p.extra_models?.length) return p.extra_models;
+	return [p.model];
+}
+
 /** One message in a conversation. */
 export interface ChatMsg {
 	role: 'user' | 'assistant' | 'system';
 	content: string;
 	/** Set when the turn failed or was cancelled mid-stream. */
 	failed?: string;
+	/** Model that produced an assistant turn — the bubble identifies itself
+	 *  (user request 2026-12-06: "just the robot symbol" is not enough). */
+	model?: string;
+	/** Provider id that produced an assistant turn — the avatar icon follows
+	 *  the provider of THIS answer, not the conversation's current one
+	 *  (switching providers mid-chat used to repaint older bubbles). */
+	provider?: string;
 }
 
 /** A persisted conversation. */
@@ -48,6 +78,8 @@ export interface Conversation {
 	id: string;
 	title: string;
 	providerId: string;
+	/** Model override for this conversation; null/absent = provider default. */
+	model?: string;
 	messages: ChatMsg[];
 	createdAt: number;
 	updatedAt: number;
@@ -71,7 +103,9 @@ function isProvider(v: unknown): v is Provider {
 		typeof p.id === 'string' &&
 		typeof p.name === 'string' &&
 		typeof p.model === 'string' &&
-		typeof p.kind === 'string'
+		typeof p.kind === 'string' &&
+		(p.extra_models === undefined || Array.isArray(p.extra_models)) &&
+		(p.api_models === undefined || Array.isArray(p.api_models))
 	);
 }
 
@@ -110,6 +144,7 @@ class ChatStore {
 		conversationId: string;
 		assistantIndex: number;
 		text: string;
+		providerId: string;
 	} | null>(null);
 
 	error = $state<string | null>(null);
@@ -127,6 +162,17 @@ class ChatStore {
 		if (this.loaded || !browser) return;
 		this.loaded = true;
 		this.providers = loadList(PROVIDERS_KEY, isProvider);
+		// Anthropic records saved before the model switcher existed get the
+		// Claude family offered, so the strip shows a model picker on them
+		// (user request 2026-12-06). Only fills a missing field, never edits.
+		let migrated = false;
+		for (const p of this.providers) {
+			if (p.kind === 'anthropic' && p.extra_models === undefined) {
+				p.extra_models = [...CLAUDE_FAMILY_MODELS];
+				migrated = true;
+			}
+		}
+		if (migrated) this.persistProviders();
 		this.conversations = loadList(CONVERSATIONS_KEY, isConversation);
 		this.activeId = this.conversations[0]?.id ?? null;
 		void this.refreshKeys();
@@ -157,9 +203,60 @@ class ChatStore {
 
 	// -- provider registry ---------------------------------------------------
 
+	/** Provider picked in the status strip before any conversation exists. */
+	selectedProviderId = $state<string | null>(null);
+
 	get activeProvider(): Provider | undefined {
 		const conv = this.conversations.find((c) => c.id === this.activeId);
-		return this.providers.find((p) => p.id === conv?.providerId);
+		const id = conv?.providerId ?? this.selectedProviderId ?? this.providers[0]?.id;
+		return this.providers.find((p) => p.id === id);
+	}
+
+	/** Model picked in the status strip before any conversation exists. */
+	selectedModelId = $state<string | null>(null);
+
+	/** Model the next turn uses: conversation override, then the strip pick
+	 *  (only when it belongs to the active provider), then the provider's
+	 *  primary model. */
+	get activeModel(): string | undefined {
+		const provider = this.activeProvider;
+		if (!provider) return undefined;
+		const conv = this.active;
+		const offered = providerModelsList(provider);
+		const pick = conv?.model ?? this.selectedModelId;
+		if (pick && offered.includes(pick)) return pick;
+		if (offered.includes(provider.model)) return provider.model;
+		// The settings model may not be in the offered list anymore (the
+		// picker shows only API-provided models); default to the first
+		// offered model so the select's value is always one of its options.
+		return offered[0];
+	}
+
+	/** Repoints the active conversation (or the pre-conversation pick) at a
+	 *  provider; the status-strip select calls this. A model override from
+	 *  the previous provider must not survive the switch. */
+	setActiveProvider(id: string): void {
+		const conv = this.active;
+		if (conv) {
+			conv.providerId = id;
+			conv.model = undefined;
+			this.persistConversations();
+		} else {
+			this.selectedProviderId = id;
+			this.selectedModelId = null;
+		}
+		void this.refreshStatus();
+	}
+
+	/** Per-conversation model switch (status-strip model select). */
+	setActiveModel(model: string): void {
+		const conv = this.active;
+		if (conv) {
+			conv.model = model;
+			this.persistConversations();
+		} else {
+			this.selectedModelId = model;
+		}
 	}
 
 	addProvider(p: Provider): void {
@@ -180,6 +277,16 @@ class ChatStore {
 	/** Connection test: lists models the backend offers (key from store). */
 	async testProvider(p: Provider): Promise<string[]> {
 		return providerModels(p);
+	}
+
+	/** Caches a backend's reported model list on the provider record, so the
+	 *  strip's picker shows exactly what the API offers (user request
+	 *  2026-12-06: the settings model must not appear next to it twice). */
+	setApiModels(id: string, models: string[]): void {
+		const p = this.providers.find((x) => x.id === id);
+		if (!p) return;
+		p.api_models = models;
+		this.persistProviders();
 	}
 
 	// -- conversations -------------------------------------------------------
@@ -233,16 +340,17 @@ class ChatStore {
 			if (!conv) return;
 		}
 
+		const model = this.activeModel ?? provider.model;
 		conv.messages = [...conv.messages, { role: 'user', content: trimmed }];
 		const assistantIndex = conv.messages.length;
-		conv.messages = [...conv.messages, { role: 'assistant', content: '' }];
+		conv.messages = [...conv.messages, { role: 'assistant', content: '', model, provider: provider.id }];
 		if (!conv.title) conv.title = trimmed.slice(0, 48) + (trimmed.length > 48 ? '…' : '');
 		conv.updatedAt = Date.now();
 		this.error = null;
 		this.persistConversations();
 
 		const channel = newId();
-		this.streaming = { channel, conversationId: conv.id, assistantIndex, text: '' };
+		this.streaming = { channel, conversationId: conv.id, assistantIndex, text: '', providerId: provider.id };
 
 		// History = everything up to (not including) the empty assistant slot.
 		const history: ChatMessage[] = conv.messages
@@ -272,7 +380,7 @@ class ChatStore {
 		});
 
 		try {
-			await chatStream(channel, provider, history);
+			await chatStream(channel, { ...provider, model }, history);
 		} catch (err) {
 			// Invoke-level failure (e.g. governor rejection) before streaming.
 			// Only finalize if nobody else already did (stop/done race, finding 2).
@@ -312,10 +420,9 @@ class ChatStore {
 		usage: Usage | null,
 		failure?: string
 	): void {
+		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
-			i === assistantIndex
-				? { role: 'assistant' as const, content: text, failed: failure }
-				: m
+			i === assistantIndex ? { ...m, content: text, failed: failure } : m
 		);
 		conv.usage = usage ?? conv.usage;
 		conv.updatedAt = Date.now();
@@ -352,6 +459,22 @@ class ChatStore {
 				this.error = msg;
 			}
 		}
+	}
+
+	/** Secret presence for a provider badge — the value never leaves Rust. */
+	async keyPresent(providerId: string): Promise<boolean> {
+		try {
+			return await keyPresent(providerId);
+		} catch {
+			return false;
+		}
+	}
+
+	/** Connects a Claude subscription via the claude CLI `setup-token` flow
+	 *  (browser authorization; the token is stored inside Rust). */
+	async connectSubscription(providerId: string): Promise<void> {
+		await connectSubscription(providerId);
+		await this.refreshKeys();
 	}
 
 	/** Unlocks (or creates) the vault and retries a parked key save. */

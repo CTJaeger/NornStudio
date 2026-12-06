@@ -2,7 +2,7 @@
 /**
  * CodeMirror 6 host component.
  *
- * Wraps EditorView for the AI Studio editor: language detection by file
+ * Wraps EditorView for the Norn Studio editor: language detection by file
  * extension, theme sync with the app theme (the view is rebuilt on theme
  * change because CM6 themes are state-level, not CSS-level), change
  * reporting, and a Mod+S save binding. Callers should key this component on

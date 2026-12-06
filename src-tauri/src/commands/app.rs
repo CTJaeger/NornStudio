@@ -14,7 +14,7 @@ pub struct AppInfo {
 #[tauri::command]
 pub fn app_info() -> AppInfo {
     AppInfo {
-        name: "AI Studio".to_string(),
+        name: "Norn Studio".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }

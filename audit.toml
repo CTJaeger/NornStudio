@@ -23,6 +23,13 @@ ignore = [
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
 
+    # RUSTSEC-2026-0374: basic-toml unmaintained (informational, no known
+    # exploit). Enters only via age -> i18n-embed-fl (the vault encryption
+    # dependency); not fixable at our layer. Surfaced to the user 2026-12-06
+    # when the keyring backends landed. RE-CHECK: remove as soon as age
+    # drops i18n-embed-fl (verify: cargo tree -i basic-toml).
+    "RUSTSEC-2026-0374",
+
     # --- Resolved (kept as history) ---
     # RUSTSEC-2024-0429 (glib unsoundness, fixed in glib >= 0.20): resolved
     # 2026-12-05 by updating rustup stable to 1.100.1 and cargo-updating the

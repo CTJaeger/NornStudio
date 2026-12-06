@@ -57,10 +57,8 @@ pub async fn stream(
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "backend returned {status}: {}",
-            super::cap_error_body(text)
-        ));
+        log::warn!("openai_compat {status}: {}", super::cap_error_body(text.clone()));
+        return Err(super::error_message(status, &text));
     }
 
     let mut stream = response.bytes_stream();
@@ -119,10 +117,8 @@ pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Resu
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "backend returned {status}: {}",
-            super::cap_error_body(text)
-        ));
+        log::warn!("openai_compat {status}: {}", super::cap_error_body(text.clone()));
+        return Err(super::error_message(status, &text));
     }
     let value: serde_json::Value = response
         .json()

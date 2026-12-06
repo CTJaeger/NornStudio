@@ -8,7 +8,9 @@
  * entry points; all other feature logic stays in modules.
  */
 import { onMount, type Component } from 'svelte';
-import '../lib/modules/builtin';
+// Side-effect import registers the built-in modules; the icon constants are
+// the single source for the fixed chat/settings entries below.
+import { ICON_CHAT, ICON_SETTINGS } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
@@ -90,8 +92,18 @@ const sidebars = $derived(sidebarModules());
 				title={mod.name}
 				onclick={() => (ui.sidebarView = ui.sidebarView === mod.id ? null : mod.id)}
 			>
-				<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
-					<path d={mod.icon} />
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html mod.icon}
 				</svg>
 			</button>
 		{/each}
@@ -103,8 +115,18 @@ const sidebars = $derived(sidebarModules());
 			title={t('chat.title')}
 			onclick={() => (ui.mainView = ui.mainView === 'core.chat' ? null : 'core.chat')}
 		>
-			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
-				<path d="M4 4h16v12H8l-4 4V4z" />
+			<svg
+				viewBox="0 0 24 24"
+				width="20"
+				height="20"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.75"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			>
+				<!-- Strato-set inner markup (assets/icons/strato). -->
+				{@html ICON_CHAT}
 			</svg>
 		</button>
 		<button
@@ -112,10 +134,18 @@ const sidebars = $derived(sidebarModules());
 			title={t('shell.settings')}
 			onclick={() => (ui.mainView = ui.mainView === 'core.settings' ? null : 'core.settings')}
 		>
-			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6">
-				<path
-					d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.9 4a8.9 8.9 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a9 9 0 0 0-2-1.2L16 3h-4l-.4 2.6a9 9 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a8.9 8.9 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a9 9 0 0 0 2 1.2L12 21h4l.4-2.6a9 9 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"
-				/>
+			<svg
+				viewBox="0 0 24 24"
+				width="20"
+				height="20"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.75"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			>
+				<!-- Strato-set inner markup (assets/icons/strato). -->
+				{@html ICON_SETTINGS}
 			</svg>
 		</button>
 	</nav>

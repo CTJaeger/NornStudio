@@ -1,5 +1,5 @@
 /**
- * Module contract v0 — the extensibility contract every AI Studio feature
+ * Module contract v0 — the extensibility contract every Norn Studio feature
  * (built-in or third-party) implements.
  *
  * A module is a manifest plus lazily-loaded view component(s). The registry
@@ -37,7 +37,8 @@ export interface ModuleManifest {
 	version: string;
 	description: string;
 	surface: ModuleSurface;
-	/** Inline SVG path data for the activity-bar icon (24x24 viewBox). */
+	/** Inline SVG inner markup (no outer `<svg>`) for the activity-bar icon,
+	 *  24x24 viewBox — the Strato grammar (assets/icons/strato). */
 	icon: string;
 	/** Active by default on first run; user can override in Settings → Modules. */
 	defaultActive: boolean;

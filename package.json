@@ -1,10 +1,11 @@
 {
-  "name": "ai-studio",
-  "version": "0.2.0",
+  "name": "norn-studio",
+  "version": "0.3.0",
   "description": "A fast, standalone development environment integrating AI agents and LLM models from multiple providers.",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "dev:debug": "WEBKIT_INSPECTOR_SERVER=127.0.0.1:9998 RUST_LOG=debug tauri dev 2>&1 | tee /tmp/aistudio-dev.log",
     "build": "vite build",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
@@ -36,6 +37,6 @@
     "typescript": "~6.0.3",
     "vite": "^8.0.16"
   },
-  "productName": "AI Studio",
+  "productName": "Norn Studio",
   "author": "Maik"
 }
