@@ -57,18 +57,20 @@ function openImage(path: string): void {
 
 <div class="chat">
 	<header class="bar">
-		<select
-			aria-label={t('chat.conversations')}
-			value={chat.activeId ?? ''}
-			onchange={(e) => {
-				const v = (e.currentTarget as HTMLSelectElement).value;
-				if (v) chat.selectConversation(v);
-			}}
-		>
-			{#each chat.conversations as c (c.id)}
-				<option value={c.id}>{c.title || t('chat.newChat')}</option>
-			{/each}
-		</select>
+		<span class="select-wrap">
+			<select
+				aria-label={t('chat.conversations')}
+				value={chat.activeId ?? ''}
+				onchange={(e) => {
+					const v = (e.currentTarget as HTMLSelectElement).value;
+					if (v) chat.selectConversation(v);
+				}}
+			>
+				{#each chat.conversations as c (c.id)}
+					<option value={c.id}>{c.title || t('chat.newChat')}</option>
+				{/each}
+			</select>
+		</span>
 		<span class="spacer"></span>
 		<button onclick={newChat}>{t('chat.newChat')}</button>
 		<button onclick={() => (showProviders = true)}>{t('chat.manage')}</button>
@@ -189,15 +191,14 @@ function openImage(path: string): void {
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-panel);
 	}
-	.bar select {
+	/* The wrapper is the flex item; the select itself keeps the global
+	   baseline from app.css (height, padding, arrow space). */
+	.bar .select-wrap {
 			flex: 1;
 			min-width: 0;
-			background: var(--bg-main);
-			color: var(--fg);
-			border: 1px solid var(--border);
-			border-radius: 6px;
-			padding: 5px 8px;
-			font-size: 13px;
+		}
+	.bar .select-wrap > select {
+			width: 100%;
 		}
 	button {
 		background: var(--bg-hover);

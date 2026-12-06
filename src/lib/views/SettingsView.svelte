@@ -9,7 +9,9 @@ import { allModules, isActive } from '../modules/registry';
 import type { ModuleSettingSchema } from '../modules/types';
 import { t } from '../i18n';
 
-const modules = $derived(allModules());
+// The settings module is the shell's own entry point and always active,
+// so it is not offered as a toggleable module here (user request 2026-12-06).
+const modules = $derived(allModules().filter((m) => m.id !== 'core.settings'));
 
 function onSettingChange(moduleId: string, schema: ModuleSettingSchema, raw: string): void {
 	let value: string | boolean | number = raw;
@@ -33,28 +35,32 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 
 	<div class="field">
 		<label for="theme-select">{t('settings.theme')}</label>
-		<select
-			id="theme-select"
-			value={settings.theme}
-			onchange={(e) => settings.setTheme(e.currentTarget.value as ThemeMode)}
-		>
-			<option value="system">{t('settings.theme.system')}</option>
-			<option value="light">{t('settings.theme.light')}</option>
-			<option value="dark">{t('settings.theme.dark')}</option>
-		</select>
+		<span class="select-wrap">
+			<select
+				id="theme-select"
+				value={settings.theme}
+				onchange={(e) => settings.setTheme(e.currentTarget.value as ThemeMode)}
+			>
+				<option value="system">{t('settings.theme.system')}</option>
+				<option value="light">{t('settings.theme.light')}</option>
+				<option value="dark">{t('settings.theme.dark')}</option>
+			</select>
+		</span>
 	</div>
 
 	<div class="field">
 		<label for="lang-select">{t('settings.language')}</label>
-		<select
-			id="lang-select"
-			value={settings.language}
-			onchange={(e) => settings.setLanguage(e.currentTarget.value as LanguageMode)}
-		>
-			<option value="system">{t('settings.language.system')}</option>
-			<option value="en">English</option>
-			<option value="de">Deutsch</option>
-		</select>
+		<span class="select-wrap">
+			<select
+				id="lang-select"
+				value={settings.language}
+				onchange={(e) => settings.setLanguage(e.currentTarget.value as LanguageMode)}
+			>
+				<option value="system">{t('settings.language.system')}</option>
+				<option value="en">English</option>
+				<option value="de">Deutsch</option>
+			</select>
+		</span>
 	</div>
 
 	<h2>{t('settings.modules')}</h2>
@@ -84,14 +90,16 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 						<div class="field">
 							<label for="cfg-{mod.id}-{schema.key}">{schema.label}</label>
 							{#if schema.type === 'boolean'}
-								<select
-									id="cfg-{mod.id}-{schema.key}"
-									value={currentValue(mod.id, schema)}
-									onchange={(e) => onSettingChange(mod.id, schema, e.currentTarget.value)}
-								>
-									<option value="true">true</option>
-									<option value="false">false</option>
-								</select>
+								<span class="select-wrap">
+									<select
+										id="cfg-{mod.id}-{schema.key}"
+										value={currentValue(mod.id, schema)}
+										onchange={(e) => onSettingChange(mod.id, schema, e.currentTarget.value)}
+									>
+										<option value="true">true</option>
+										<option value="false">false</option>
+									</select>
+								</span>
 						{:else}
 								<input
 									id="cfg-{mod.id}-{schema.key}"
@@ -133,7 +141,8 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 		font-size: 12px;
 		color: var(--fg-muted);
 	}
-	.field select,
+	/* Selects keep the global baseline (app.css): height, padding and the
+	   arrow live there; scoped overrides won and overlapped the arrow. */
 	.field input {
 		max-width: 260px;
 		padding: 6px 8px;

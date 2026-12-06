@@ -13,6 +13,21 @@ fn base(config: &ProviderConfig) -> String {
         .to_string()
 }
 
+/// Attaches authentication according to the secret type:
+/// - `sk-ant-api…` — a standard API key → `x-api-key` header.
+/// - anything else (e.g. `sk-ant-oat…`, the OAuth access token of a Claude
+///   subscription) → `Authorization: Bearer`.
+///
+/// Subscription OAuth is auto-detected by prefix so no extra config field is
+/// needed; the token is stored like any other secret and never logged.
+fn with_auth(request: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
+    if key.starts_with("sk-ant-api") {
+        request.header("x-api-key", key)
+    } else {
+        request.bearer_auth(key)
+    }
+}
+
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -34,12 +49,14 @@ pub async fn stream(
         "messages": messages,
         "stream": true,
     });
-    let response = client
-        .post(format!("{}/v1/messages", base(config)))
-        .header("x-api-key", key)
-        .header("anthropic-version", ANTHROPIC_VERSION)
-        .json(&body)
-        .send()
+    let response = with_auth(
+        client
+            .post(format!("{}/v1/messages", base(config)))
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&body),
+        key,
+    )
+    .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
     let status = response.status();
@@ -108,11 +125,13 @@ pub async fn stream(
 pub async fn list_models(config: &ProviderConfig, api_key: Option<&str>) -> Result<Vec<String>, String> {
     let key = api_key.ok_or("Anthropic provider requires an API key")?;
     let client = client()?;
-    let response = client
-        .get(format!("{}/v1/models", base(config)))
-        .header("x-api-key", key)
-        .header("anthropic-version", ANTHROPIC_VERSION)
-        .send()
+    let response = with_auth(
+        client
+            .get(format!("{}/v1/models", base(config)))
+            .header("anthropic-version", ANTHROPIC_VERSION),
+        key,
+    )
+    .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
     let status = response.status();

@@ -4,7 +4,9 @@
 > from multiple providers (Claude, OpenAI, Gemini, Ollama, remote llama.cpp/OpenAI-compatible
 > endpoints) with GitHub as a first-class citizen.
 
-**Status:** Plan approved at stack level (2026-12-05). Execution pending final go-ahead.
+**Status:** Phase 1 (provider bus, chat, key vault, slot governor) shipped in
+0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
+progress. Phase 1b/1c, 2 and 3 pending.
 
 ---
 

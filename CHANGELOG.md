@@ -7,7 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
+
+- Anthropic provider accepts Claude **subscription** OAuth tokens: keys that
+  are not `sk-ant-api…` are sent as `Authorization: Bearer`, API keys keep
+  `x-api-key`.
+
+### Changed
+
+- Resizable sidebar: drag splitter between sidebar and main area (180–720 px,
+  width persists).
+- Unified control metrics: one `--control-h` token aligns buttons, selects and
+  inputs; selects use `appearance: none` plus a wrapper-drawn arrow because
+  WebKitGTK clips native select text at fixed heights and silently drops
+  data-URI SVG backgrounds.
+- Version reported by `app_info` and status bar: 0.2.0.
+
+### Fixed
+
+- Settings → Modules no longer lists the Settings module itself (it is always
+  active).
+- Collapsed select text was unreadable (clipped sliver) on WebKitGTK.
+- Secret-storage status printed the raw i18n key `chat.vaultMode.*`: the Rust
+  `StoreMode` serializes lowercase (`oskeyring`, `vaultfile`) while the
+  locales and the frontend compared `osKeyring`/`vault_file`.
 
 - Phase 1 chat core: provider bus in Rust (OpenAI-compatible incl. Ollama/
   llama.cpp/LM Studio, Anthropic, Gemini) with SSE streaming; streaming chat

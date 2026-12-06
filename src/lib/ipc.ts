@@ -91,9 +91,9 @@ export type ChatEvent =
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
 
-/** Which secret store is active (mirrors Rust `KeyStatus`). */
+/** Which secret store is active (mirrors Rust `KeyStatus`; serde lowercase). */
 export interface KeyStatus {
-	mode: 'os_keyring' | 'vault_file';
+	mode: 'oskeyring' | 'vaultfile';
 	keyring_available: boolean;
 	vault_unlocked: boolean;
 	vault_exists: boolean;

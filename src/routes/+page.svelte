@@ -18,8 +18,15 @@ let info = $state<AppInfo | null>(null);
 let sidebarComponent = $state<Component | null>(null);
 let mainComponent = $state<Component | null>(null);
 
+// Resizable sidebar (user request 2026-12-06): width persists across sessions.
+const SIDEBAR_WIDTH_KEY = 'ai-studio.sidebar-width';
+let sidebarWidth = $state(260);
+let dragging = $state(false);
+
 onMount(async () => {
 	info = await appInfo();
+	const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+	if (saved >= 180 && saved <= 720) sidebarWidth = saved;
 });
 
 // Guard against out-of-order lazy loads when the user switches views fast.
@@ -70,7 +77,12 @@ $effect(() => {
 const sidebars = $derived(sidebarModules());
 </script>
 
-<div class="shell">
+<div
+	class="shell"
+	style:grid-template-columns={ui.sidebarView && sidebarComponent
+		? `44px ${sidebarWidth}px 5px 1fr`
+		: '44px 0 0 1fr'}
+>
 	<nav class="activity" aria-label="Activity bar">
 		{#each sidebars as mod (mod.id)}
 			<button
@@ -113,6 +125,26 @@ const sidebars = $derived(sidebarModules());
 		<aside class="sidebar">
 			<Sidebar />
 		</aside>
+		<div
+			class="splitter"
+			class:dragging
+			role="separator"
+			aria-orientation="vertical"
+			aria-label={t('shell.resizeSidebar')}
+			tabindex="-1"
+			onpointerdown={(e) => {
+				(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+				dragging = true;
+			}}
+			onpointermove={(e) => {
+				if (!dragging) return;
+				sidebarWidth = Math.min(720, Math.max(180, sidebarWidth + e.movementX));
+			}}
+			onpointerup={() => {
+				dragging = false;
+				localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+			}}
+		></div>
 	{/if}
 
 	<main class="main">
@@ -141,11 +173,10 @@ const sidebars = $derived(sidebarModules());
 <style>
 	.shell {
 		display: grid;
-		grid-template-columns: 44px auto 1fr;
 		grid-template-rows: 1fr 24px;
 		grid-template-areas:
-			'activity sidebar main'
-			'status status status';
+			'activity sidebar split main'
+			'status status status status';
 		height: 100vh;
 		width: 100vw;
 		overflow: hidden;
@@ -183,10 +214,20 @@ const sidebars = $derived(sidebarModules());
 	}
 	.sidebar {
 		grid-area: sidebar;
-		width: 260px;
+		width: 100%;
 		overflow: hidden;
 		background: var(--bg-panel);
 		border-right: 1px solid var(--border);
+	}
+	.splitter {
+		grid-area: split;
+		cursor: col-resize;
+		background: transparent;
+		touch-action: none;
+	}
+	.splitter:hover,
+	.splitter.dragging {
+		background: var(--accent);
 	}
 	.main {
 		grid-area: main;

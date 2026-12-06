@@ -138,11 +138,13 @@ function submitUnlock(): void {
 				</label>
 				<label>
 					<span>{t('chat.kind')}</span>
-					<select bind:value={draft.kind}>
-						{#each KINDS as kind}
-							<option value={kind}>{t(`chat.kind.${kind}`)}</option>
-						{/each}
-					</select>
+					<span class="select-wrap">
+						<select bind:value={draft.kind}>
+							{#each KINDS as kind}
+								<option value={kind}>{t(`chat.kind.${kind}`)}</option>
+							{/each}
+						</select>
+					</span>
 				</label>
 				<label>
 					<span>{t('chat.model')}</span>
@@ -219,11 +221,11 @@ function submitUnlock(): void {
 			{#if chat.keys}
 				<p>
 					{t(`chat.vaultMode.${chat.keys.mode}`)}
-					{#if chat.keys.mode === 'vault_file'}
+					{#if chat.keys.mode === 'vaultfile'}
 						— {chat.keys.vault_unlocked ? t('chat.vaultUnlocked') : chat.keys.vault_exists ? t('chat.vaultLocked') : t('chat.noProviders')}
 					{/if}
 				</p>
-				{#if chat.keys.mode === 'vault_file'}
+				{#if chat.keys.mode === 'vaultfile'}
 					{#if chat.keys.vault_unlocked}
 						<button onclick={() => void chat.lockVault()}>{t('chat.lock')}</button>
 					{:else if unlocking}
@@ -305,8 +307,9 @@ function submitUnlock(): void {
 		font-size: 12px;
 		color: var(--fg-muted);
 	}
-	input,
-	select {
+	/* Selects keep the global baseline from app.css (height + arrow space);
+	   a scoped padding override here would sit under the arrow. */
+	input {
 		background: var(--bg-main);
 		color: var(--fg);
 		border: 1px solid var(--border);

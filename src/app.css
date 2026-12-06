@@ -7,6 +7,7 @@
 
 :root,
 [data-theme='light'] {
+	color-scheme: light;
 	--bg-main: #ffffff;
 	--bg-panel: #f4f4f6;
 	--bg-activity: #e9e9ee;
@@ -19,6 +20,7 @@
 }
 
 [data-theme='dark'] {
+	color-scheme: dark;
 	--bg-main: #1e1e22;
 	--bg-panel: #26262b;
 	--bg-activity: #17171a;
@@ -50,6 +52,90 @@ body {
 	-webkit-font-smoothing: antialiased;
 }
 
+/*
+ * Baseline control styling so every component (including ones that forget
+ * to style themselves, e.g. the explorer's "Open Folder…" button) and every
+ * native control (selects, inputs, scrollbars via color-scheme) matches the
+ * theme. Component-level class styles still win where they exist.
+ */
+:root {
+	/* One height for all row controls so buttons, selects and inputs align. */
+	--control-h: 28px;
+}
+
 button {
 	font-family: inherit;
+	height: var(--control-h);
+	background: var(--bg-hover);
+	color: var(--fg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 5px 10px;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--bg-hover) 60%, var(--fg) 8%);
+}
+
+button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+select,
+input,
+textarea {
+	font-family: inherit;
+	background: var(--bg-main);
+	color: var(--fg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 6px 8px;
+	font-size: 13px;
+}
+
+select {
+	/* WebKitGTK renders a native select's text as a clipped sliver when the
+	   height is fixed (user screenshot 2026-12-06). With appearance:none the
+	   select uses the same box model as inputs (text renders correctly); the
+	   arrow is drawn as a background so the closed state stays themeable. */
+	appearance: none;
+	-webkit-appearance: none;
+	height: var(--control-h);
+	padding: 0 26px 0 8px;
+	font-size: 12px;
+}
+
+/*
+ * WebKitGTK silently drops data-URI SVG backgrounds on selects, so the arrow
+ * is a border triangle on a wrapper instead (user screenshot 2026-12-06).
+ */
+.select-wrap {
+	position: relative;
+	display: inline-block;
+	/* .field is a column flex container; without this the wrapper (and thus
+	   the arrow anchor) would stretch to the full column width. */
+	align-self: flex-start;
+}
+
+.select-wrap::after {
+	content: '';
+	position: absolute;
+	right: 9px;
+	top: 50%;
+	transform: translateY(-50%);
+	border-left: 5px solid transparent;
+	border-right: 5px solid transparent;
+	border-top: 6px solid var(--fg-muted);
+	pointer-events: none;
+}
+
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
 }
