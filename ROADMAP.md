@@ -8,7 +8,9 @@
 0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
 progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06); context awareness +
 auto-compaction shipped in 0.5.0 (2026-12-07); local AI tools discovery shipped
-in 0.6.0 (2026-12-07). Phase 1c–1d, 2 and 3 pending.
+in 0.6.0 (2026-12-07); workspace file tools + the chat UX set (image previews,
+recent folders, message queue, live tree refresh, open-at-end) shipped in
+0.7.0 (2026-12-07). Phase 1c–1d, 2 and 3 pending.
 
 ---
 
@@ -86,11 +88,12 @@ them in **Settings → Modules**.
 - [x] Chat panel (main surface): streaming responses, sanitized markdown rendering,
       per-conversation provider/model
 - [x] Conversation persistence (local storage, bounded history)
-- [ ] In-chat images: generated/received images render as **thumbnails** in the
+- [x] In-chat images: generated/received images render as **thumbnails** in the
       conversation; clicking one opens the built-in viewer (`core.imageviewer`,
       already shipped) at full size with zoom — users never leave the studio
-      to look at an image *(implementation shipped — thumbnail chips + viewer;
-      verify against the real app, then check off)*
+      to look at an image (0.7.0, 2026-12-07 — thumbnail chips at double size,
+      click opens the viewer; pasting a path into the user's own message works
+      too; verified in the running app)
 - [x] Token awareness: per-response token counts (when the backend reports them),
       usage shown in the status strip
 - [x] **Context awareness & auto-compaction — ALL providers** (user addition
@@ -215,7 +218,10 @@ bus — no external service, no API keys.
 - [ ] **Tool-call loop per wire protocol**: Anthropic tool use, OpenAI
       `tools`, and llama.cpp server tool calls (gx10 jinja template) so the
       model can decide to look things up; results re-enter the turn as tool
-      results
+      results *(the loop plumbing itself landed in 0.7.0 for the workspace
+      file tools — openai_compat + anthropic map, bounded rounds, results
+      re-enter as tool messages; 1d can reuse it; the gx10 jinja template
+      path still needs its own verification)*
 - [ ] **Default on for every provider**, with a per-conversation toggle in the
       chat strip (status row) and an explicit opt-out in Settings
 - [ ] **Citations**: sources render as chips/links under the answer; the model
@@ -271,6 +277,10 @@ expects from their agent tools.
 ## Phase 3 — Agent Workflows
 
 - [ ] Tool-use loop per provider (read file, write file, run command, search)
+      *(0.7.0 shipped the file half: `read_file`/`write_file`/`list_dir`
+      confined to the workspace root, tool loop on openai_compat + anthropic
+      with a live tool log in the bubble; run-command and search still open,
+      and the gemini wire format ignores tools for now)*
 - [ ] Workspace-scoped agent actions with explicit user approval per action class
 - [ ] **Specialist review agents** as built-in workflows: Security, Performance, Correctness,
       Vulnerability scan — any provider can execute them against a diff or file

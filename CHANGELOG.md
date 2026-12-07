@@ -7,7 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
 ### Added
+
+- **Workspace file tools** — chat turns can now read, write and list files in
+  the opened folder (`read_file` / `write_file` / `list_dir`, OpenAI- and
+  Anthropic-style tool calling with a bounded tool loop), so a request like
+  "build me a status page" creates real files instead of pasting code into
+  the chat. Every call shows as a live tool log in the bubble (name, target,
+  ✓/✕). Paths are lexically confined to the workspace root; writes are atomic.
+- Real **image previews** for in-message thumbnails (double size, click opens
+  the built-in viewer); pasting a path into your own message works too.
+- The **welcome screen lists the last 5 opened folders** for one-click reopen.
+- **Message queue**: the next message can be sent while a turn is still
+  running; queued entries carry their conversation and flush when it is
+  active and idle. The composer shows a queued-count badge; Stop discards.
+- **Filesystem watcher**: any change inside the opened folder (chat file
+  tools, external editors, scripts) refreshes the explorer tree in place —
+  expansion state kept, no collapse/expand workaround.
+- Status line **slot counter updates live** (after send, compaction and stop).
+
+### Fixed
+
+- **Explorer: opening a folder shows its content immediately.** The first
+  load mutated the tree node before it entered the reactive state, so the
+  list rendered empty until a manual collapse/expand re-read it.
+- **Explorer: the folder refresh button refreshes only the folder pane** —
+  it used to reload the whole app, kicking you out of the chat and killing
+  running tasks.
+- **Chat: opening a conversation lands at the last message** and stays
+  pinned to the bottom while streaming (or while you are at the bottom);
+  scrolling up releases the pin.
+- The webview's native context menu (whose "Reload" would reload the whole
+  app) is suppressed inside the app window.
+- `TESTING.md` (internal testing notes) is untracked; it stays in history
+  but no longer ships with clones.
+
+### Changed
 
 - Tools panel: discovered rows carry a **Register** button — one click keeps a
   found tool in the registration list, so later scans keep probing it and an
