@@ -110,19 +110,31 @@ onMount(() => {
 // up to read older messages releases the pin (scrolling up during someone
 // else's stream never moves another conversation's list).
 let pinnedConvId: string | null = null;
+/** A conversation switch waits for the first real scroll: the list may not
+ *  be rendered or laid out yet in the run that notices the switch. */
+let pendingScroll = false;
 $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
 	const messageCount = conv?.messages.length ?? 0;
 	const streamLen = chat.streaming?.text.length ?? 0;
-	const switched = id !== pinnedConvId;
-	if (switched) pinnedConvId = id;
+	if (id !== pinnedConvId) {
+		pinnedConvId = id;
+		pendingScroll = id !== null;
+	}
 	if (!id || !messagesEl) return;
 	const atBottom =
 		messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
 	const streamingHere = chat.streaming?.conversationId === id;
-	if (switched || atBottom || streamingHere) {
-		messagesEl.scrollTop = messagesEl.scrollHeight;
+	if ((pendingScroll && messageCount > 0) || atBottom || streamingHere) {
+		pendingScroll = false;
+		const el = messagesEl;
+		el.scrollTop = el.scrollHeight;
+		// Second pass once layout settles: async thumbnails and fonts can
+		// grow the list right after the first scroll.
+		requestAnimationFrame(() => {
+			if (messagesEl === el) el.scrollTop = el.scrollHeight;
+		});
 	}
 	void messageCount;
 	void streamLen;

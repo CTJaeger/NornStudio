@@ -268,8 +268,12 @@ class UiStore {
 			loading: true,
 			error: null
 		};
-		this.rootNode = root;
+		// Load the children BEFORE the node enters the tree: $state wraps the
+		// assigned object in a proxy, and mutating the raw object does not
+		// notify — the tree would render empty until a collapse/expand
+		// re-render happens to re-read the loaded children.
 		await this.loadChildren(root);
+		this.rootNode = root;
 	}
 
 	/** Reloads the opened workspace tree IN PLACE (expansion state kept):
