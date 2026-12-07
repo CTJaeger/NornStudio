@@ -11,7 +11,8 @@ auto-compaction shipped in 0.5.0 (2026-12-07); local AI tools discovery shipped
 in 0.6.0 (2026-12-07); workspace file tools + the chat UX set (image previews,
 recent folders, message queue, live tree refresh, open-at-end) shipped in
 0.7.0 (2026-12-07); the skills library (Phase 1c) with explicit `/name`
-delivery shipped in 0.8.0 (2026-12-07). Phase 1d, 1f, 2 and 3 pending.
+delivery shipped in 0.8.0 (2026-12-07); web access tools (Phase 1d) shipped
+in 0.9.0 (2026-12-07). Phase 1f, 2 and 3 pending.
 
 ---
 
