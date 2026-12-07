@@ -121,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chat screen layout (user request 2026-12-07): the conversation, composer
+  and status strip share one centered ~80%-width column; the divider line
+  above the input is gone (panel background separates them); the status
+  strip splits into telemetry (left) and controls (right); the send button
+  is an icon-only Strato glyph with an accessible label.
 - Auto-compaction no longer deletes the replaced messages: they stay in the
   conversation, dimmed and marked "out of context", while the summary bubble
   sits at the keep boundary and only summary + recent tail reach the model.

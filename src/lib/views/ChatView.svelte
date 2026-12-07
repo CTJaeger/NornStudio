@@ -306,7 +306,18 @@ function openImage(path: string): void {
 			{#if chat.busy}
 				<button class="danger" onclick={() => void chat.stop()}>{t('chat.stop')}</button>
 			{:else}
-				<button class="primary" onclick={send} disabled={!input.trim()}>{t('chat.send')}</button>
+				<!-- Icon-only send (the Strato set has a send glyph); the label
+				     stays for screen readers and the tooltip (user request
+				     2026-12-07: "the send button is still default"). -->
+				<button
+					class="primary icon"
+					onclick={send}
+					disabled={!input.trim()}
+					title={t('chat.send')}
+					aria-label={t('chat.send')}
+				>
+					<Icon name="send" size={15} />
+				</button>
 			{/if}
 		</footer>
 
@@ -350,6 +361,10 @@ function openImage(path: string): void {
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
 			</span>
+			<!-- Two clusters (user request 2026-12-07: "organize the details
+			     row"): telemetry left, controls right — the spacer pushes the
+			     second group to the end of the strip. -->
+			<span class="spacer"></span>
 			<!-- Rules chip (Phase 1e): which scopes feed the system section.
 			     The menu holds the only per-scope controls — rules are always
 			     loaded and stay out of Settings (user request 2026-12-06).
@@ -521,13 +536,24 @@ function openImage(path: string): void {
 		opacity: 0.5;
 		cursor: default;
 	}
+	/* Icon-only buttons (send): square touch target around the glyph. */
+	button.icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 9px;
+	}
 	.spacer {
 		flex: 1;
 	}
+	/* The conversation reads as a centered column (~80% of the page width,
+	   user request 2026-12-07); the horizontal padding IS the centering —
+	   bubbles stay left/right aligned inside it. Composer and status strip
+	   share the same inset so the whole screen lines up on one column. */
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 12px;
+		padding: 12px max(12px, 10%);
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -624,8 +650,10 @@ function openImage(path: string): void {
 		display: flex;
 		gap: 8px;
 		align-items: flex-end;
-		padding: 10px 12px;
-		border-top: 1px solid var(--border);
+		/* No divider between flow and input (user request 2026-12-07) — the
+		   panel background alone separates them. Same horizontal inset as
+		   the message column. */
+		padding: 10px max(12px, 10%);
 		background: var(--bg-panel);
 	}
 	.composer textarea {
@@ -643,7 +671,7 @@ function openImage(path: string): void {
 		display: flex;
 		gap: 14px;
 		align-items: center;
-		padding: 4px 12px 8px;
+		padding: 4px max(12px, 10%) 8px;
 		font-size: 11px;
 		color: var(--fg-muted);
 		background: var(--bg-panel);
