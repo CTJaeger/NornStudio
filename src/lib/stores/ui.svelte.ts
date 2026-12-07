@@ -3,7 +3,8 @@
  * tabs. Only the recent-folders list is persisted (welcome-screen shortcut);
  * tabs are rebuilt from disk on demand.
  */
-import { listDir, readImageFile, readTextFile, writeTextFile, type DirEntry } from '../ipc';
+import { listDir, readImageFile, readTextFile, watchWorkspace, writeTextFile, type DirEntry } from '../ipc';
+import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 
 /** One open file in the editor. */
@@ -54,6 +55,21 @@ function loadRecentFolders(): string[] {
 }
 
 class UiStore {
+	/** Debounce for workspace-change events: one save fires several, and the
+	 *  tree reload walks every expanded directory. */
+	private watchDebounce: ReturnType<typeof setTimeout> | null = null;
+
+	constructor() {
+		// Filesystem changes anywhere in the workspace (chat file tools,
+		// external editors, scripts) refresh the tree in place.
+		void listen('workspace://changed', () => {
+			if (this.watchDebounce) clearTimeout(this.watchDebounce);
+			this.watchDebounce = setTimeout(() => {
+				void this.reloadWorkspace();
+			}, 400);
+		}).catch(() => undefined);
+	}
+
 	/** Module id shown in the main area; null = welcome screen. */
 	mainView = $state<string | null>(null);
 	/** Module id shown in the sidebar (activity bar selection). */
@@ -242,6 +258,8 @@ class UiStore {
 		);
 		this.recentFolders = next;
 		localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
+		// Live tree refresh for files that appear while the folder is open.
+		void watchWorkspace(path).catch(() => undefined);
 		const name = path.split('/').filter(Boolean).pop() ?? path;
 		const root: TreeNode = {
 			entry: { name, path, is_dir: true, is_symlink: false },

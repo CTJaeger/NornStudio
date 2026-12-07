@@ -10,3 +10,4 @@ pub mod keys;
 pub mod rules;
 pub mod subscription;
 pub mod tools;
+pub mod watch;

@@ -4,6 +4,7 @@
  * renders the lazy-loaded tree. Registered as module `core.explorer`.
  */
 import { open } from '@tauri-apps/plugin-dialog';
+import { onMount } from 'svelte';
 import { ui } from '../stores/ui.svelte';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
@@ -15,6 +16,13 @@ async function pickFolder(): Promise<void> {
 		await ui.openWorkspace(selected);
 	}
 }
+
+// Catch-up on mount: changes that happened while the explorer wasn't
+// mounted (or a watcher that failed to start) show up without a manual
+// collapse/expand.
+onMount(() => {
+	void ui.reloadWorkspace();
+});
 </script>
 
 <div class="explorer">

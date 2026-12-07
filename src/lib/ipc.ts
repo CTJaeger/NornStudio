@@ -222,6 +222,13 @@ export function chatCancel(channel: string): Promise<void> {
 	return invoke<void>('chat_cancel', { channel });
 }
 
+/** Watches the opened workspace recursively; filesystem changes arrive as
+ *  `workspace://changed` events (the ui store debounces them into a tree
+ *  reload). Watching again replaces the previous watch. */
+export function watchWorkspace(path: string): Promise<void> {
+	return invoke<void>('watch_workspace', { path });
+}
+
 /** Current slot usage + governor cap for a provider (status strip). */
 export function chatStatus(config: ProviderConfig): Promise<ChatStatus> {
 	return invoke<ChatStatus>('chat_status', { config });

@@ -16,9 +16,11 @@ pub fn run() {
         // Remembers window size/position across sessions.
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(commands::chat::ChatState::default())
+        .manage(commands::watch::WatchState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_info,
             commands::fs::list_dir,
+            commands::watch::watch_workspace,
             commands::fs::read_text_file,
             commands::fs::read_image_file,
             commands::fs::write_text_file,
