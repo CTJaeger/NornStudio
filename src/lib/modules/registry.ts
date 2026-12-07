@@ -10,9 +10,25 @@ const modules = new Map<string, ModuleManifest>();
 /** Views loaded per module id, cached after first activation. */
 const loadedViews = new Map<string, Promise<{ component: unknown }>>();
 
-/** Registers a module. Duplicate ids are rejected (first registration wins). */
+/** Manifest content without the loader closure — the identity a re-registered
+ *  module must keep to count as "the same module" (see registerModule). */
+function manifestContent(manifest: ModuleManifest): string {
+	const { load: _load, ...content } = manifest;
+	return JSON.stringify(content);
+}
+
+/** Registers a module. A duplicate id with IDENTICAL content is a Vite HMR
+ *  re-execution of the manifest module in dev (the registry Map outlives the
+ *  hot update, so every builtin re-registers) — it replaces silently so the
+ *  fresh closures stay usable. A duplicate id with DIFFERENT content is a
+ *  real registration bug and keeps the warning. */
 export function registerModule(manifest: ModuleManifest): void {
-	if (modules.has(manifest.id)) {
+	const existing = modules.get(manifest.id);
+	if (existing) {
+		if (manifestContent(existing) === manifestContent(manifest)) {
+			modules.set(manifest.id, manifest);
+			return;
+		}
 		console.warn(`[modules] duplicate module id ignored: ${manifest.id}`);
 		return;
 	}

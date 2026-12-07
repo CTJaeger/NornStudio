@@ -133,6 +133,8 @@ export default {
 	'tools.authRequired': 'Access key required',
 	'tools.imageTool': 'Generation tool',
 	'tools.use': 'Use in chat',
+	'tools.inChat': 'In chat',
+	'tools.inChatHint': 'Already available as a provider — manage model and key under Provider…',
 	'tools.useDone': '“{name}” is ready as a provider — set its key and model under Provider…',
 	'tools.register': 'Register tool',
 	'tools.registerHint': 'A scan only probes the localhost defaults and the endpoints you register here — never a subnet sweep.',

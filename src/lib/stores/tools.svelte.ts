@@ -258,6 +258,15 @@ class ToolsStore {
 		return this.registered.some((r) => r.baseUrl.toLowerCase() === lower);
 	}
 
+	/** True when the tool is already wired as a chat provider — the row's
+	 *  "Use" button then shows its inert in-chat state instead of offering
+	 *  "Use" again (2026-12-07 user request: a tool that is ready must not
+	 *  look like it still needs doing). */
+	isInChat(tool: DiscoveredTool): boolean {
+		const id = providerIdFor(tool.base_url);
+		return chat.providers.some((p) => p.id === id);
+	}
+
 	/** Validates and registers an endpoint. Returns true on success (the
 	 *  view clears its form); failures surface as a status message. A scan
 	 *  runs immediately so the row appears (or stays "not found") at once. */

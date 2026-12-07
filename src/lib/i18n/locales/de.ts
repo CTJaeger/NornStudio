@@ -133,6 +133,9 @@ export default {
 	'tools.authRequired': 'Zugriffsschlüssel erforderlich',
 	'tools.imageTool': 'Generator',
 	'tools.use': 'Im Chat nutzen',
+	'tools.inChat': 'Im Chat',
+	'tools.inChatHint':
+		'Bereit als Provider — Modell und Schlüssel unter Provider… verwalten',
 	'tools.useDone': '„{name}“ steht als Provider bereit — Schlüssel und Modell unter Provider… festlegen',
 	'tools.register': 'Tool registrieren',
 	'tools.registerHint': 'Geprüft werden nur die localhost-Standards und hier registrierte Endpunkte — kein Subnetz-Scan.',
