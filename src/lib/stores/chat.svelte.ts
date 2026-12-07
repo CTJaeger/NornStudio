@@ -79,6 +79,11 @@ export interface ChatMsg {
 	/** Auto-compaction artifact: a model-written summary that replaced older
 	 *  messages. Rendered as a distinct "compacted context" bubble. */
 	compacted?: boolean;
+	/** Replaced by a summary: stays in the conversation (user decision
+	 *  2026-12-07: compacted history is kept, fully visible, dimmed) but is
+	 *  NEVER sent to the model — every history/estimate/keep-budget site
+	 *  filters these out. */
+	superseded?: boolean;
 }
 
 /** A persisted conversation. */
@@ -159,6 +164,13 @@ export const MAX_CONTEXT_WINDOW = 100_000_000;
  *  the same boundary class context_window guards). Out-of-range becomes
  *  "unset" at save and at load. */
 export const MAX_SLOTS_TOTAL = 1024;
+/** Chars of the messages the model actually sees. Superseded messages stay
+ *  in the conversation for the user (dimmed, user decision 2026-12-07) but
+ *  never enter the context — every estimate/keep-budget/re-anchor site goes
+ *  through here so the numbers agree with what is sent. */
+function inContextChars(messages: ChatMsg[]): number {
+	return messages.reduce((sum, m) => (m.superseded ? sum : sum + m.content.length), 0);
+}
 /** The compaction turn's instruction. English on purpose: it is model-
  *  agnostic infrastructure, not user content, and every backend handles it. */
 const COMPACTION_INSTRUCTION = [
@@ -936,9 +948,13 @@ class ChatStore {
 			this.persistConversations();
 
 			const channel = newId();
-			// History = everything up to (not including) the empty assistant slot.
+			// History = everything up to (not including) the empty assistant
+			// slot, minus the superseded messages: they stay visible in the
+			// conversation but never reach the model (user decision
+			// 2026-12-07).
 			const history: ChatMessage[] = conv.messages
 				.slice(0, assistantIndex)
+				.filter((m) => !m.superseded)
 				.map((m) => ({ role: m.role, content: m.content }));
 			const historyChars = history.reduce((sum, m) => sum + m.content.length, 0);
 			this.streaming = {
@@ -1311,7 +1327,7 @@ class ChatStore {
 		) {
 			return memo.value;
 		}
-		const chars = msgs.reduce((sum, m) => sum + m.content.length, 0);
+		const chars = inContextChars(msgs);
 		const base = conv.contextBaseline;
 		const value =
 			base && base.chars <= chars
@@ -1337,12 +1353,13 @@ class ChatStore {
 	private compactDue(conv: Conversation): boolean {
 		const w = this.contextWindow;
 		if (w === null) return false;
-		// A one-message history can never be compacted: the keep loop always
-		// keeps the newest message, so nothing could be replaced — compacting
-		// would spend a model summary turn and then fail with a wrong
-		// "fits the keep budget" error (review finding). Once a second message
-		// exists, the older one becomes replaceable.
-		if (conv.messages.length <= 1) return false;
+		// At most ONE in-context message can never be compacted: the keep loop
+		// always keeps the newest message, so nothing could be replaced —
+		// compacting would spend a model summary turn and then fail with a
+		// wrong "fits the keep budget" error (review finding). Once a second
+		// in-context message exists, the older one becomes replaceable.
+		// (Superseded messages don't count — they are already out of context.)
+		if (conv.messages.filter((m) => !m.superseded).length <= 1) return false;
 		const est = this.estimateTokensOf(conv);
 		if (est < Math.floor(w * COMPACT_TRIGGER_RATIO)) return false;
 		const last = conv.lastCompactTokens;
@@ -1386,7 +1403,9 @@ class ChatStore {
 		// actionable warning instead of the puzzling "nothing to replace".
 		if (windowAtCompact > 0) {
 			const keepBudgetChars = Math.floor(windowAtCompact * COMPACT_KEEP_RATIO * CHARS_PER_TOKEN);
-			const totalChars = conv.messages.reduce((sum, m) => sum + m.content.length, 0);
+			// In-context chars only: superseded messages never reach the model,
+			// so they cannot create window pressure.
+			const totalChars = inContextChars(conv.messages);
 			if (totalChars <= keepBudgetChars) {
 				this.error = t('chat.compactNoRoom');
 				this.errorPersistent = true;
@@ -1479,9 +1498,11 @@ class ChatStore {
 		try {
 			// Failed turns keep their partial text / error message in the
 			// slot; those fragments must not become part of the permanent
-			// summary (review finding). Everything else is summarized.
+			// summary (review finding). Superseded messages stay out too —
+			// the summary summarizes what the model actually saw (an older
+			// summary is in-context and carries its facts forward).
 			const history: ChatMessage[] = conv.messages
-				.filter((m) => !m.failed)
+				.filter((m) => !m.failed && !m.superseded)
 				.map((m) => ({ role: m.role, content: m.content }));
 			const allOff =
 				!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
@@ -1553,11 +1574,13 @@ class ChatStore {
 		this.persistConversations();
 	}
 
-	/** Applies a successful compaction: the summary becomes the first
-	 *  message (rendered as a distinct bubble), the most recent turns under
-	 *  COMPACT_KEEP_RATIO of `window` stay raw, everything older is gone.
-	 *  Returns true when the history was replaced (false on an empty
-	 *  summary — the history is kept rather than lost). */
+	/** Applies a successful compaction: the summary becomes a distinct bubble
+	 *  at the keep boundary, the most recent turns under COMPACT_KEEP_RATIO of
+	 *  `window` stay raw, and everything older is marked superseded — kept in
+	 *  the conversation for the user (dimmed, never sent to the model) instead
+	 *  of deleted (user decision 2026-12-07). Returns true when the model
+	 *  context was replaced (false on an empty summary — the history is kept
+	 *  rather than lost). */
 	private applyCompact(conv: Conversation, summary: string, window: number): boolean {
 		let trimmed = summary.trim();
 		if (!trimmed) {
@@ -1579,7 +1602,12 @@ class ChatStore {
 		let kept = 0;
 		let keepFrom = conv.messages.length;
 		for (let i = conv.messages.length - 1; i >= 0; i--) {
-			const len = conv.messages[i].content.length;
+			const m = conv.messages[i];
+			// Superseded messages are already out of the model context: they
+			// must not count toward the keep budget nor join the kept tail
+			// (they stay in the array for the user, marked).
+			if (m.superseded) continue;
+			const len = m.content.length;
 			// Always keep at least the newest message, even over budget.
 			if (kept + len > keepBudgetChars && i < conv.messages.length - 1) break;
 			kept += len;
@@ -1596,12 +1624,17 @@ class ChatStore {
 			this.error = t('chat.compactNothingToReplace');
 			return false;
 		}
-		// Messages at indices 0..keepFrom-1 are the ones replaced by the
-		// summary (keepFrom is the oldest KEPT index — the previous
-		// `length - keepFrom` reported the kept count instead, review
-		// finding).
-		const replaced = keepFrom;
-		conv.messages = [{ role: 'user', content: trimmed, compacted: true }, ...conv.messages.slice(keepFrom)];
+		// The replaced messages STAY in the conversation, marked superseded
+		// (user decision 2026-12-07: compacted history is kept, fully
+		// visible, dimmed) — only the model context shrinks to summary +
+		// kept tail. `replaced` counts the messages THIS compaction
+		// supersedes (an earlier compacted prefix may already be marked).
+		const replaced = conv.messages.slice(0, keepFrom).filter((m) => !m.superseded).length;
+		conv.messages = [
+			...conv.messages.slice(0, keepFrom).map((m) => ({ ...m, superseded: true })),
+			{ role: 'user', content: trimmed, compacted: true },
+			...conv.messages.slice(keepFrom)
+		];
 		// Re-anchor instead of nulling (review finding): the ESTIMATE and the
 		// re-fire guard must speak the same units. The trigger compares against
 		// a baseline-calibrated estimate that INCLUDES the system/rules section
@@ -1618,8 +1651,9 @@ class ChatStore {
 		const systemTokens =
 			base != null ? Math.max(0, base.tokens - Math.round(base.chars / CHARS_PER_TOKEN)) : 0;
 		// Post-compaction estimate, computed from THIS conversation — the user
-		// may have switched mid-stream.
-		const postChars = conv.messages.reduce((sum, m) => sum + m.content.length, 0);
+		// may have switched mid-stream. In-context chars only: the superseded
+		// prefix stays in the array but never enters the model context.
+		const postChars = inContextChars(conv.messages);
 		const postTokens = Math.round(postChars / CHARS_PER_TOKEN);
 		conv.lastCompactTokens = postTokens + systemTokens;
 		conv.contextBaseline =

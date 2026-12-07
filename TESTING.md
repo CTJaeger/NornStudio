@@ -24,10 +24,10 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
 - [ ] Changing a provider's model drops the probe-cached window (it is not reused for the new model).
 
 ### Auto-compaction
-- [ ] Grow a conversation past ~80% of the window: compaction fires **before** the next reply.
-- [ ] A "Compacting context…" indicator is visible; the summary renders as a distinct centered "Summary" bubble.
+- [x] Grow a conversation past ~80% of the window: compaction fires **before** the next reply.
+- [x] A "Compacting context…" indicator is visible; the summary renders as a distinct centered "Summary" bubble.
 - [ ] The status message reports how many messages were replaced (success green, auto-clears).
-- [ ] Per-conversation opt-out works (no compaction fires when it is off).
+- [x] Per-conversation opt-out works (no compaction fires when it is off).
 - [ ] Compaction failure: history untouched, the turn still proceeds, the error is shown.
 - [ ] Stop during compaction: the whole send cancels cleanly (no orphan stream / governor slot).
 

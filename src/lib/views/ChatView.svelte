@@ -214,6 +214,7 @@ function openImage(path: string): void {
 					class:user={msg.role === 'user'}
 					class:assistant={msg.role === 'assistant'}
 					class:compacted={msg.compacted}
+					class:superseded={msg.superseded}
 				>
 					<div class="role">
 				<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
@@ -226,6 +227,12 @@ function openImage(path: string): void {
 				     2026-12-06); older messages without a stamp show none. -->
 				{:else if msg.role === 'assistant' && msg.model}
 					<span class="who" title={msg.model}>{msg.model}</span>
+				{/if}
+				<!-- Superseded messages keep their bubble (user decision
+				     2026-12-07) with a small marker: readable, but out of the
+				     model context. -->
+				{#if msg.superseded}
+					<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
 				{/if}
 			</div>
 					<div class="body">
@@ -676,6 +683,12 @@ function openImage(path: string): void {
 		border-style: dashed;
 		color: var(--fg-muted);
 		font-size: 12px;
+	}
+	/* Superseded messages: replaced by the summary but kept for the user
+	   (decision 2026-12-07 — compacted history stays fully visible). Dimmed
+	   so the transcript reads as history the model no longer sees. */
+	.msg.superseded {
+		opacity: 0.55;
 	}
 	.auto-compact {
 		display: flex;

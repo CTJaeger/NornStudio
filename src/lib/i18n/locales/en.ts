@@ -88,7 +88,11 @@ export default {
 	'chat.status.autoCompact': 'Auto-compact',
 	'chat.status.autoCompactHint': 'Older messages are replaced by a model-written summary when the context approaches the window size (per conversation).',
 	'chat.compactedLabel': 'Summary',
-	'chat.compactedHint': 'Automatic summary replacing older messages to stay within the context window',
+	'chat.compactedHint':
+		'Automatic summary standing in for older messages to stay within the context window; the replaced messages stay visible above it',
+	'chat.supersededLabel': 'out of context',
+	'chat.supersededHint':
+		'Replaced by the summary — kept for reading, never sent to the model',
 	'chat.compactedStatus': 'Context compacted: {n} older message{s} replaced by a summary',
 	'chat.compactCancelled': 'context compaction cancelled',
 	'chat.compactFailed': 'context compaction failed',

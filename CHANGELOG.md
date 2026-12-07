@@ -121,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Auto-compaction no longer deletes the replaced messages: they stay in the
+  conversation, dimmed and marked "out of context", while the summary bubble
+  sits at the keep boundary and only summary + recent tail reach the model.
+  Estimates, keep budgets and re-fire guards all count in-context messages
+  only, so the numbers still match what is sent.
 - Chat message avatars and the provider list now show a **per-tool icon**
   (a new llama.cpp head for llama.cpp providers, Ollama, LM Studio) instead
   of the generic protocol chip: "Use in chat" stamps the tool flavor on the

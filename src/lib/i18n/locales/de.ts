@@ -89,7 +89,11 @@ export default {
 	'chat.status.autoCompact': 'Auto-Kompakt',
 	'chat.status.autoCompactHint': 'Ältere Nachrichten werden durch eine Modell-Zusammenfassung ersetzt, wenn der Kontext die Fenstergrenze näherkommt (pro Chat).',
 	'chat.compactedLabel': 'Zusammenfassung',
-	'chat.compactedHint': 'Automatische Zusammenfassung, die ältere Nachrichten zum Einhalten des Kontextfensters ersetzt',
+	'chat.compactedHint':
+		'Automatische Zusammenfassung, die ältere Nachrichten zum Einhalten des Kontextfensters vertritt; die ersetzten Nachrichten bleiben darüber sichtbar',
+	'chat.supersededLabel': 'nicht im Kontext',
+	'chat.supersededHint':
+		'Durch die Zusammenfassung ersetzt — zum Lesen behalten, wird dem Modell nie gesendet',
 	'chat.compactedStatus': 'Kontext zusammengefasst: {n} ältere Nachricht{en} durch eine Zusammenfassung ersetzt',
 	'chat.compactCancelled': 'Kontextkomprimierung abgebrochen',
 	'chat.compactFailed': 'Kontextkomprimierung fehlgeschlagen',
