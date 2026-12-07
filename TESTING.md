@@ -64,15 +64,15 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
 ## Phase 1b — Local AI Tools Discovery (`core.tools`)
 
 ### Panel & scanning
-- [ ] The activity bar has a new server icon (between Chat and Settings); opening
+- [x] The activity bar has a new server icon (between Chat and Settings); opening
       it shows the Local AI Tools panel and auto-scans on open (module setting).
-- [ ] With nothing registered, the header reads "Probed 6 endpoints" — the scan
+- [x] With nothing registered, the header reads "Probed 6 endpoints" — the scan
       touches only the localhost defaults (Ollama 11434, LM Studio 1234,
       llama.cpp 8080, ComfyUI 8188, A1111 7860, Imagination Studio 7870).
 - [ ] A local Ollama / llama.cpp / LM Studio, when running, is found on the
       localhost defaults: text row with Connected badge, model chips and a
       **Use in chat** button (llama.cpp rows also show its `n_ctx · slots` detail).
-- [ ] **ComfyUI** is found via the host scan (`gx10`) or a registered endpoint
+- [x] **ComfyUI** is found via the host scan (`gx10`) or a registered endpoint
       (the localhost default only matches a local instance): row shows the
       detail line (version · device · VRAM) and a Generation tool tag.
 - [ ] **Imagination Studio** shows the access-key badge — the scanner sees its
@@ -84,7 +84,7 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
       tools…" while it runs and clears after.
 
 ### Host scan (added 2026-12-07)
-- [ ] **Scan another computer**: typing `gx10` and pressing "Scan host" probes
+- [x] **Scan another computer**: typing `gx10` and pressing "Scan host" probes
       the well-known tool ports there and lists what it finds — llama.cpp with
       model chips + **Use**, ComfyUI with detail row + Generation tag — under a
       "Found on gx10:" header.
@@ -96,7 +96,7 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
       a normal Rescan now finds the tool, and an offline row appears if it dies.
 
 ### Use & registration
-- [ ] **Use in chat** on a text tool creates the provider (name = tool name, model
+- [x] **Use in chat** on a text tool creates the provider (name = tool name, model
       = first model found); Provider… shows it, the key field uses the keyring
       flow, and the chat model picker lists the tool's models.
 - [ ] Using the same tool again updates the same provider record (no duplicate).
