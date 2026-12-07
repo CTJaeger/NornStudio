@@ -8,8 +8,15 @@
  * the unlock form below retries it automatically.
  */
 import { t } from '../i18n';
-import { CLAUDE_FAMILY_MODELS, chat, type Provider } from '../stores/chat.svelte';
-import type { ProviderKind } from '../ipc';
+import {
+	CLAUDE_FAMILY_MODELS,
+	MAX_CONTEXT_WINDOW,
+	MAX_SLOTS_TOTAL,
+	MIN_CONTEXT_WINDOW,
+	chat,
+	type Provider
+} from '../stores/chat.svelte';
+import { probeServer, type ProviderKind } from '../ipc';
 import Icon from '../components/Icon.svelte';
 import { providerIconName } from '../icons';
 
@@ -17,6 +24,19 @@ let { onclose }: { onclose: () => void } = $props();
 
 /** Draft of the provider being added/edited (id assigned on save). */
 let draft = $state<Provider | null>(null);
+/** The record the open form edits (null for a new one): saveForm compares
+ *  the context window against it to tell a manual override from an unchanged
+ *  probe cache (review finding). */
+let editOriginal: Provider | null = null;
+/** The providers a connection test is running on. A LIST, not one id: Test is
+ *  not disabled while ANOTHER provider's test runs, so two tests can overlap —
+ *  a single id would let the first test's `finally` clear the flag while the
+ *  second is still in flight, re-enabling Edit for it and letting a probe land
+ *  mid-edit that Save then rolls back (review finding). The Edit button stays
+ *  dark for every provider under test: the form snapshots the record, and a
+ *  probe landing mid-edit would be rolled back by Save — the mirror of the
+ *  Test-disabled-while-form-open guard. */
+let testingIds = $state<string[]>([]);
 let keyFor = $state<string | null>(null);
 let keyValue = $state('');
 let testResult = $state<{ id: string; ok: boolean; text: string } | null>(null);
@@ -55,15 +75,21 @@ function startAdd(): void {
 		model: '',
 		base_url: null,
 		slots_total: null,
+		context_window: null,
 		instructions: ''
 	};
 	extraModelsText = '';
+	editOriginal = null;
 }
 
 function startEdit(p: Provider): void {
 	// Normalise to '' so the textarea binds to a string, never undefined.
 	draft = { ...p, instructions: p.instructions ?? '' };
 	extraModelsText = (p.extra_models ?? []).join(', ');
+	// Snapshot, not a live reference: a connection test patches the record IN
+	// PLACE, and saveForm compares the window against this to tell a manual
+	// override from an unchanged probe cache (review finding).
+	editOriginal = { ...p };
 }
 
 function saveForm(): void {
@@ -72,18 +98,66 @@ function saveForm(): void {
 	const model = draft.model.trim();
 	if (!name || !model) return;
 	const extra = parseModels(extraModelsText).filter((m) => m !== model);
+	// A probe-cached window belongs to the model it was probed for: changing
+	// the provider's model drops it together with its stamp and provenance —
+	// kept stamped it would be refused for the new model (window unknown under
+	// a contradictory badge), kept unstamped it would overshoot the new model's
+	// real window (review finding). A MANUAL override is the user's decision
+	// across models and stays — so the drop only fires while the value is STILL
+	// the cached one; a freshly typed window is a manual decision even though
+	// the snapshot's provenance flag still reads true (review finding).
+	const windowUnchanged = draft.context_window === editOriginal?.context_window;
+	const dropWindow =
+		model !== editOriginal?.model && draft.context_window_probed === true && windowUnchanged;
+	// Floor BEFORE the range check: a fractional value like 0.5 passes a raw
+	// `> 0` test but floors to 0, which is outside the valid 1..MAX slot bound
+	// (review finding). Flooring first keeps the check and the stored value
+	// consistent with the Rust `sane_slots` bound (>= 1), so a typed 0.5 maps
+	// to "unset" instead of a stored 0.
+	const slots = Math.floor(draft.slots_total ?? 0);
 	chat.addProvider({
 		...draft,
 		name,
 		model,
 		extra_models: extra.length ? extra : undefined,
 		base_url: draft.base_url?.trim() || null,
-		slots_total: draft.slots_total && draft.slots_total > 0 ? draft.slots_total : null,
+		// Bounded like the context window below: a value above u32::MAX or
+		// fractional would fail serde's Option<u32> on every command carrying
+		// the record; `slots` above is already floored and range-checked (0.5 →
+		// 0 → unset, never a stored 0) (review findings).
+		slots_total: slots >= 1 && slots <= MAX_SLOTS_TOTAL ? slots : null,
+		// Provenance follows the value: a TYPED slots value is a manual
+		// decision (the re-test cache must not overwrite it), an unchanged one
+		// keeps its probe flag (review finding).
+		slots_probed:
+			draft.slots_total === editOriginal?.slots_total ? draft.slots_probed : false,
+		// Context-window override (Phase 1 close-out): drives the auto-
+		// compaction trigger. The shared MIN/MAX_CONTEXT_WINDOW bounds (which
+		// mirror the Rust sanity bounds): anything outside falls back to
+		// "not set" — storing an out-of-range value would be silently
+		// discarded by the backend, leaving the badge and the effective
+		// window disagreeing (review finding).
+		context_window: dropWindow
+			? null
+			: draft.context_window &&
+			  draft.context_window >= MIN_CONTEXT_WINDOW &&
+			  draft.context_window <= MAX_CONTEXT_WINDOW
+				? Math.floor(draft.context_window)
+				: null,
+		// The probe stamp survives only while the window value is unchanged:
+		// a typed override is a user decision that applies to EVERY model
+		// (conversations can override the model per conversation), so it must
+		// not stay restricted to the probed one; an unchanged value keeps its
+		// stamp (review finding).
+		context_window_model:
+			dropWindow || !windowUnchanged ? null : (draft.context_window_model ?? null),
+		context_window_probed: dropWindow || !windowUnchanged ? false : draft.context_window_probed,
 		// Phase 1e provider scope: standing instructions for this provider.
 		// Blank means "no instructions" rather than storing an empty string.
 		instructions: draft.instructions?.trim() || undefined
 	});
 	draft = null;
+	editOriginal = null;
 }
 
 /** Two-step delete: first click arms, second click (within 4 s) confirms
@@ -105,14 +179,108 @@ function remove(p: Provider): void {
 
 async function test(p: Provider): Promise<void> {
 	testResult = { id: p.id, ok: false, text: t('chat.testing') };
+	testingIds = [...testingIds, p.id];
 	try {
-		const models = await chat.testProvider(p);
+		// The model list and the local-server probe are independent: run
+		// them together instead of two sequential awaits (review finding —
+		// halves the spinner time). Each half settles ON ITS OWN: a failing
+		// probe never fails the test, and a failing model list (wrong key)
+		// must not discard a succeeding probe's findings either (review
+		// finding — Promise.all would).
+		const [modelsResult, probe] = await Promise.all([
+			chat
+				.testProvider(p)
+				.then(
+					(models) => ({ ok: true as const, models }),
+					(err: unknown) => ({ ok: false as const, err })
+				),
+			p.kind === 'openai_compat' ? probeServer(p).catch(() => null) : Promise.resolve(null)
+		]);
 		// Cache what the backend actually reports: the strip's picker then
 		// offers exactly these models, never the settings model twice.
-		if (models.length) chat.setApiModels(p.id, models);
-		testResult = { id: p.id, ok: true, text: t('chat.testOk').replace('{n}', String(models.length)) };
+		if (modelsResult.ok && modelsResult.models.length)
+			chat.setApiModels(p.id, modelsResult.models);
+		let ok = true;
+		let text: string;
+		if (modelsResult.ok) {
+			text = t('chat.testOk').replace('{n}', String(modelsResult.models.length));
+		} else {
+			ok = false;
+			text = `${t('chat.testFail')}: ${String(modelsResult.err)}`;
+		}
+		// Local-server probe (Phase 1 close-out): llama.cpp /props or Ollama
+		// /api/show may expose the context window and slot count. Detected
+		// values are cached onto the record when the user has not set their
+		// own, and always reported — a silent cache would be invisible until
+		// compaction fired. Rust skips the probe for cloud kinds and the
+		// official OpenAI host (no /props, no /api/show there): then no
+		// result line is shown rather than a misleading "found nothing".
+		if (probe && !probe.skipped) {
+			const found: string[] = [];
+			if (probe.context_window != null) {
+				const w = probe.context_window.toLocaleString();
+				// A declared-only window (no runtime num_ctx) is the model's
+				// maximum, not what the server serves — say so instead of
+				// reporting it as fact (review finding).
+				found.push(
+					probe.context_window_runtime
+						? `${w} ${t('chat.probeWindow')}`
+						: `${w} ${t('chat.probeWindow')} — ${t('chat.probeDeclared')}`
+				);
+			}
+			if (probe.slots_total != null) found.push(`${probe.slots_total} ${t('chat.probeSlots')}`);
+			if (found.length) {
+				text += ` — ${t('chat.probeFound')}: ${found.join(' · ')}`;
+				const patch: Partial<Provider> = {};
+				// Provenance decides refresh: a PROBE-cached value is replaced
+				// by the fresh probe on every re-test (a server restarted with
+				// a smaller `-c`, or a model switch that stalemates the model
+				// stamp, would otherwise keep a window the backend refuses or
+				// overshoots — review findings), while a MANUAL value stays:
+				// the user's override outranks the probe.
+				// Declared-only windows are never cached (the runtime may be a
+				// fraction of them — review finding).
+				if (
+					probe.context_window != null &&
+					probe.context_window_runtime &&
+					(p.context_window == null || p.context_window_probed === true)
+				) {
+					patch.context_window = probe.context_window;
+					patch.context_window_probed = true;
+					// Stamp the model the window belongs to (Ollama probes are
+					// model-scoped; llama.cpp leaves it null — server-wide).
+					// Without it a per-conversation model switch would budget
+					// against the wrong model's window (review finding).
+					patch.context_window_model = probe.context_window_model ?? null;
+				}
+				if (
+					probe.slots_total != null &&
+					(p.slots_total == null || p.slots_probed === true)
+				) {
+					patch.slots_total = probe.slots_total;
+					patch.slots_probed = true;
+				}
+				// In-place patch: addProvider() would move the record to the
+				// end of the list — a passive test must not reorder it
+				// (review finding).
+				if (Object.keys(patch).length) chat.patchProvider(p.id, patch);
+			} else if (probe.unrecognized_response) {
+				// The server ANSWERED but with a shape the probe does not
+				// recognize — saying "found nothing" would be a false statement
+				// (review finding).
+				text += ` — ${t('chat.probeFound')}: ${t('chat.probeUnrecognized')}`;
+			} else {
+				text += ` — ${t('chat.probeFound')}: ${t('chat.probeNone')}`;
+			}
+		}
+		testResult = { id: p.id, ok, text };
 	} catch (err) {
 		testResult = { id: p.id, ok: false, text: `${t('chat.testFail')}: ${String(err)}` };
+	} finally {
+		// Remove ONLY this test's id: another provider's test may still be
+		// running (testingIds is a list), and clearing the whole flag there
+		// would re-enable its Edit button mid-probe (review finding).
+		testingIds = testingIds.filter((id) => id !== p.id);
 	}
 }
 
@@ -234,7 +402,31 @@ function submitUnlock(): void {
 				</label>
 				<label>
 					<span>{t('chat.slotsTotal')}</span>
-					<input type="number" min="0" bind:value={draft.slots_total} />
+					<!-- min=1 matches the save floor: 0 maps to "unset"
+					     (unlimited), so inviting it here would silently
+					     discard the typed value (review finding). -->
+					<input
+						type="number"
+						min="1"
+						max={String(MAX_SLOTS_TOTAL)}
+						step="1"
+						bind:value={draft.slots_total}
+					/>
+				</label>
+				<label>
+					<span>{t('chat.contextWindow')}</span>
+					<!-- min/max are the shared MIN/MAX_CONTEXT_WINDOW bounds (which
+					     mirror the Rust sanity bounds): native validation blocks a
+					     mistyped outlier that would silently disable
+					     auto-compaction (review finding). -->
+					<input
+						type="number"
+						min={String(MIN_CONTEXT_WINDOW)}
+						max={String(MAX_CONTEXT_WINDOW)}
+						step="1"
+						bind:value={draft.context_window}
+					/>
+					<small>{t('chat.contextWindowHint')}</small>
 				</label>
 				<label>
 					<span>{t('chat.providerInstructions')}</span>
@@ -265,6 +457,11 @@ function submitUnlock(): void {
 						{#if p.slots_total}
 							<span class="badge">{p.slots_total} slots</span>
 						{/if}
+						{#if p.context_window}
+							<span class="badge" title={t('chat.contextWindowHint')}>
+								{p.context_window.toLocaleString()} ctx
+							</span>
+						{/if}
 						{#if p.instructions}
 							<span class="badge" title={t('chat.providerInstructionsHint')}>
 								{t('chat.rules')}
@@ -272,7 +469,21 @@ function submitUnlock(): void {
 						{/if}
 					</div>
 					<div class="row">
-						<button onclick={() => test(p)}>{t('chat.test')}</button>
+						<!-- Test/Connect patch the record in place (probe cache,
+						     model list). With the edit form open for THIS row,
+						     saving would spread a stale draft over those cached
+						     values and roll them back (review finding) — the
+						     buttons stay dark until the form closes. Test also
+						     stays dark while THIS row's own test runs, so a
+						     double-click cannot put two of its ids in
+						     testingIds (the first one's cleanup would then drop
+						     the still-running second — review finding). -->
+						<button
+							onclick={() => test(p)}
+							disabled={draft?.id === p.id || testingIds.includes(p.id)}
+							title={draft?.id === p.id ? t('chat.editOpenHint') : undefined}
+							>{t('chat.test')}</button
+						>
 						<button onclick={() => (keyFor = keyFor === p.id ? null : p.id)}>
 							{t('chat.apiKey')}
 						</button>
@@ -282,7 +493,7 @@ function submitUnlock(): void {
 							     button goes dark (user request 2026-12-06). -->
 							<button
 								onclick={() => void connect(p)}
-								disabled={connecting === p.id || !!presence[p.id]}
+								disabled={connecting === p.id || !!presence[p.id] || draft?.id === p.id}
 								title={presence[p.id] ? t('chat.subscriptionConnected') : undefined}
 							>
 								{connecting === p.id
@@ -293,7 +504,16 @@ function submitUnlock(): void {
 								<span class="badge ok">{t('chat.subscriptionConnected')}</span>
 							{/if}
 						{/if}
-						<button onclick={() => startEdit(p)} title={t('chat.editProvider')}>✎</button>
+						<!-- Edit stays dark while a test runs: the form snapshots
+						     the record, and a probe landing mid-edit would be
+						     rolled back by Save (review finding — the mirror of
+						     the Test guard above). -->
+						<button
+							onclick={() => startEdit(p)}
+							disabled={testingIds.includes(p.id)}
+							title={testingIds.includes(p.id) ? t('chat.testRunningHint') : t('chat.editProvider')}
+							>✎</button
+						>
 						<button
 							class="danger"
 							onclick={() => remove(p)}

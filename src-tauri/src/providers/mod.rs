@@ -66,6 +66,22 @@ pub struct ProviderConfig {
     /// assembled rules system section; never a secret.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Context-window size in tokens (user override, or a value cached from
+    /// a local-server probe). None = fall back to the heuristic table for
+    /// official endpoints (commands/context.rs); drives the auto-compaction
+    /// trigger.
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    /// The model the cached `context_window` was probed for — set only by
+    /// model-scoped probes (Ollama `/api/show` answers for ONE model, and
+    /// conversations can override the model per conversation, so a window
+    /// probed for `qwen3:32b` must not budget a `llama3.1:8b` history).
+    /// `resolve_context_window` only honors the cached window when the stamp
+    /// matches the effective model; a manual override carries no stamp and
+    /// applies to every model. None = unscoped (llama.cpp `n_ctx` is
+    /// server-wide, or a user-set value).
+    #[serde(default)]
+    pub context_window_model: Option<String>,
 }
 
 /// Token usage reported by a backend, when available.

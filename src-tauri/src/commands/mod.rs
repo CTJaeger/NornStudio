@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod chat;
+pub mod context;
 pub mod fs;
 pub mod keys;
 pub mod rules;

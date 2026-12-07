@@ -36,7 +36,7 @@ fn auth_header(api_key: Option<&str>) -> Option<String> {
 /// comparison is case-insensitive (DNS is); userinfo, ports and paths are
 /// ignored, and an unparseable URL is treated as "not OpenAI" (the safe
 /// default: `system` works on every backend, `developer` does not).
-fn is_official_openai(base: &str) -> bool {
+pub(crate) fn is_official_openai(base: &str) -> bool {
     reqwest::Url::parse(base)
         .map(|url| {
             url.host_str()
@@ -45,22 +45,45 @@ fn is_official_openai(base: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The ONE grammar for "is this an o-series (reasoning) generation model":
+/// a leading `o<digit>` segment — o1 … o9 today, any future o10-style
+/// generation included. Shared with the context-window table in
+/// commands/context.rs: two copies could drift, leaving role selection
+/// (developer vs system) and the compaction trigger disagreeing about
+/// which generation a model belongs to (review finding).
+pub(crate) fn is_o_series_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let first = m.split(['-', '.', ':']).next().unwrap_or("");
+    first.len() >= 2
+        && first.starts_with('o')
+        && first[1..].bytes().all(|b| b.is_ascii_digit())
+        // No leading zero: "o0" is not a generation, and neither are "o00"/
+        // "o01"-style ids — the old `!= "0"` check only caught the literal
+        // "o0" (review finding). Excluding them falls back to `system`/
+        // unknown-window, the safe defaults.
+        && !first[1..].starts_with('0')
+}
+
 /// The OpenAI model names whose endpoint expects the `developer` role over
-/// `system`: the reasoning generation (o1/o3/… series, gpt-5 onward).
+/// `system`: the reasoning generation (o series, gpt-5 onward).
 ///
 /// The host alone is not enough (review finding): `system` is the legacy
 /// role OpenAI accepts on *every* model for backwards compatibility, while
 /// `developer` is only guaranteed from the reasoning generation up — so a
 /// gpt-4o provider on api.openai.com must keep `system` or every rules-
-/// carrying turn 400s. Forward-looking: any future `o<digit>`/`gpt-5+`
-/// generation matches by prefix; an unknown new model falls back to
-/// `system`, the universally accepted spelling.
+/// carrying turn 400s. The o-series check is the shared grammar above
+/// (forward-looking by construction: any future `o<digit>` generation
+/// matches); an unknown new model falls back to `system`, the universally
+/// accepted spelling.
 fn is_reasoning_generation_model(model: &str) -> bool {
-    const REASONING_PREFIXES: [&str; 11] = [
-        "o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9", "gpt-5", "gpt-6",
-    ];
+    if is_o_series_model(model) {
+        return true;
+    }
+    // gpt-5 onward: a prefix list — the gpt family has no segment grammar
+    // to share with the window table.
+    const GPT_REASONING_PREFIXES: [&str; 2] = ["gpt-5", "gpt-6"];
     let id = model.trim().to_ascii_lowercase();
-    REASONING_PREFIXES.iter().any(|p| id.starts_with(p))
+    GPT_REASONING_PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
 /// Streams a chat completion; emits Delta events per token and one Done with
@@ -215,7 +238,7 @@ pub async fn list_models(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_official_openai, is_reasoning_generation_model};
+    use super::{is_o_series_model, is_official_openai, is_reasoning_generation_model};
 
     /// Regression (review finding): the developer-vs-system role decision
     /// must key on the URL *host*, not a substring of the whole URL — a
@@ -253,5 +276,24 @@ mod tests {
         assert!(!is_reasoning_generation_model("chatgpt-4o-latest"));
         assert!(!is_reasoning_generation_model("gpt-3.5-turbo"));
         assert!(!is_reasoning_generation_model("llama3.1"));
+    }
+
+    /// The shared o-series grammar (review finding): ONE predicate for role
+    /// AND window — a future two-digit generation (o10) matches by
+    /// construction instead of accidentally via the "o1" prefix.
+    #[test]
+    fn o_series_grammar_is_shared_and_general() {
+        assert!(is_o_series_model("o1"));
+        assert!(is_o_series_model("o9-mini"));
+        assert!(is_o_series_model("O10"));
+        assert!(is_o_series_model("o12:mini"));
+        assert!(!is_o_series_model("o0"));
+        // Leading-zero ids are not generations either (review finding): the
+        // old `!= "0"` check let "o00"/"o01" through as o-series.
+        assert!(!is_o_series_model("o00"));
+        assert!(!is_o_series_model("o01"));
+        assert!(!is_o_series_model("chatgpt-4o"));
+        assert!(!is_o_series_model("gpt-4o"));
+        assert!(!is_o_series_model("ollama3.1"));
     }
 }

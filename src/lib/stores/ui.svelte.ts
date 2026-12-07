@@ -35,6 +35,10 @@ export interface ImageDoc {
 	size: number;
 }
 
+/** How long a transient 'ok' status message stays in the status bar before
+ *  it auto-clears (a completed-action note, not something to keep around). */
+const OK_STATUS_MS = 6000;
+
 class UiStore {
 	/** Module id shown in the main area; null = welcome screen. */
 	mainView = $state<string | null>(null);
@@ -47,12 +51,42 @@ class UiStore {
 	tabs = $state<EditorTab[]>([]);
 	activeTabPath = $state<string | null>(null);
 	statusMessage = $state<string | null>(null);
+	/** Styling for statusMessage: 'error' (the default) renders in the error
+	 *  colour and stays until replaced; 'ok' is a transient success note that
+	 *  renders in the success colour and auto-clears (review finding: a success
+	 *  must not render as an error, and must not linger in the status bar). */
+	statusKind = $state<'error' | 'ok'>('error');
+	/** Auto-clear timer for a transient 'ok' status message. */
+	private statusTimer: ReturnType<typeof setTimeout> | null = null;
 	/** In-flight file reads, keyed by path (duplicate-open guard). */
 	private opening = new Map<string, Promise<void>>();
 	/** Monotonic request counter so the latest open click wins (C2). */
 	private openSeq = 0;
 	/** Image currently shown in the viewer, if any. */
 	image = $state<ImageDoc | null>(null);
+
+	/**
+	 * Sets the footer status message. `kind` picks the styling: errors (the
+	 * default) render in the error colour and stay until replaced; 'ok' is a
+	 * transient success note that auto-clears after a few seconds so it never
+	 * lingers across turns or screen changes (review finding). Passing null
+	 * clears the message.
+	 */
+	setStatus(msg: string | null, kind: 'error' | 'ok' = 'error'): void {
+		if (this.statusTimer !== null) {
+			clearTimeout(this.statusTimer);
+			this.statusTimer = null;
+		}
+		this.statusMessage = msg;
+		this.statusKind = kind;
+		if (msg !== null && kind === 'ok') {
+			this.statusTimer = setTimeout(() => {
+				this.statusMessage = null;
+				this.statusKind = 'error';
+				this.statusTimer = null;
+			}, OK_STATUS_MS);
+		}
+	}
 
 	/**
 	 * Opens an image in the built-in viewer as a blob URL (review-driven
@@ -67,7 +101,7 @@ class UiStore {
 			this.image = { path, name, url, size: buf.byteLength };
 			this.mainView = 'core.imageviewer';
 		} catch (err) {
-			this.statusMessage = String(err);
+			this.setStatus(String(err));
 		}
 	}
 
@@ -106,7 +140,7 @@ class UiStore {
 						this.mainView = 'core.editor';
 					}
 				} catch (err) {
-					this.statusMessage = String(err);
+					this.setStatus(String(err));
 				} finally {
 					this.opening.delete(path);
 				}
@@ -142,10 +176,10 @@ class UiStore {
 		try {
 			await writeTextFile(tab.path, tab.content);
 			tab.dirty = false;
-			this.statusMessage = null;
+			this.setStatus(null);
 			return true;
 		} catch (err) {
-			this.statusMessage = String(err);
+			this.setStatus(String(err));
 			return false;
 		}
 	}
@@ -179,7 +213,7 @@ class UiStore {
 				error: null
 			}));
 			if (truncated) {
-				this.statusMessage = `directory truncated at 1000 entries: ${node.entry.path}`;
+				this.setStatus(`directory truncated at 1000 entries: ${node.entry.path}`);
 			}
 		} catch (err) {
 			node.error = String(err);

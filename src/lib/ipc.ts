@@ -83,6 +83,43 @@ export interface ProviderConfig {
 	 *  delivered as part of the assembled rules system section (Rust reads
 	 *  it from the config on every turn). Not a secret. */
 	instructions?: string;
+	/** Context-window size in tokens (user override, or cached from a local
+	 *  server probe). Null/absent = heuristic table for official endpoints.
+	 *  Drives the auto-compaction trigger. */
+	context_window?: number | null;
+	/** The model a probe-cached `context_window` belongs to — set only by
+	 *  model-scoped probes (Ollama `/api/show`). The backend refuses the
+	 *  cached window for a different model; a manual override carries no
+	 *  stamp and applies to every model. */
+	context_window_model?: string | null;
+	/** Frontend-only provenance: true when `context_window` / `slots_total`
+	 *  came from a server probe. A re-test replaces probe-cached values (the
+	 *  server may have changed its `-c`/`-np`), but never a manual override
+	 *  (review finding). Rust ignores the unknown fields. */
+	context_window_probed?: boolean;
+	slots_probed?: boolean;
+}
+
+/** What a local-server probe learned (mirrors Rust `ProbeInfo`; nulls =
+ *  the endpoint did not expose the value). `skipped` = the probe did not run
+ *  (cloud kind or official OpenAI host) — no result line should be shown. */
+export interface ProbeInfo {
+	context_window: number | null;
+	slots_total: number | null;
+	/** The model the window belongs to when the probe was model-scoped
+	 *  (Ollama); null = unscoped (llama.cpp's n_ctx is server-wide). Cached
+	 *  alongside the window so the backend refuses it for other models. */
+	context_window_model: string | null;
+	/** True when the window is what the server actually serves (llama.cpp
+	 *  n_ctx, Ollama runtime num_ctx). False = a declared model maximum
+	 *  (Ollama *.context_length fallback): reportable, but never cached —
+	 *  Ollama's default runtime is much smaller (review finding). */
+	context_window_runtime: boolean;
+	/** True when a probe endpoint answered with a parseable body the probe
+	 *  did not recognize (schema drift) — report it as such instead of
+	 *  "found nothing" (review finding). */
+	unrecognized_response: boolean;
+	skipped: boolean;
 }
 
 /** One chat turn sent to a provider. */
@@ -183,6 +220,28 @@ export function chatStatus(config: ProviderConfig): Promise<ChatStatus> {
 /** Connection test: lists the models a provider's backend offers. */
 export function providerModels(config: ProviderConfig): Promise<string[]> {
 	return invoke<string[]>('provider_models_with_key', { config });
+}
+
+// ---------------------------------------------------------------------------
+// Context awareness (Phase 1 close-out): window resolution + local probe
+// ---------------------------------------------------------------------------
+
+/** Resolves the context window for a turn: the record's override (or a
+ *  cached probe value) first, then the heuristic table for official
+ *  endpoints. Pure — no network — so it is safe on every provider/model
+ *  change. Null = unknown (no auto-compaction trigger). */
+export function resolveContextWindow(
+	config: ProviderConfig,
+	model: string
+): Promise<number | null> {
+	return invoke<number | null>('resolve_context_window', { config, model });
+}
+
+/** Probes a local OpenAI-compatible server (llama.cpp `/props`, Ollama
+ *  `/api/show`) for its context window and slot capacity. Best-effort: nulls
+ *  mean the endpoint did not expose them. Carries no API key. */
+export function probeServer(config: ProviderConfig): Promise<ProbeInfo> {
+	return invoke<ProbeInfo>('probe_server', { config });
 }
 
 // ---------------------------------------------------------------------------

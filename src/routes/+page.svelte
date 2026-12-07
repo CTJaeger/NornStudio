@@ -48,7 +48,7 @@ $effect(() => {
 		.catch((err: unknown) => {
 			if (token === sidebarToken) {
 				sidebarComponent = null;
-				ui.statusMessage = `module failed to load: ${mod.id} — ${String(err)}`;
+				ui.setStatus(`module failed to load: ${mod.id} — ${String(err)}`);
 			}
 		});
 });
@@ -71,7 +71,7 @@ $effect(() => {
 		.catch((err: unknown) => {
 			if (token === mainToken) {
 				mainComponent = null;
-				ui.statusMessage = `module failed to load: ${mod.id} — ${String(err)}`;
+				ui.setStatus(`module failed to load: ${mod.id} — ${String(err)}`);
 			}
 		});
 });
@@ -193,7 +193,7 @@ const sidebars = $derived(sidebarModules());
 	<footer class="statusbar">
 		<span>{ui.workspacePath ?? t('shell.noFolder')}</span>
 		{#if ui.statusMessage}
-			<span class="status-error">{ui.statusMessage}</span>
+			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'}>{ui.statusMessage}</span>
 		{/if}
 		<span class="spacer"></span>
 		{#if info}<span>{info.name} {info.version}</span>{/if}
@@ -297,6 +297,11 @@ const sidebars = $derived(sidebarModules());
 	}
 	.status-error {
 		color: var(--fg-error);
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.status-ok {
+		color: var(--fg-success);
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}

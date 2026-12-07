@@ -15,6 +15,7 @@
 	--fg: #1c1c1e;
 	--fg-muted: #6e6e76;
 	--fg-error: #c42b2b;
+	--fg-success: #2e7d32;
 	--border: #d9d9de;
 	--accent: #3b6cf0;
 }
@@ -28,6 +29,7 @@
 	--fg: #e8e8ea;
 	--fg-muted: #9a9aa2;
 	--fg-error: #f07070;
+	--fg-success: #4caf50;
 	--border: #3a3a41;
 	--accent: #6c93ff;
 }

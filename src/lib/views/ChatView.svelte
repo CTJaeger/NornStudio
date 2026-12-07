@@ -6,7 +6,8 @@
  * - Streaming answers rendered as sanitized markdown (local image paths
  *   become thumbnail chips opened in the built-in viewer)
  * - Status strip below the composer: model, slot usage vs. the 75% governor
- *   cap, estimated context tokens and a compaction hint
+ *   cap, context estimate vs. the resolved window, the auto-compaction
+ *   toggle and its threshold warning (Phase 1 close-out, 2026-12-06)
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
@@ -69,10 +70,14 @@ onMount(() => {
 	};
 });
 
-// Keep the newest message in view while streaming.
+// Keep the newest message in view while streaming — but only when the
+// stream belongs to the conversation on screen (a compaction turn lasts
+// tens of seconds; switching chats must not scroll someone else's list,
+// review finding).
 $effect(() => {
 	const text = chat.streaming?.text;
-	if (text !== undefined && messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+	if (text !== undefined && messagesEl && chat.streaming?.conversationId === chat.activeId)
+		messagesEl.scrollTop = messagesEl.scrollHeight;
 });
 
 /** Inputs of the last refresh. The refresh effect below transitively tracks
@@ -122,13 +127,17 @@ async function openGlobalRules(): Promise<void> {
 		const path = await rulesGlobalEnsure();
 		await ui.openFile(path);
 	} catch (err) {
-		ui.statusMessage = String(err);
+		ui.setStatus(String(err));
 	}
 }
 
 function send(): void {
 	const text = input;
-	if (!text.trim() || chat.streaming) return;
+	// The store's busy getter covers BOTH phases of a send (the pre-stream
+	// claim and the running stream): clearing the input while a send is in
+	// flight but not yet streaming would silently lose the message when the
+	// store's guard rejects the second send (review finding).
+	if (!text.trim() || chat.busy) return;
 	input = '';
 	void chat.send(text);
 }
@@ -192,17 +201,27 @@ function openImage(path: string): void {
 			{#each chat.active?.messages ?? [] as msg, i (i)}
 				{@const streamingSlot = chat.streaming !== null && i === chat.streaming.assistantIndex && !msg.content && !msg.failed}
 				{#if !streamingSlot}
-				<div class="msg" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
+				<div
+					class="msg"
+					class:user={msg.role === 'user'}
+					class:assistant={msg.role === 'assistant'}
+					class:compacted={msg.compacted}
+				>
 					<div class="role">
-				<Icon name={avatarName(msg)} size={18} />
+				<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
+				<!-- Auto-compaction artifact: a model-written summary that
+				     replaced older messages (user request 2026-12-06 —
+				     compaction is visible, never silent). -->
+				{#if msg.compacted}
+					<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
 				<!-- Which model produced this answer (user request
 				     2026-12-06); older messages without a stamp show none. -->
-				{#if msg.role === 'assistant' && msg.model}
+				{:else if msg.role === 'assistant' && msg.model}
 					<span class="who" title={msg.model}>{msg.model}</span>
 				{/if}
 			</div>
 					<div class="body">
-						{#if msg.role === 'assistant'}
+						{#if msg.role === 'assistant' || msg.compacted}
 							{@const html = renderMarkdown(msg.content)}
 							{@html html}
 							{@const images = extractLocalImages(msg.content)}
@@ -232,10 +251,20 @@ function openImage(path: string): void {
 				</div>
 			{/each}
 
-			{#if chat.streaming}
+			<!-- The streaming bubble belongs to ITS conversation only: while a
+			     (compaction) turn runs in the background, another chat's view
+			     must not show its text (review finding 2026-12-06). The Stop
+			     button stays global — there is only ever one UI stream. -->
+			{#if chat.streaming && chat.streaming.conversationId === chat.activeId}
 				<div class="msg assistant">
 					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: chat.streaming.providerId })} size={18} /></div>
 					<div class="body">
+						<!-- Auto-compaction runs as a real model turn; it must be
+						     visible while it streams (user decision 2026-12-06:
+						     automatic + visible). -->
+						{#if chat.streaming.mode === 'compact'}
+							<p class="compacting">{t('chat.status.compacting')}</p>
+						{/if}
 						{@html renderMarkdown(chat.streaming.text)}
 						<span class="cursor">▍</span>
 					</div>
@@ -251,7 +280,10 @@ function openImage(path: string): void {
 				onkeydown={onKeydown}
 				aria-label={t('chat.placeholder')}
 			></textarea>
-			{#if chat.streaming}
+			<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
+			     the running stream): a hung status IPC would otherwise leave
+			     the composer with no cancel affordance (review finding). -->
+			{#if chat.busy}
 				<button class="danger" onclick={() => void chat.stop()}>{t('chat.stop')}</button>
 			{:else}
 				<button class="primary" onclick={send} disabled={!input.trim()}>{t('chat.send')}</button>
@@ -278,6 +310,22 @@ function openImage(path: string): void {
 			{/if}
 			<span>
 				{t('chat.status.tokens')}: {chat.estimatedTokens.toLocaleString()}
+				<!-- Window + percentage next to the estimate: the point of
+				     context awareness is seeing the fill level BEFORE the
+				     provider starts refusing (user request 2026-12-06). Null
+				     window = nothing reliable known; no guess is shown. -->
+				{#if chat.contextWindow !== null}
+					/ {chat.contextWindow.toLocaleString()}
+					({Math.round((chat.estimatedTokens / chat.contextWindow) * 100)}%)
+				{:else if chat.activeProvider}
+					<!-- Unknown window must be visible: without one there is no
+					     auto-compaction at all (review finding — the removed
+					     fixed 64k hint left this state unmarked). Set an
+					     override on the provider record or probe the server. -->
+					<span class="compact" title={t('chat.status.windowUnknownHint')}>
+						⚠ {t('chat.status.windowUnknown')}
+					</span>
+				{/if}
 				{#if chat.active?.usage}
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
@@ -376,8 +424,30 @@ function openImage(path: string): void {
 					</span>
 				{/if}
 			{/if}
-			{#if chat.suggestCompact}
-				<span class="compact">⚠ {t('chat.status.compact')}</span>
+			<!-- Auto-compaction controls (Phase 1 close-out): the threshold
+			     warning plus the per-conversation opt-out. The toggle sits in
+			     the strip because it is chat state, not app settings — same
+			     reason rules are not in Settings (user request 2026-12-06). -->
+			{#if chat.active}
+				<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
+					<input
+						type="checkbox"
+						checked={chat.active.autoCompact !== false}
+						onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
+					/>
+					{t('chat.status.autoCompact')}
+				</label>
+				{#if chat.compactThresholdReached}
+					<!-- Auto-compaction off: the threshold warning stands (it
+					     explains what the toggle would do). Auto on: only
+					     promise the compaction when it will actually run —
+					     the re-fire guard can suppress it (review finding). -->
+					{#if chat.active.autoCompact === false}
+						<span class="compact">⚠ {t('chat.status.compact')}</span>
+					{:else if chat.compactPending}
+						<span class="compact">⚠ {t('chat.status.compactAuto')}</span>
+					{/if}
+				{/if}
 			{/if}
 			<span class="spacer"></span>
 			{#if chat.error}<span class="error">{chat.error}</span>{/if}
@@ -581,6 +651,39 @@ function openImage(path: string): void {
 	}
 	.compact {
 		color: var(--fg-warning, #b26a00);
+	}
+	/* Auto-compaction bubble: a model-written summary standing in for older
+	   messages. Centered and muted so it reads as apparatus, not conversation
+	   (user request 2026-12-06: compaction visible, never silent). */
+	.msg.compacted {
+		align-self: center;
+		max-width: 70%;
+		/* The summary bubble is stored as role 'user' (it stands in for the
+		   conversation), so it would inherit .msg.user's row-reverse — the
+		   icon and label would render on the wrong side of the centered
+		   bubble (review finding). */
+		flex-direction: row;
+	}
+	.msg.compacted .body {
+		background: var(--bg-main);
+		border-style: dashed;
+		color: var(--fg-muted);
+		font-size: 12px;
+	}
+	.auto-compact {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.auto-compact input {
+		margin: 0;
+	}
+	.compacting {
+		color: var(--fg-muted);
+		font-size: 11px;
+		margin: 0 0 4px;
 	}
 	.error {
 		color: var(--fg-error);

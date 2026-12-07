@@ -7,6 +7,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+### Added
+
+- **Context awareness & auto-compaction — all providers** (user addition
+  2026-12-06: the local-LLM context point applies everywhere, so compaction
+  starts at the right time, before the context is full and requests stop
+  working):
+  - Every provider gets a resolved context window: a user override on the
+    provider record, a heuristic table for the official endpoints (Anthropic
+    200k, Gemini 1M, OpenAI by model family — applied only to `api.openai.com`
+    itself, never to self-hosted lookalikes), or a value detected from the
+    local server (llama.cpp `GET /props`: the server total
+    `default_generation_settings.n_ctx` divided by `total_slots` — llama-server
+    shares the context across its decode slots; Ollama `POST /api/show`
+    context length). Probes are short-timeouted, size-capped and
+    sanity-bounded, and never carry the API key; a server that answers with an
+    unrecognized response shape is reported as such instead of "found
+    nothing".
+  - The context estimate is calibrated: the backend-reported `input_tokens`
+    anchors the count and the chars/4 heuristic covers the delta since the
+    last calibrated turn (replaces the fixed 64k hint).
+  - The status strip shows `estimate / window` with a fill percentage and a
+    threshold warning.
+  - **Auto-compaction (model summary, automatic + visible)**: at ~80% of the
+    window a compaction turn asks the model to summarize the history; the
+    summary replaces the older messages (the recent tail is kept), renders as
+    a distinct centered "Summary" bubble, streams a visible "Compacting
+    context…" indicator, and a status message reports what was replaced.
+    Per-conversation opt-out in the strip; on failure the history is left
+    untouched and the turn proceeds with the error shown.
+  - Hardening around the trigger: the summary is capped so one compaction
+    always frees enough space (no per-turn re-fire loops), a growth margin
+    gates re-compaction, failed turns never enter the summary request, and
+    an unknown context window is shown as an explicit "window unknown"
+    warning instead of passing silently (auto-compaction inactive).
+- **Local-model slot awareness**: the provider connection test also probes
+  llama.cpp `/props` for the parallel-slot capacity (`total_slots`) and caches
+  it on the provider record when unset (Ollama exposes no slot count — the
+  manual field remains the override there). Detected values are reported in
+  the test result, never cached silently.
+
+### Changed
+
+- The status strip rework: the context estimate now shows against the
+  resolved window with a fill percentage; the estimate itself is calibrated
+  from the backend-reported `input_tokens` instead of a bare chars/4 count.
+- The provider connection test runs the model list and the local-server
+  probe in parallel, and reports detected context windows / slot counts in
+  the result line.
+- Ollama probe limitation: `/api/show` does not always expose the server's
+  *runtime* context length. The probe trusts a top-level `num_ctx` or a
+  Modelfile `num_ctx` (the real configured value) and caches it; when only
+  the model's *declared* maximum exists, the test result says so explicitly
+  and the value is NOT cached — Ollama's default runtime can be a fraction
+  of the declared maximum, and caching it would place the compaction trigger
+  past the real overflow point. For those setups the provider override is
+  the reliable window.
+- A probed Ollama window can be repaired by re-testing after the provider's
+  model changed: the stale model-stamped window is replaced by the fresh
+  probe result instead of being blocked by the "only cache when unset" rule
+  (a manual override stays untouched).
+
+### Removed
+
+- The fixed 64k-token compaction suggestion: window awareness replaces it —
+  a provider with no resolvable window shows an explicit "window unknown"
+  warning instead of a generic hint.
+
+### Fixed
+
+- Manual slot counts are bounded and floored at save AND load: a value above
+  u32::MAX (or a fractional one) previously failed serde's `Option<u32>` on
+  every command carrying the provider record, making the provider unusable
+  until the record was hand-fixed (Phase 1 audit finding — the same
+  boundary class the new context-window guard covers).
+- A probed Ollama context window is model-scoped: the probe stamps the model
+  it asked about, and the window is refused for a different model — a
+  per-conversation model switch could otherwise budget against a window the
+  active model cannot fill (Phase 1 audit finding). Manual overrides and
+  llama.cpp's server-wide `n_ctx` stay model-independent.
+
+### Security
+
+- Security review pass on the provider/network layer (input bounds, no
+  secrets in logs) completed as part of this phase close-out: no
+  high-confidence vulnerabilities; the one functional deadlock found
+  (compaction could hang the composer) was fixed before release.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

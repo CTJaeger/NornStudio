@@ -6,8 +6,8 @@
 
 **Status:** Phase 1 (provider bus, chat, key vault, slot governor) shipped in
 0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
-progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06). Phase 1b–1d, 2 and 3
-pending.
+progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06); context awareness +
+auto-compaction shipped in 0.5.0 (2026-12-07). Phase 1b–1d, 2 and 3 pending.
 
 ---
 
@@ -88,23 +88,49 @@ them in **Settings → Modules**.
 - [ ] In-chat images: generated/received images render as **thumbnails** in the
       conversation; clicking one opens the built-in viewer (`core.imageviewer`,
       already shipped) at full size with zoom — users never leave the studio
-      to look at an image
+      to look at an image *(implementation shipped — thumbnail chips + viewer;
+      verify against the real app, then check off)*
 - [x] Token awareness: per-response token counts (when the backend reports them),
       usage shown in the status strip
-- [ ] **Local-model slot & context awareness** (local LLMs like the gx10 box):
-      - [ ] detect the server's parallel-slot capacity where the backend exposes it
-        (llama.cpp `/props`, Ollama `num_parallel`, etc.) — for now configured
-        per provider (`slots_total`)
+- [x] **Context awareness & auto-compaction — ALL providers** (user addition
+      2026-12-06: the local-LLM context point applies everywhere, so compaction
+      can be identified and started at the right time, before the context is
+      full and stops working) (0.5.0, 2026-12-06):
+      - [x] context window per provider/model: user override field + heuristic
+        table for the official endpoints (Anthropic 200k, Gemini 1M, OpenAI by
+        model family — only for `api.openai.com` itself) + local-server
+        detection (llama.cpp `/props` `default_generation_settings.n_ctx` /
+        `total_slots`, Ollama `/api/show` context length)
+      - [x] calibrated estimate: backend-reported `input_tokens` as the anchor,
+        chars/4 for the delta since (replaces the fixed 64k hint)
+      - [x] status strip shows `estimate / window` with a fill percentage
+      - [x] **auto-compact (model summary, automatic + visible)**: at ~80% of
+        the window, a compaction turn summarizes the history; the summary
+        replaces the old messages (recent turns kept), the conversation shows
+        it as a distinct "compacted context" bubble, a status message reports
+        it; per-conversation opt-out; on failure the history is untouched and
+        the turn proceeds with an error shown
+- [x] **Local-model slot awareness** (local LLMs like the gx10 box):
+      - [x] detect the server's parallel-slot capacity where the backend exposes
+        it (llama.cpp `/props` `total_slots`; Ollama exposes none — manual stays)
+        on provider test-connection, cached on the provider record; the manual
+        `slots_total` field remains the override (0.5.0)
       - [x] concurrency governor: our requests use at most **75% of the configured
         slots**, leaving headroom so other processes can run in parallel
       - [x] **status strip under the chat**: active model, slot usage (in-flight/total),
-        governor cap, context-token estimate and a compaction hint
+        governor cap, context estimate vs. window and the auto-compaction controls
+- [ ] **Always-visible activity status** (user request 2026-12-06): a long
+      operation must never look like a freeze — while anything runs (provider
+      probe/test, compaction, streaming, later agent tasks) the app shows a
+      persistent "working" signal naming what is happening (status-bar
+      indicator + the strip), cleared when it finishes; generalises the
+      Phase 3 running-agents note to every operation
 - [x] Claude **subscription connect** button: `claude setup-token` flow driven
       from the provider manager, token stored in Rust (keyring/vault), presence
       badge; manual token entry stays as fallback (0.3.0, 2026-12-06)
 - [x] Debug-mandatory dev launch: `npm run dev:debug` (WebKit inspector 9998,
       `RUST_LOG=debug`, tee to /tmp/aistudio-dev.log) (0.3.0, 2026-12-06)
-- [ ] Security review agent pass on the provider/network layer (input bounds, no secrets in logs)
+- [x] Security review agent pass on the provider/network layer (input bounds, no secrets in logs) (0.5.0, 2026-12-07)
 
 ## Phase 1b — Local AI Tools Discovery (module `core.tools`)
 
@@ -236,6 +262,9 @@ expects from their agent tools.
 - [ ] **Specialist review agents** as built-in workflows: Security, Performance, Correctness,
       Vulnerability scan — any provider can execute them against a diff or file
 - [ ] Audit pipeline integration: `cargo audit`, `clippy -D warnings`, `npm audit` results surfaced in-app
+- [ ] **Status strip shows running agents/tasks** (user request 2026-12-06): once
+      the agent layer exists, the strip below the chat must show what is running
+      (which agent/workflow is active, per conversation) — not just slot usage
 - [ ] Conversation memory + rewind checkpoints
 
 ## Long-Term Vision (post-MVP)
@@ -248,6 +277,17 @@ expects from their agent tools.
       verification, module auto-update (extends the Phase 0 module contract)
 - [ ] Media-generation lab hooks (image/video model endpoints as providers)
 - [ ] Auto-update mechanism (Tauri updater)
+- [ ] Per-model context windows: the probe-cached window is provider-scoped,
+      but Ollama's `/api/show` reports per-model values — a model-window map
+      (schema + resolution + UI) would stop a smaller model's window applying
+      to a larger one (Phase 1 audit round 9; the harm direction is mostly
+      safe: compaction fires early, never late). Round 17 sharpened the other
+      edge: a stamped window is refused for a per-conversation model override,
+      and the connection test only ever probes the provider's default model —
+      so override-model conversations on local servers show "window unknown"
+      (auto-compaction inactive) until the user sets a provider override,
+      which applies to every model. A probe-on-model-switch or a window map
+      would close it; both are design decisions, surfaced not improvised
 
 ---
 
