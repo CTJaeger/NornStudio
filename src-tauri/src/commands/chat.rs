@@ -18,6 +18,7 @@ use crate::commands::file_tools;
 use crate::commands::keys;
 use crate::commands::rules::{self, ChatRulesRequest};
 use crate::commands::skills;
+use crate::commands::web;
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many
@@ -98,9 +99,13 @@ fn short_detail(text: &str) -> String {
 /// turn without names pays no skill I/O at all.
 ///
 /// `workspace_root` enables the workspace file tools (read/write/list inside
-/// the opened folder) and the tool loop that feeds results back; Gemini has
-/// no tool wire shape yet, so it always answers in plain text.
-// Eight parameters, but each IS one field of the IPC wire contract — grouping
+/// the opened folder); `web_tools` (Phase 1d) enables the web_search/web_fetch
+/// tools regardless of the workspace. Both feed the same tool loop; Gemini has
+/// no tool wire shape yet, so it always answers in plain text. `web_tools`
+/// fails CLOSED: the frontend computes the policy (per-conversation toggle +
+/// settings opt-out, default on) and sends it explicitly — an absent flag
+/// means no web tools, never "guess the user's intent".
+// Nine parameters, but each IS one field of the IPC wire contract — grouping
 // them would change what the frontend sends.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -113,6 +118,7 @@ pub async fn chat_stream(
     rules: Option<ChatRulesRequest>,
     workspace_root: Option<String>,
     skill_names: Option<Vec<String>>,
+    web_tools: Option<bool>,
 ) -> Result<(), String> {
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
@@ -218,12 +224,15 @@ pub async fn chat_stream(
                 (Some(rules), false) => Some(format!("{rules}\n\n{skills_text}")),
                 (None, true) => None,
             };
-            // Tool loop: with a workspace open, the model may request file
-            // tools; each round's results are fed back until it answers in
-            // plain text (or the round bound hits). `Done` is emitted HERE,
-            // once per turn — not per round — so the frontend finalizes only
-            // when the whole turn (including tool rounds) is complete.
-            let tools_enabled = workspace_root.is_some()
+            // Tool loop: the model may request workspace file tools (an open
+            // workspace) and/or web tools (the conversation's web flag); each
+            // round's results are fed back until it answers in plain text (or
+            // the round bound hits). `Done` is emitted HERE, once per turn —
+            // not per round — so the frontend finalizes only when the whole
+            // turn (including tool rounds) is complete.
+            let file_tools_on = workspace_root.is_some();
+            let web_tools_on = web_tools.unwrap_or(false);
+            let tools_enabled = (file_tools_on || web_tools_on)
                 && matches!(
                     config.kind,
                     providers::ProviderKind::OpenAiCompat | providers::ProviderKind::Anthropic
@@ -231,12 +240,23 @@ pub async fn chat_stream(
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             };
+            let root = workspace_root
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default();
             let mut history = messages;
             // Assigned on every loop iteration before any exit reads it.
             let mut usage;
             let mut rounds = 0u32;
             loop {
-                let specs = tools_enabled.then(file_tools::tool_specs);
+                let mut specs = Vec::new();
+                if file_tools_on {
+                    specs.extend(file_tools::tool_specs());
+                }
+                if web_tools_on {
+                    specs.extend(web::tool_specs());
+                }
+                let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = providers::stream_chat(
                     &config,
                     api_key.as_deref(),
@@ -257,13 +277,28 @@ pub async fn chat_stream(
                     tool_calls: Some(outcome.tool_calls.clone()),
                     tool_call_id: None,
                 });
-                let root = std::path::PathBuf::from(workspace_root.clone().unwrap_or_default());
                 for call in &outcome.tool_calls {
                     emit(ChatEvent::ToolCall {
                         name: call.name.clone(),
                         arguments: call.arguments.clone(),
                     });
-                    let result = file_tools::execute(&call.name, &call.arguments, &root);
+                    // Each branch is gated on the SAME flag that decided the
+                    // tool specs, so a hallucinated call can never reach a
+                    // tool whose surface is off this turn: a model asking for
+                    // web_fetch on a web-tools-off turn — or read_file on a
+                    // workspace-less turn — hits the unknown-tool error
+                    // instead of running. Without that gate a file call would
+                    // resolve against the empty default root (the process CWD)
+                    // and could write outside any opened folder.
+                    let result = if web_tools_on
+                        && matches!(call.name.as_str(), "web_search" | "web_fetch")
+                    {
+                        web::execute(&call.name, &call.arguments).await
+                    } else if file_tools_on {
+                        file_tools::execute(&call.name, &call.arguments, &root)
+                    } else {
+                        Err(format!("unknown tool: {}", call.name))
+                    };
                     let (ok, detail) = match &result {
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),

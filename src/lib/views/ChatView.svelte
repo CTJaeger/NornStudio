@@ -14,8 +14,9 @@ import { t } from '../i18n';
 import { chat, providerModelsList, SKILL_TOKEN_TAIL, insertSkillToken } from '../stores/chat.svelte';
 import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
+import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
-import { renderMarkdown, extractLocalImages } from '../markdown';
+import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import { rulesGlobalEnsure, skillsScan, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
@@ -158,6 +159,34 @@ function applySkill(name: string): void {
 let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
 let showRulesMenu = $state(false);
+
+/** Citation chips (Phase 1d): click copies the URL. The app ships no opener
+ *  plugin, so chips never navigate the webview — the full URL is the tooltip
+ *  and the clipboard payload, the chip shows the host. */
+let copiedUrl = $state<string | null>(null);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+function copyCitation(url: string): void {
+	// Clipboard can be denied or absent (insecure context): a rejected write
+	// must not become an unhandled rejection, and the chip simply stays put.
+	const pending = navigator.clipboard?.writeText(url);
+	if (!pending) return;
+	pending
+		.then(() => {
+			copiedUrl = url;
+			if (copyTimer) clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => (copiedUrl = null), 1500);
+		})
+		.catch(() => undefined);
+}
+
+/** Short label for a citation chip: the URL's host keeps chips scannable. */
+function citationHost(url: string): string {
+	try {
+		return new URL(url).host;
+	} catch {
+		return url;
+	}
+}
 /** The rules chip + menu wrapper: outside-click dismissal compares against
  *  it (the menu needs a way to close besides re-clicking the chip). */
 let rulesWrap: HTMLElement | undefined = $state();
@@ -386,6 +415,10 @@ function newChat(): void {
 				     own message is how images enter a conversation. User text
 				     still renders plain. -->
 				{@const images = extractLocalImages(msg.content)}
+				<!-- Citation chips (Phase 1d): http(s) URLs an answer names,
+				     rendered under it. Only settled messages cite — a streaming
+				     slot has no final text yet. -->
+				{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
 				{#if !streamingSlot}
 				<div
 					class="msg"
@@ -439,6 +472,21 @@ function newChat(): void {
 							<div class="thumbs">
 								{#each images as img}
 									<ImageThumb path={img.path} label={img.label} />
+								{/each}
+							</div>
+						{/if}
+						{#if citations.length}
+							<div class="sources">
+								<span class="sources-label">{t('chat.sources')}</span>
+								{#each citations as url (url)}
+									<button
+										class="source-chip"
+										class:copied={copiedUrl === url}
+										title={url}
+										onclick={() => copyCitation(url)}
+									>
+										{copiedUrl === url ? t('chat.copied') : citationHost(url)}
+									</button>
 								{/each}
 							</div>
 						{/if}
@@ -637,6 +685,19 @@ function newChat(): void {
 							onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
 						/>
 						{t('chat.status.autoCompact')}
+					</label>
+				{/if}
+				<!-- Web tools (Phase 1d): per-conversation toggle, default on.
+				     Hidden when the global Settings opt-out is active — the
+				     conversation toggle can only narrow, never re-enable. -->
+				{#if chat.active && settings.webTools}
+					<label class="auto-compact" title={t('chat.webToolsHint')}>
+						<input
+							type="checkbox"
+							checked={chat.active.webTools !== false}
+							onchange={(e) => chat.setWebTools(e.currentTarget.checked)}
+						/>
+						{t('chat.webTools')}
 					</label>
 				{/if}
 				<span class="spacer"></span>
@@ -880,6 +941,37 @@ function newChat(): void {
 		gap: 8px;
 		flex-wrap: wrap;
 		margin-top: 8px;
+	}
+	/* Citation chips (Phase 1d): the URLs an answer names, under the bubble.
+	   Buttons, not links — no webview navigation, click copies the URL. */
+	.sources {
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-top: 8px;
+	}
+	.sources-label {
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.source-chip {
+		font: inherit;
+		font-size: 11px;
+		padding: 2px 8px;
+		border-radius: 10px;
+		border: 1px solid var(--border);
+		background: var(--bg-elevated, transparent);
+		color: var(--fg-muted);
+		cursor: pointer;
+	}
+	.source-chip:hover {
+		color: var(--fg);
+		border-color: var(--accent);
+	}
+	.source-chip.copied {
+		color: var(--fg-success);
+		border-color: var(--fg-success);
 	}
 	.tool-log {
 		display: flex;

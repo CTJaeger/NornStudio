@@ -51,6 +51,27 @@ export function renderMarkdown(text: string): string {
 	});
 }
 
+/** http(s) URLs in message text, deduped and capped — the citation chips.
+ *  Deliberately text-only: it never parses the rendered HTML, so a URL the
+ *  model wrote in prose or code is surfaced exactly once, in order. */
+const URL_RE = /\bhttps?:\/\/[^\s<>)\]"']+/g;
+const MAX_CITATIONS = 8;
+
+/** Collects the http(s) URLs of a message for the source chips under it. */
+export function extractCitations(text: string): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const match of text.matchAll(URL_RE)) {
+		// Strip trailing punctuation markdown prose tends to leave on URLs.
+		const url = match[0].replace(/[.,;:!?]+$/, '');
+		if (seen.has(url)) continue;
+		seen.add(url);
+		out.push(url);
+		if (out.length >= MAX_CITATIONS) break;
+	}
+	return out;
+}
+
 /**
  * Collects local image references from raw message text. The text itself is
  * returned unchanged (markdown rendering drops `<img>` anyway); the view

@@ -17,6 +17,10 @@ interface PersistedSettings {
 	version: 1;
 	theme: ThemeMode;
 	language: LanguageMode;
+	/** Global web-tools opt-out (Phase 1d): false removes web_search/web_fetch
+	 *  from every conversation; the per-conversation toggle can only narrow
+	 *  further, never re-enable past this. Default on. */
+	webTools: boolean;
 	/** module id -> active */
 	modules: Record<string, boolean>;
 	/** module id -> { setting key -> value } */
@@ -30,6 +34,7 @@ function load(): PersistedSettings {
 		version: 1,
 		theme: 'system',
 		language: 'system',
+		webTools: true,
 		modules: {},
 		moduleConfig: {}
 	};
@@ -49,6 +54,7 @@ function load(): PersistedSettings {
 class SettingsStore {
 	theme = $state<PersistedSettings['theme']>('system');
 	language = $state<PersistedSettings['language']>('system');
+	webTools = $state<PersistedSettings['webTools']>(true);
 	modules = $state<Record<string, boolean>>({});
 	moduleConfig = $state<Record<string, Record<string, string | boolean | number>>>({});
 
@@ -65,6 +71,7 @@ class SettingsStore {
 		const s = load();
 		this.theme = s.theme;
 		this.language = s.language;
+		this.webTools = s.webTools;
 		this.modules = s.modules;
 		this.moduleConfig = s.moduleConfig;
 
@@ -91,6 +98,7 @@ class SettingsStore {
 			version: 1,
 			theme: this.theme,
 			language: this.language,
+			webTools: this.webTools,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
 		};
@@ -106,6 +114,12 @@ class SettingsStore {
 	setLanguage(mode: LanguageMode): void {
 		this.language = mode;
 		this.recompute();
+		this.persist();
+	}
+
+	/** Global web-tools opt-out (Phase 1d). */
+	setWebTools(on: boolean): void {
+		this.webTools = on;
 		this.persist();
 	}
 

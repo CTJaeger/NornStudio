@@ -63,6 +63,21 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 		</span>
 	</div>
 
+	<!-- Web tools (Phase 1d): the global opt-out. Off removes web_search/
+	     web_fetch from EVERY conversation; the per-conversation toggle in the
+	     chat bar can only narrow further. -->
+	<div class="field">
+		<label class="toggle">
+			<input
+				type="checkbox"
+				checked={settings.webTools}
+				onchange={(e) => settings.setWebTools(e.currentTarget.checked)}
+			/>
+			<span>{t('settings.webTools')}</span>
+		</label>
+		<p class="hint">{t('settings.webToolsHint')}</p>
+	</div>
+
 	<h2>{t('settings.modules')}</h2>
 	<p class="hint">{t('settings.modulesHint')}</p>
 

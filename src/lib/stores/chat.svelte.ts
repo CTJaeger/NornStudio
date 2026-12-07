@@ -38,6 +38,7 @@ import {
 } from '../ipc';
 import { t } from '../i18n';
 import { rules } from './rules.svelte';
+import { settings } from './settings.svelte';
 import { ui } from './ui.svelte';
 
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
@@ -137,6 +138,9 @@ export interface Conversation {
 	usage: Usage | null;
 	/** Per-conversation auto-compaction opt-out (absent = on). */
 	autoCompact?: boolean;
+	/** Per-conversation web-tools toggle (Phase 1d; absent = on). Only
+	 *  narrows: the global Settings opt-out wins over this flag. */
+	webTools?: boolean;
 	/** Calibration anchor for the token estimate: the backend-reported
 	 *  `input_tokens` of the turn whose history was `chars` long. The delta
 	 *  since then is estimated chars/4. Reset on compaction (new history). */
@@ -667,6 +671,16 @@ class ChatStore {
 		}
 	}
 
+	/** Per-conversation web-tools toggle (Phase 1d); the global Settings
+	 *  opt-out still wins at send time. */
+	setWebTools(on: boolean): void {
+		const conv = this.active;
+		if (conv) {
+			conv.webTools = on;
+			this.persistConversations();
+		}
+	}
+
 	addProvider(p: Provider): void {
 		this.providers = [...this.providers.filter((x) => x.id !== p.id), p];
 		this.persistProviders();
@@ -1057,7 +1071,10 @@ class ChatStore {
 					history,
 					allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
 					ui.workspacePath,
-					skillNames.length > 0 ? skillNames : null
+					skillNames.length > 0 ? skillNames : null,
+					// Web tools: default on, narrowed by BOTH the per-conversation
+					// toggle and the global Settings opt-out (either off = off).
+					settings.webTools && conv.webTools !== false
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second
@@ -1499,10 +1516,12 @@ class ChatStore {
 				{ ...provider, model },
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
-				// No file tools and no skills in a compaction turn: the summary
-				// never writes and never needs skill instructions.
+				// No file tools, no skills and no web tools in a compaction turn:
+				// the summary never writes, never fetches and never needs skill
+				// instructions.
 				null,
-				null
+				null,
+				false
 			);
 			// Stop may have landed while the invoke was in flight: the backend task
 			// is spawned by now, so a second cancel actually reaches it.

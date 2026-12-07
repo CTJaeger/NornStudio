@@ -209,14 +209,19 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  into the conversation.
  *  `skillNames` (Phase 1c) carries the `/name` tokens typed in the composer:
  *  Rust assembles exactly those skill documents into the system section.
- *  Null/empty sends no skills at all — no skill I/O on that turn. */
+ *  Null/empty sends no skills at all — no skill I/O on that turn.
+ *  `webTools` (Phase 1d) enables the web_search/web_fetch tools for the turn:
+ *  the frontend computes it from the per-conversation toggle AND the global
+ *  Settings opt-out (default on). Rust fails closed — false sends no web
+ *  tools. */
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
 	messages: ChatMessage[],
 	rules: ChatRulesRequest | null,
 	workspaceRoot: string | null,
-	skillNames: string[] | null
+	skillNames: string[] | null,
+	webTools: boolean
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -224,7 +229,8 @@ export function chatStream(
 		messages,
 		rules,
 		workspaceRoot,
-		skillNames
+		skillNames,
+		webTools
 	});
 }
 

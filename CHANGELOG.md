@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Web access tools (Phase 1d)** — chat turns can now reach the internet:
+  `web_search` (keyless DuckDuckGo HTML endpoint) and `web_fetch` (page →
+  clean markdown-ish text via `scraper`) ride the existing tool loop and are
+  default-on for every provider with a tool wire shape (OpenAI-compatible +
+  Anthropic). A per-conversation toggle sits in the composer bar next to
+  auto-compact; Settings carries the global opt-out. Answers that name URLs
+  render them as source chips under the bubble (click copies the URL).
+  Outbound posture: http/https only, no embedded credentials, every DNS answer
+  checked against loopback/private/link-local/CGNAT/cloud-metadata/
+  documentation/multicast/reserved space with the chosen address pinned on the
+  connection (no rebind window), redirects capped at 3 and re-guarded per hop,
+  download/text/result caps, request timeout, no cookie store, no auth
+  leakage. A search backend that challenges or fails degrades to a clear
+  retry/fetch hint instead of failing the turn.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

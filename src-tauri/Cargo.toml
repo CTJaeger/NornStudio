@@ -23,6 +23,11 @@ tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
 tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+# Phase 1d web tools: URL parsing/guard + HTML DOM for the page extractor.
+# ego-tree is scraper's tree layer — needed to walk the DOM node by node.
+url = "2.5"
+scraper = "0.29"
+ego-tree = "0.11"
 futures-util = "0.3"
 # Features are mandatory, not optional cosmetics: keyring 3 compiles NO
 # backend without them, and the no-backend build stores secrets in process
@@ -37,7 +42,8 @@ keyring = { version = "3", features = [
     "crypto-rust",
 ] }
 age = { version = "0.13", features = ["armor"] }
-tokio = { version = "1", features = ["rt", "process", "time"] }
+# "net": async DNS lookup for the web tool's outbound URL guard.
+tokio = { version = "1", features = ["rt", "net", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Structured logging: the debug-mandatory dev launch sets RUST_LOG; without a

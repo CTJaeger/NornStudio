@@ -225,24 +225,35 @@ reachable from chat without extra setup ("must be usable by default",
 2026-12-06). The studio ships its own fetch/search capability on the provider
 bus — no external service, no API keys.
 
-- [ ] **Web tool on the provider bus** (Rust, `commands/web.rs` or a
-      provider-bus tool module): `web_search` (keyless HTML/Instant-Answer
-      endpoint) and `web_fetch` (page → clean text/markdown extraction), with
-      the same path-validation/size-cap/timeout posture as `commands/fs.rs`
+- [x] **Web tool on the provider bus** (Rust, `commands/web.rs`):
+      `web_search` (keyless DuckDuckGo HTML endpoint — user decision
+      2026-12-07; the endpoint challenges some networks, and the tool then
+      degrades to a retry/fetch hint the model can act on) and `web_fetch`
+      (page → markdown-ish text via `scraper` + own extractor), with the same
+      size-cap/timeout posture as `commands/fs.rs` *(live smoke test
+      `cargo test --lib web_live -- --ignored` verified fetch end-to-end)*
 - [ ] **Tool-call loop per wire protocol**: Anthropic tool use, OpenAI
       `tools`, and llama.cpp server tool calls (gx10 jinja template) so the
       model can decide to look things up; results re-enter the turn as tool
       results *(the loop plumbing itself landed in 0.7.0 for the workspace
       file tools — openai_compat + anthropic map, bounded rounds, results
-      re-enter as tool messages; 1d can reuse it; the gx10 jinja template
-      path still needs its own verification)*
-- [ ] **Default on for every provider**, with a per-conversation toggle in the
-      chat strip (status row) and an explicit opt-out in Settings
-- [ ] **Citations**: sources render as chips/links under the answer; the model
-      may not invent URLs (fetch results are the only source of links)
-- [ ] **Safety**: outbound URL guard (block localhost/private ranges and
-      cloud metadata IPs), response size + redirect caps, no cookies/auth
-      leakage; scanning/registration review like the other network paths
+      re-enter as tool messages; 1d reuses it for the web tools; the gx10
+      jinja template path still needs its own live verification)*
+- [x] **Default on for every provider**, with a per-conversation toggle in
+      the composer bar (next to auto-compact) and an explicit opt-out in
+      Settings; Rust fails closed — the frontend computes the flag, an
+      absent flag means no web tools
+- [x] **Citations**: URLs named in an answer render as host chips under the
+      bubble (click copies the URL — no opener plugin yet, so chips never
+      navigate the webview); the tool descriptions instruct the model to
+      cite fetched/searched URLs and never invent them
+- [x] **Safety**: outbound URL guard (http/https only, no embedded
+      credentials, DNS-resolved and every answer checked against
+      loopback/private/link-local/CGNAT/metadata/documentation/multicast/
+      reserved space — the chosen address is PINNED on the connection,
+      closing the rebind window), manual redirects capped at 3 with every
+      hop re-guarded, download/text/result caps, request timeout, no cookie
+      store, no auth leakage
 - [ ] Security review pass on the web module before it ships (global rule §5)
 
 ## Phase 1e — Rules (global / project / provider instructions)
