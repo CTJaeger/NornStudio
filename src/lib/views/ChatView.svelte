@@ -11,12 +11,12 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
-import { chat, providerModelsList } from '../stores/chat.svelte';
+import { chat, providerModelsList, SKILL_TOKEN_TAIL, insertSkillToken } from '../stores/chat.svelte';
 import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages } from '../markdown';
-import { rulesGlobalEnsure, type RulesEnabled } from '../ipc';
+import { rulesGlobalEnsure, skillsScan, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
 import Icon from '../components/Icon.svelte';
@@ -69,6 +69,92 @@ $effect(() => {
 	const max = 10 * line + padY;
 	el.style.height = `${Math.min(el.scrollHeight, max)}px`;
 });
+// -- /name skill picker ------------------------------------------------------
+// The picker offers every loadable skill document (enabled skills plus their
+// reference docs); typing a trailing "/token" opens it, selecting inserts the
+// token into the composer, and send() extracts the tokens for Rust (which
+// resolves them against the registry — unknown names resolve to nothing).
+let skillOptions = $state<{ name: string; description: string }[]>([]);
+let skillPopupOpen = $state(false);
+let skillPopupIndex = $state(0);
+let skillQuery = $state('');
+/** Guards against a slow scan landing after the picker already moved on. */
+let skillToken = 0;
+/** Throttle: a burst of picker opens must not fire one full walk per open. */
+let lastSkillRefresh = 0;
+
+function refreshSkillOptions(force = false): void {
+	const now = Date.now();
+	if (!force && now - lastSkillRefresh < 30_000) return;
+	lastSkillRefresh = now;
+	const token = ++skillToken;
+	void skillsScan()
+		.then((report) => {
+			if (token !== skillToken) return;
+			// The token form (slug), not the display name: what the picker
+			// offers must be exactly what a /token can resolve to. Two
+			// documents can slug alike ("Email Assistant" vs "email-assistant")
+			// — the first one wins, so the keyed list stays unique.
+			const opts: { name: string; description: string }[] = [];
+			const seen = new Set<string>();
+			for (const s of report.skills) {
+				if (s.enabled && s.slug && !seen.has(s.slug)) {
+					seen.add(s.slug);
+					opts.push({ name: s.slug, description: s.description });
+				}
+			}
+			for (const r of report.refs) {
+				if (r.enabled && r.slug && !seen.has(r.slug)) {
+					seen.add(r.slug);
+					opts.push({ name: r.slug, description: '' });
+				}
+			}
+			opts.sort((a, b) => a.name.localeCompare(b.name));
+			skillOptions = opts;
+			// send() intersects extracted tokens with this set, so pasted
+			// paths never become invocations.
+			chat.syncSkillSlugs(report);
+		})
+		// A failed scan leaves the picker empty — the turn still sends any
+		// tokens the user typed; Rust resolves (or skips) them.
+		.catch(() => undefined);
+}
+
+const skillMatches = $derived(
+	skillQuery === ''
+		? skillOptions
+		: skillOptions.filter((o) => o.name.toLowerCase().startsWith(skillQuery))
+);
+
+/** Follows the trailing `/token` of the composer text: open the picker while
+ *  one is being typed, close it the moment the token disappears. */
+$effect(() => {
+	const m = input.match(SKILL_TOKEN_TAIL);
+	if (!m) {
+		skillPopupOpen = false;
+		return;
+	}
+	skillQuery = m[2].toLowerCase();
+	if (!skillPopupOpen) {
+		skillPopupIndex = 0;
+		skillPopupOpen = true;
+		refreshSkillOptions();
+	}
+});
+
+// A narrowing query (or a refreshed option list) can shrink the match list
+// below the highlighted index — clamp so Enter never applies an invisible
+// row.
+$effect(() => {
+	if (skillPopupIndex >= skillMatches.length) skillPopupIndex = 0;
+});
+
+function applySkill(name: string): void {
+	input = insertSkillToken(input, name);
+	skillPopupOpen = false;
+	taEl?.focus();
+}
+
 let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
 let showRulesMenu = $state(false);
@@ -76,12 +162,16 @@ let showRulesMenu = $state(false);
  *  it (the menu needs a way to close besides re-clicking the chip). */
 let rulesWrap: HTMLElement | undefined = $state();
 
-/** Closes the rules menu on a click outside the chip/menu, or on Escape. */
+/** The skill picker + textarea wrapper: outside-click dismissal compares
+ *  against it, like the rules menu does against its chip. */
+let pickerWrap: HTMLElement | undefined = $state();
+
+/** Closes the rules menu and the skill picker on a click outside them, or on
+ *  Escape. */
 function onWindowClick(e: MouseEvent): void {
-	if (!showRulesMenu) return;
-	const target = e.target;
-	if (target instanceof Node && rulesWrap?.contains(target)) return;
-	showRulesMenu = false;
+	const target = e.target instanceof Node ? e.target : null;
+	if (showRulesMenu && !(target && rulesWrap?.contains(target))) showRulesMenu = false;
+	if (skillPopupOpen && !(target && pickerWrap?.contains(target))) skillPopupOpen = false;
 }
 
 function onWindowKeydown(e: KeyboardEvent): void {
@@ -94,6 +184,9 @@ const RULE_SCOPES: (keyof RulesEnabled)[] = ['global', 'project', 'provider'];
 
 onMount(() => {
 	chat.init();
+	// Preload the picker's slug set so hand-typed /name tokens resolve from
+	// the first turn; the open-transition refresh stays throttled.
+	refreshSkillOptions(true);
 	// Rules-menu dismissal: a click outside the chip/menu or
 	// Escape closes it. Window listeners rather than <svelte:window> — the
 	// menu lives inside the status strip, where svelte:window is not allowed.
@@ -210,6 +303,31 @@ function send(): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+	// The picker owns the navigation keys while it is open; Enter/Tab insert
+	// the highlighted skill instead of sending the turn.
+	if (skillPopupOpen) {
+		if (e.key === 'Escape') {
+			skillPopupOpen = false;
+			return;
+		}
+		if (skillMatches.length > 0) {
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				skillPopupIndex = (skillPopupIndex + 1) % skillMatches.length;
+				return;
+			}
+			if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				skillPopupIndex = (skillPopupIndex - 1 + skillMatches.length) % skillMatches.length;
+				return;
+			}
+			if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) {
+				e.preventDefault();
+				applySkill(skillMatches[Math.min(skillPopupIndex, skillMatches.length - 1)].name);
+				return;
+			}
+		}
+	}
 	if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 		e.preventDefault();
 		send();
@@ -376,14 +494,43 @@ function newChat(): void {
 		</div>
 
 		<footer class="composer">
-			<textarea
-				rows="2"
-				placeholder={t('chat.placeholder')}
-				bind:value={input}
-				onkeydown={onKeydown}
-				aria-label={t('chat.placeholder')}
-				bind:this={taEl}
-			></textarea>
+			<div class="composer-input" bind:this={pickerWrap}>
+				<textarea
+					rows="2"
+					placeholder={t('chat.placeholder')}
+					bind:value={input}
+					onkeydown={onKeydown}
+					aria-label={t('chat.placeholder')}
+					bind:this={taEl}
+				></textarea>
+				{#if skillPopupOpen}
+					<div class="skill-picker" role="listbox" aria-label={t('chat.skillPicker')}>
+						{#if skillMatches.length === 0}
+							<div class="skill-picker-none">{t('chat.skillNoMatch')}</div>
+						{:else}
+							{#each skillMatches as opt, i (opt.name)}
+								<button
+									type="button"
+									role="option"
+									aria-selected={i === skillPopupIndex}
+									class:active={i === skillPopupIndex}
+									onmousedown={(e) => {
+										// mousedown, not click: the textarea's blur
+										// must not eat the selection.
+										e.preventDefault();
+										applySkill(opt.name);
+									}}
+								>
+									<span class="skill-picker-name">/{opt.name}</span>
+									{#if opt.description}
+										<span class="skill-picker-desc">{opt.description}</span>
+									{/if}
+								</button>
+							{/each}
+						{/if}
+					</div>
+				{/if}
+			</div>
 			<!-- Control row INSIDE the box: rules / provider / model /
 			     auto-compact on the left, send or stop round on the right. -->
 			<div class="composer-bar">
@@ -800,6 +947,61 @@ function newChat(): void {
 		   around it. */
 		margin-inline: max(12px, 10%);
 		margin-bottom: 2px;
+	}
+	/* Anchors the /name picker above the input box. */
+	.composer-input {
+		position: relative;
+	}
+	.skill-picker {
+		position: absolute;
+		bottom: calc(100% + 6px);
+		left: 0;
+		right: 0;
+		z-index: 30;
+		max-height: 260px;
+		overflow-y: auto;
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 6px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	}
+	.skill-picker button {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		align-items: flex-start;
+		padding: 6px 8px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--fg);
+		cursor: pointer;
+		text-align: left;
+	}
+	.skill-picker button.active {
+		background: var(--bg-hover);
+	}
+	.skill-picker-name {
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--accent);
+	}
+	.skill-picker-desc {
+		font-size: 11px;
+		color: var(--fg-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		max-width: 100%;
+	}
+	.skill-picker-none {
+		font-size: 12px;
+		color: var(--fg-muted);
+		padding: 6px 8px;
 	}
 	.composer textarea {
 		width: 100%;

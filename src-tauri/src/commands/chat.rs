@@ -92,13 +92,17 @@ fn short_detail(text: &str) -> String {
 /// are only ever read from the configured scopes (global config dir, the
 /// opened workspace root), never from arbitrary frontend-supplied paths.
 ///
-/// Skills (Phase 1c) are assembled the same way from their own registry
-/// (config dir) and appended after the rules section; they are independent
-/// of the workspace and of the rule scopes.
+/// Skills (Phase 1c) are explicit: `skill_names` carries the `/name` tokens
+/// the user typed in the composer; the invoked documents are assembled from
+/// their own registry (config dir) and appended after the rules section. A
+/// turn without names pays no skill I/O at all.
 ///
 /// `workspace_root` enables the workspace file tools (read/write/list inside
 /// the opened folder) and the tool loop that feeds results back; Gemini has
 /// no tool wire shape yet, so it always answers in plain text.
+// Eight parameters, but each IS one field of the IPC wire contract — grouping
+// them would change what the frontend sends.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_stream(
     app: tauri::AppHandle,
@@ -108,6 +112,7 @@ pub async fn chat_stream(
     messages: Vec<ChatMessage>,
     rules: Option<ChatRulesRequest>,
     workspace_root: Option<String>,
+    skill_names: Option<Vec<String>>,
 ) -> Result<(), String> {
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
@@ -178,25 +183,31 @@ pub async fn chat_stream(
                 }
                 None => None,
             };
-            // Skills (Phase 1c): enabled skill documents join the system
-            // section, assembled inside the cancellable task like the rules.
-            // Strictly best-effort: a corrupt registry or a broken source
-            // degrades to "no skills" (warn + empty), never a failed turn —
-            // skills are an add-on, the conversation must not depend on them.
-            let skills_text = match tokio::task::spawn_blocking({
-                let app_for_skills = app_for_task.clone();
-                move || skills::assemble_for_chat(&app_for_skills)
-            })
-            .await
-            {
-                Ok(Ok(text)) => text,
-                Ok(Err(e)) => {
-                    log::warn!("skills: skipping skill injection: {e}");
-                    String::new()
-                }
-                Err(e) => {
-                    log::warn!("skills: skill assembly task failed: {e}");
-                    String::new()
+            // Skills (Phase 1c): only the documents the user invoked with
+            // /name join the system section, assembled inside the cancellable
+            // task like the rules. Strictly best-effort: a corrupt registry or
+            // a broken source degrades to "no skills" (warn + empty), never a
+            // failed turn — skills are an add-on, the conversation must not
+            // depend on them. No names, no scan: the common turn costs nothing.
+            let skill_names = skill_names.unwrap_or_default();
+            let skills_text = if skill_names.is_empty() {
+                String::new()
+            } else {
+                match tokio::task::spawn_blocking({
+                    let app_for_skills = app_for_task.clone();
+                    move || skills::assemble_for_names(&app_for_skills, &skill_names)
+                })
+                .await
+                {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(e)) => {
+                        log::warn!("skills: skipping skill injection: {e}");
+                        String::new()
+                    }
+                    Err(e) => {
+                        log::warn!("skills: skill assembly task failed: {e}");
+                        String::new()
+                    }
                 }
             };
             // Rules first, skills after — one system section for every

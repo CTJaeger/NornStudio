@@ -33,6 +33,7 @@ import {
 	type ProbeInfo,
 	type ProviderConfig,
 	type ProviderKind,
+	type SkillsReport,
 	type Usage
 } from '../ipc';
 import { t } from '../i18n';
@@ -57,6 +58,36 @@ export function providerModelsList(p: Provider): string[] {
 	if (p.api_models?.length) return p.api_models;
 	if (p.extra_models?.length) return p.extra_models;
 	return [p.model];
+}
+
+/** The `/token` character class, spelled once: the picker's tail match, the
+ *  insertion, and the send-time extractor all derive from it. */
+const SKILL_TOKEN_CLASS = '[A-Za-z0-9_-]';
+
+/** The trailing `/token` grammar the composer's picker follows; group 2 is
+ *  the typed token. */
+export const SKILL_TOKEN_TAIL = new RegExp(
+	`(^|\\s)\\/(${SKILL_TOKEN_CLASS}*)$`
+);
+
+/** Replaces the composer's trailing `/token` with `/name ` (the inserted
+ *  form Rust resolves). */
+export function insertSkillToken(text: string, name: string): string {
+	return text.replace(new RegExp(`\\/${SKILL_TOKEN_CLASS}*$`), `/${name} `);
+}
+
+/** Extracts the `/name` skill tokens from user text: whitespace-delimited
+ *  tokens starting with a slash, lower-cased and deduplicated. Callers
+ *  intersect the result with the loadable slugs (when known) before sending:
+ *  a pasted path (`/etc`, `/usr`) must not ride along as an invocation. */
+export function extractSkillNames(text: string): string[] {
+	const pattern = new RegExp(`(?:^|\\s)\\/(${SKILL_TOKEN_CLASS}+)`, 'g');
+	const names: string[] = [];
+	for (const m of text.matchAll(pattern)) {
+		const name = m[1].toLowerCase();
+		if (!names.includes(name)) names.push(name);
+	}
+	return names;
 }
 
 /** One message in a conversation. */
@@ -350,6 +381,21 @@ class ChatStore {
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
 	private queued = $state<{ conversationId: string; text: string }[]>([]);
+	/** Slugs the chat picker currently knows (ChatView keeps them in sync on
+	 *  every refresh). Extraction intersects with this, so pasted paths like
+	 *  `/etc` only become invocations when they really name a loadable
+	 *  document. Empty until the first scan lands. */
+	private skillSlugs = $state<string[]>([]);
+
+	/** Syncs the loadable-slug set from a scan report. ChatView's picker
+	 *  refresh AND SkillsView's mutations both feed it, so a toggle in the
+	 *  library is never invisible to a /name typed seconds later. */
+	syncSkillSlugs(report: SkillsReport): void {
+		const slugs: string[] = [];
+		for (const s of report.skills) if (s.enabled && s.slug) slugs.push(s.slug);
+		for (const r of report.refs) if (r.enabled && r.slug) slugs.push(r.slug);
+		this.skillSlugs = slugs;
+	}
 
 	/** Queue depth for the composer badge. */
 	get queuedCount(): number {
@@ -891,6 +937,17 @@ class ChatStore {
 			this.persistConversations();
 
 			const channel = newId();
+			// /name tokens ride to Rust as the explicit skill invocation list.
+			// Intersect with the known slugs ONLY when a scan landed: a pasted
+			// path token (/etc, /usr) never becomes an invocation, while an
+			// empty set (scan in flight, failed, or no sources yet) leaves
+			// hand-typed tokens to Rust's resolver instead of silently
+			// dropping them.
+			const extracted = extractSkillNames(trimmed);
+			const skillNames =
+				this.skillSlugs.length === 0
+					? extracted
+					: extracted.filter((n) => this.skillSlugs.includes(n));
 			// History = everything up to (not including) the empty assistant slot,
 			// minus the superseded messages: visible in the conversation, never
 			// sent to the model.
@@ -999,7 +1056,8 @@ class ChatStore {
 					{ ...provider, model },
 					history,
 					allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
-					ui.workspacePath
+					ui.workspacePath,
+					skillNames.length > 0 ? skillNames : null
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second
@@ -1441,7 +1499,9 @@ class ChatStore {
 				{ ...provider, model },
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
-				// No file tools in a compaction turn: the summary never writes.
+				// No file tools and no skills in a compaction turn: the summary
+				// never writes and never needs skill instructions.
+				null,
 				null
 			);
 			// Stop may have landed while the invoke was in flight: the backend task

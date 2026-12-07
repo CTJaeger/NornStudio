@@ -10,11 +10,20 @@
 //! list. Skills are enabled by default (the rules precedent: on by default,
 //! the user opts out); disabled skills never reach the model.
 //!
-//! Delivery is model-agnostic: `assemble_for_chat` builds one system-section
-//! text that `chat_stream` appends after the rules section, so every provider
-//! (Anthropic system blocks, OpenAI-compat system message, Gemini
-//! systemInstruction) receives identical skill content through its normal
-//! system placement.
+//! A skill directory's other Markdown files (the ones next to its
+//! `SKILL.md`) are its *reference documents*: not library entries, but each
+//! loadable in chat under a name derived from its file name
+//! (`HUNTING.md` → `hunting`), on the same enabled rule as the skill.
+//!
+//! Delivery is explicit: the user invokes a skill in chat with `/name`, and
+//! `assemble_for_names` builds one system-section text from exactly the
+//! invoked documents that `chat_stream` appends after the rules section, so
+//! every provider (Anthropic system blocks, OpenAI-compat system message,
+//! Gemini systemInstruction) receives identical skill content through its
+//! normal system placement. Nothing is injected uninvoked — a turn with no
+//! `/name` pays no skill I/O at all. An invocation lasts for the turn it was
+//! typed in; later turns lean on the conversation context, where the
+//! assistant already carries the skill's instructions.
 //!
 //! Security posture (same as `commands/fs.rs` and `commands/rules.rs`,
 //! global rule §5C): frontend-supplied source paths are validated (absolute,
@@ -67,7 +76,7 @@ const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "target", "dist", "build",
 pub const UNGROUPED: &str = "Ungrouped";
 
 /// Lead-in of the injected skills section.
-const SKILLS_SECTION_INTRO: &str = "# Skills\n\nThe user has installed the following skill documents. When the request matches a skill, follow that skill's instructions exactly.\n";
+const SKILLS_SECTION_INTRO: &str = "# Skills\n\nThe user invoked the following skill documents for this request. Follow their instructions exactly.\n";
 
 // ---------------------------------------------------------------------------
 // Registry (persisted)
@@ -111,12 +120,41 @@ pub struct SkillEntry {
     /// Canonical file path — the identity key for enable/disable.
     pub path: String,
     pub name: String,
+    /// The `/name` form of [`Self::name`] (see [`slugify`]) — what the chat
+    /// picker inserts and what the registry resolves.
+    pub slug: String,
     pub description: String,
     pub group: String,
     pub tags: Vec<String>,
     pub enabled: bool,
     /// Registered source this skill was discovered under.
     pub source: String,
+}
+
+/// A reference document of a skill directory: an ordinary Markdown file next
+/// to the skill's `SKILL.md`. Not a library entry — loadable in chat via
+/// `/name` (name derived from the file name) and inheriting the owning
+/// skill's enabled state.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillRef {
+    /// Load name, lower-cased file name without extension (`hunting`).
+    pub name: String,
+    /// The `/name` form of [`Self::name`] (see [`slugify`]).
+    pub slug: String,
+    pub path: String,
+    /// Canonical path of the owning skill's `SKILL.md`.
+    pub skill: String,
+    pub enabled: bool,
+}
+
+/// A name `/name` can resolve to: the canonical name the assembled section
+/// heads with, where the document lives, and — for skills — the description
+/// repeated under the heading.
+#[derive(Debug, Clone)]
+struct NamedDoc {
+    name: String,
+    path: String,
+    description: String,
 }
 
 /// One source row of the library.
@@ -134,6 +172,8 @@ pub struct SkillSourceInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillsReport {
     pub skills: Vec<SkillEntry>,
+    /// Reference documents of the scanned skills (not library entries).
+    pub refs: Vec<SkillRef>,
     pub sources: Vec<SkillSourceInfo>,
     /// Best-effort scan problems (unreadable source, capped walk, skipped
     /// file). Non-fatal: the report carries what was found regardless.
@@ -349,6 +389,29 @@ fn is_markdown(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The loadable form of a skill/reference name: the character grammar the
+/// chat composer's `/token` can express (lower-case alphanumerics and
+/// single dashes). Names with spaces or other characters ("Email Assistant",
+/// a `foo.bar.md` file) slug into it, so what the picker offers and what
+/// `/name` resolves are always the same string. Empty when nothing survives
+/// — such a document is not invocable.
+fn slugify(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut pending_dash = false;
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(ch);
+        } else {
+            pending_dash = true;
+        }
+    }
+    out
+}
+
 /// Walk budget shared by one source's recursion.
 #[derive(Default)]
 struct WalkBudget {
@@ -448,6 +511,8 @@ fn resolve_group(fm: &Frontmatter, file: &Path, source_root: &Path, is_dir_skill
 /// One scan run over all sources.
 struct ScanOutcome {
     skills: Vec<SkillEntry>,
+    /// Reference documents of the scanned skills (not library entries).
+    refs: Vec<SkillRef>,
     sources: Vec<SkillSourceInfo>,
     /// Best-effort problems, capped by [`note_issue`].
     issues: Vec<String>,
@@ -455,11 +520,10 @@ struct ScanOutcome {
     /// Pruning must not drop disabled entries under these — a transient
     /// failure (unmounted volume, permissions) is not a deletion.
     unclean: Vec<String>,
-    /// Raw loaded text (frontmatter included) of every ENABLED skill file,
-    /// in scan order. `assemble_for_chat` reuses these instead of re-reading
-    /// each file a second time per turn — the scan already read it for the
-    /// frontmatter.
-    bodies: Vec<(String, String)>,
+    /// `/name` lookup: lower-cased name → document, ENABLED entries only
+    /// (a disabled skill or reference must never resolve). Skills win over
+    /// reference names on a collision.
+    name_index: HashMap<String, NamedDoc>,
 }
 
 /// Folds one source's issues into the capped global list and records the
@@ -485,10 +549,10 @@ fn finish_source(
 /// Skills are sorted by (group, name) for a deterministic order.
 fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
     let mut skills: Vec<SkillEntry> = Vec::new();
+    let mut refs: Vec<SkillRef> = Vec::new();
     let mut source_infos = Vec::with_capacity(registry.sources.len());
     let mut issues = Vec::new();
     let mut unclean: Vec<String> = Vec::new();
-    let mut bodies: Vec<(String, String)> = Vec::new();
     // Dedupe across sources (overlapping registrations): first source wins.
     let mut seen: HashSet<String> = HashSet::new();
     let disabled: HashSet<&str> = registry.disabled.iter().map(String::as_str).collect();
@@ -553,6 +617,13 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
         }
 
         let mut skill_count = 0usize;
+        let mut ref_pending: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+        // Per-directory cache of the owning skill file lookup below.
+        let mut owner_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        // Reference docs only apply to directory scans: a single-file source
+        // the user registered explicitly stays a skill even when its folder
+        // happens to contain a SKILL.md.
+        let dir_scan = matches!(source.kind, SourceKind::Dir);
         for candidate in candidates {
             // Escape guard: a symlinked file (or a link planted mid-scan)
             // must resolve under the canonical source root, or it is skipped
@@ -574,10 +645,48 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
             if !seen.insert(canon.to_string_lossy().into_owned()) {
                 continue;
             }
-            let is_dir_skill = candidate
+            // A loose Markdown file sitting next to a SKILL.md is one of that
+            // skill's reference documents: no frontmatter needed, name derived
+            // from the file name, resolved against the owning skill below.
+            // The name test is case-insensitive so `skill.md` on a
+            // case-insensitive filesystem cannot become a ref of itself.
+            let fname = candidate
                 .file_name()
-                .map(|n| n == "SKILL.md")
-                .unwrap_or(false);
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            // The owner is found by listing the directory, NOT by joining a
+            // literal `SKILL.md`: on a case-insensitive filesystem the real
+            // file may be spelled `skill.md`, and the skill entry keeps the
+            // actual casing, so an exact-path join would never match it and
+            // the ref would be silently dropped.
+            let owner = dir_scan
+                .then(|| {
+                    let dir = canon.parent()?;
+                    if let Some(hit) = owner_cache.get(dir) {
+                        return hit.clone();
+                    }
+                    let found = std::fs::read_dir(dir)
+                        .ok()
+                        .and_then(|entries| {
+                            entries.flatten().find(|e| {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case("skill.md")
+                            })
+                        })
+                        .map(|e| e.path());
+                    owner_cache.insert(dir.to_path_buf(), found.clone());
+                    found
+                })
+                .flatten();
+            if fname != "skill.md"
+                && let Some(owner) = owner
+                && let Some(stem) = candidate.file_stem()
+            {
+                ref_pending.push((stem.to_string_lossy().to_lowercase(), canon, owner));
+                continue;
+            }
+            let is_dir_skill = fname == "skill.md";
             let loaded = match load_skill_file(&canon) {
                 Ok(Some(l)) => l,
                 Ok(None) => continue, // not a regular file
@@ -604,21 +713,47 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
             let description = fm.description.clone().unwrap_or_default();
             let enabled = !disabled.contains(canon.to_string_lossy().as_ref());
             let path = canon.to_string_lossy().into_owned();
+            let slug = slugify(&name);
             skills.push(SkillEntry {
                 path: path.clone(),
                 name,
+                slug,
                 description,
                 group,
                 tags: fm.tags,
                 enabled,
                 source: source.path.clone(),
             });
-            // Enabled skills keep their loaded text for the injection path —
-            // `loaded.0` moves here once the frontmatter borrow is done.
-            if enabled {
-                bodies.push((path, loaded.0));
-            }
             skill_count += 1;
+        }
+        // Reference documents resolve against the owning skill found in this
+        // scan (a dedupe may have placed the skill under an earlier source,
+        // so the lookup spans the global skills list). A ref whose skill was
+        // not discovered (e.g. its SKILL.md failed to load) is skipped.
+        for (name, path, owner) in ref_pending {
+            let owner_str = owner.to_string_lossy().into_owned();
+            let Some(entry) = skills.iter().find(|s| s.path == owner_str) else {
+                continue;
+            };
+            // Existence is probed (a vanished ref surfaces as an issue) but
+            // NO content is read: the assembly reads only the documents a
+            // turn actually invoked, not every enabled file.
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    source_issues.push(format!("reference {}: {e}", path.display()));
+                    continue;
+                }
+            }
+            let ref_path = path.to_string_lossy().into_owned();
+            refs.push(SkillRef {
+                slug: slugify(&name),
+                name,
+                path: ref_path,
+                skill: owner_str,
+                enabled: entry.enabled,
+            });
         }
         source_infos.push(SkillSourceInfo {
             path: source.path.clone(),
@@ -632,12 +767,61 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
     skills.sort_by(|a, b| {
         (a.group.as_str(), a.name.as_str()).cmp(&(b.group.as_str(), b.name.as_str()))
     });
+    // /name collision rule: enabled skill slugs win over reference slugs,
+    // and on a duplicate reference slug the lexicographically first path
+    // wins (see the sort below). A DISABLED skill does not claim its slug —
+    // hiding a skill must not also block a same-named reference document
+    // from resolving.
+    let mut used_names: HashSet<String> = skills
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| s.slug.clone())
+        .collect();
+    // Deterministic /name resolution: without a sort, a slug shared by two
+    // reference docs would resolve to whichever the filesystem's read_dir
+    // order returned first — possibly a different one per machine. The path
+    // tiebreaker makes the order total even when one skill dir holds two
+    // files whose slugs collide (`HUNTING.md` vs `hunting.md`).
+    refs.sort_by(|a, b| {
+        (a.skill.as_str(), a.slug.as_str(), a.path.as_str()).cmp(&(
+            b.skill.as_str(),
+            b.slug.as_str(),
+            b.path.as_str(),
+        ))
+    });
+    refs.retain(|r| !r.slug.is_empty() && used_names.insert(r.slug.clone()));
+    // The lookup index holds ENABLED entries only — a disabled skill or
+    // reference must never resolve through /name.
+    let mut name_index: HashMap<String, NamedDoc> = HashMap::new();
+    for s in &skills {
+        if s.enabled && !s.slug.is_empty() {
+            name_index
+                .entry(s.slug.clone())
+                .or_insert_with(|| NamedDoc {
+                    name: s.name.clone(),
+                    path: s.path.clone(),
+                    description: s.description.clone(),
+                });
+        }
+    }
+    for r in &refs {
+        if r.enabled && !r.slug.is_empty() {
+            name_index
+                .entry(r.slug.clone())
+                .or_insert_with(|| NamedDoc {
+                    name: r.name.clone(),
+                    path: r.path.clone(),
+                    description: String::new(),
+                });
+        }
+    }
     ScanOutcome {
         skills,
+        refs,
         sources: source_infos,
         issues,
         unclean,
-        bodies,
+        name_index,
     }
 }
 
@@ -683,33 +867,26 @@ fn prune_disabled(
 // Assembly (the injection path)
 // ---------------------------------------------------------------------------
 
-/// Builds the skills system section from scanned entries. `body_of` fetches
-/// each skill's body (frontmatter stripped); a skill whose body cannot be
-/// read is skipped. The section is capped at [`MAX_SKILLS_TOTAL_BYTES`] —
-/// once the budget is spent, further skills are omitted.
+/// Builds the skills system section from the documents one turn invoked:
+/// heading, description (skills only), body. The section is capped at
+/// [`MAX_SKILLS_TOTAL_BYTES`] — once the budget is spent, further documents
+/// are omitted.
 ///
 /// Pure of disk and Tauri state, so the ordering/budget logic is
-/// unit-testable. Empty string when no enabled skill contributes.
-fn assemble_section(
-    skills: &[SkillEntry],
-    body_of: impl Fn(&SkillEntry) -> Option<String>,
-) -> String {
+/// unit-testable. Empty string when nothing is included.
+fn assemble_chunks(items: &[(String, String, String)]) -> String {
     let mut out = String::from(SKILLS_SECTION_INTRO);
     let mut budget = MAX_SKILLS_TOTAL_BYTES.saturating_sub(out.len() as u64);
     let mut included = 0usize;
-    for skill in skills {
-        if !skill.enabled || budget == 0 {
-            continue;
+    for (name, description, body) in items {
+        if budget == 0 {
+            break;
         }
-        let Some(body) = body_of(skill) else { continue };
-        if body.is_empty() {
-            continue;
+        let mut chunk = format!("\n## {name}\n\n");
+        if !description.is_empty() {
+            chunk.push_str(&format!("{description}\n\n"));
         }
-        let mut chunk = format!("\n## {}\n\n", skill.name);
-        if !skill.description.is_empty() {
-            chunk.push_str(&format!("{}\n\n", skill.description));
-        }
-        chunk.push_str(&body);
+        chunk.push_str(body);
         chunk.push('\n');
         // Cap the whole chunk (header + description + body) at the remaining
         // budget; a cut chunk ends the section.
@@ -724,17 +901,21 @@ fn assemble_section(
     if included == 0 { String::new() } else { out }
 }
 
-/// Assembles the skills section for one chat turn: fresh bounded scan,
-/// enabled bodies, total cap. The bodies come from the scan itself (it
-/// already read every enabled file for its frontmatter) — no second read
-/// per skill per turn. Read-only, so it takes no [`REGISTRY_MUTEX`]:
-/// persists are atomic renames and a reader always sees a whole snapshot.
+/// Assembles the skills section for one chat turn: the documents the user
+/// invoked by name (`/name`), in invocation order, deduplicated. Fresh
+/// bounded scan; only enabled documents resolve, so a disabled skill or
+/// reference never reaches the model. Unknown names are skipped with a warn.
+/// Read-only, so it takes no [`REGISTRY_MUTEX`]: persists are atomic renames
+/// and a reader always sees a whole snapshot.
 ///
 /// Best-effort by contract — `chat_stream` degrades any error to "no skills"
 /// (warn + empty) so a broken source never fails a turn.
-pub fn assemble_for_chat(app: &tauri::AppHandle) -> Result<String, String> {
+pub fn assemble_for_names(app: &tauri::AppHandle, names: &[String]) -> Result<String, String> {
+    // No invoked name: no scan, no I/O — a turn without /name costs nothing.
+    if names.is_empty() {
+        return Ok(String::new());
+    }
     let registry = load_registry(app)?;
-    // No sources: no scan, no I/O — the common case costs nothing per turn.
     if registry.sources.is_empty() {
         return Ok(String::new());
     }
@@ -742,17 +923,41 @@ pub fn assemble_for_chat(app: &tauri::AppHandle) -> Result<String, String> {
     for issue in &outcome.issues {
         log::warn!("skills: {issue}");
     }
-    let bodies: HashMap<&str, &str> = outcome
-        .bodies
-        .iter()
-        .map(|(path, text)| (path.as_str(), text.as_str()))
-        .collect();
-    Ok(assemble_section(&outcome.skills, |skill| {
-        bodies.get(skill.path.as_str()).map(|text| {
-            let (_fm, rest) = parse_frontmatter(text);
-            rest.trim().to_string()
-        })
-    }))
+    let mut items: Vec<(String, String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for name in names {
+        // The typed token is slugged before lookup: the picker inserts the
+        // slug grammar, but a hand-typed token may carry case or stray
+        // characters the slug absorbs.
+        let key = slugify(name);
+        if key.is_empty() || !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(doc) = outcome.name_index.get(&key) else {
+            log::warn!("skills: no skill named {name}");
+            continue;
+        };
+        // The scan already read every skill file's frontmatter to build the
+        // name index; here only the INVOKED documents are read again — once
+        // per name — because the scan never retained their bodies.
+        let text = match load_skill_file(Path::new(&doc.path)) {
+            Ok(Some((text, _))) => text,
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!("skills: cannot read invoked {}: {e}", doc.path);
+                continue;
+            }
+        };
+        let (_fm, rest) = parse_frontmatter(&text);
+        let body = rest.trim();
+        // A document with no body contributes a heading and nothing else —
+        // skip it instead of spending section budget on it.
+        if body.is_empty() {
+            continue;
+        }
+        items.push((doc.name.clone(), doc.description.clone(), body.to_string()));
+    }
+    Ok(assemble_chunks(&items))
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +1054,7 @@ fn scan_into_report(
     }
     Ok(SkillsReport {
         skills: outcome.skills,
+        refs: outcome.refs,
         sources: outcome.sources,
         issues: outcome.issues,
         scanned_at: now_millis(),
@@ -864,7 +1070,7 @@ fn scan_into_report(
 /// user toggle seconds later) would otherwise each persist a snapshot
 /// loaded before the other's change — a silent lost update. Held across the
 /// whole load→modify→persist→scan of each command; the read-only injection
-/// path (`assemble_for_chat`) does NOT take it: persists are atomic renames,
+/// path (`assemble_for_names`) does NOT take it: persists are atomic renames,
 /// so a reader always sees a whole snapshot.
 static REGISTRY_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -977,7 +1183,7 @@ pub async fn skills_set_enabled(
 /// pane. Validation posture as `fs.rs`: absolute + canonicalisable + a
 /// regular file.
 #[tauri::command]
-pub async fn skills_read(path: String) -> Result<SkillBody, String> {
+pub async fn skills_read(app: tauri::AppHandle, path: String) -> Result<SkillBody, String> {
     tokio::task::spawn_blocking(move || {
         let p = Path::new(&path);
         if !p.is_absolute() {
@@ -988,6 +1194,24 @@ pub async fn skills_read(path: String) -> Result<SkillBody, String> {
             .map_err(|e| format!("cannot resolve path {path}: {e}"))?;
         if !canon.is_file() {
             return Err(format!("not a file: {path}"));
+        }
+        // Type gate: the scan only ever discovers Markdown, so the preview
+        // must not surface other file types that happen to sit in a source.
+        if !is_markdown(&canon) {
+            return Err(format!("not a Markdown file: {path}"));
+        }
+        // Posture: the preview reads ONLY inside registered sources — the
+        // same escape guard the scan applies — so a preview call can never
+        // surface an arbitrary file from outside the user-chosen directories.
+        let registry = load_registry(&app)?;
+        let inside = registry.sources.iter().any(|s| {
+            Path::new(&s.path)
+                .canonicalize()
+                .map(|root| canon.starts_with(&root))
+                .unwrap_or(false)
+        });
+        if !inside {
+            return Err(format!("not inside a registered skills source: {path}"));
         }
         let Some((text, truncated)) = load_skill_file(&canon)? else {
             return Err(format!("not a regular file: {path}"));
@@ -1015,18 +1239,6 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, content).unwrap();
         path
-    }
-
-    fn entry(path: &str, name: &str, enabled: bool) -> SkillEntry {
-        SkillEntry {
-            path: path.to_string(),
-            name: name.to_string(),
-            description: String::new(),
-            group: UNGROUPED.to_string(),
-            tags: Vec::new(),
-            enabled,
-            source: "/src".to_string(),
-        }
     }
 
     // -- frontmatter ---------------------------------------------------------
@@ -1255,30 +1467,8 @@ mod tests {
         let outcome = scan_sources(&registry);
         let skills = outcome.skills;
         assert!(!skills[0].enabled);
-    }
-
-    #[test]
-    fn scan_collects_bodies_for_enabled_skills_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let on = write_file(dir.path(), "on.md", "---\nname: On\n---\nbody one\n");
-        let off = write_file(dir.path(), "off.md", "---\nname: Off\n---\nbody two\n");
-        let registry = SkillsRegistry {
-            sources: vec![SkillSource {
-                path: dir.path().to_string_lossy().into_owned(),
-                kind: SourceKind::Dir,
-            }],
-            disabled: vec![off.to_string_lossy().into_owned()],
-        };
-        let outcome = scan_sources(&registry);
-        // The injection path reuses these texts — one read per skill per
-        // turn, not two. Compare by file name: the scan stores canonical
-        // paths, which need not equal the tempdir spelling.
-        assert_eq!(outcome.bodies.len(), 1);
-        assert_eq!(
-            Path::new(&outcome.bodies[0].0).file_name().unwrap(),
-            on.file_name().unwrap()
-        );
-        assert!(outcome.bodies[0].1.contains("body one"));
+        // A hidden skill must not resolve through /name.
+        assert!(!outcome.name_index.contains_key("a"));
     }
 
     #[test]
@@ -1364,41 +1554,267 @@ mod tests {
     }
 
     #[test]
-    fn assembly_includes_enabled_skills_in_scan_order() {
-        let skills = vec![
-            entry("/a.md", "Alpha", true),
-            entry("/b.md", "Beta", false),
-            entry("/c.md", "Gamma", true),
+    fn assembly_includes_invoked_documents_in_order() {
+        let items = vec![
+            (
+                "Alpha".to_string(),
+                "desc a".to_string(),
+                "body of Alpha".to_string(),
+            ),
+            (
+                "Gamma".to_string(),
+                String::new(),
+                "body of Gamma".to_string(),
+            ),
         ];
-        let text = assemble_section(&skills, |s| Some(format!("body of {}", s.name)));
+        let text = assemble_chunks(&items);
         assert!(text.contains("Alpha"));
         assert!(text.contains("Gamma"));
-        assert!(!text.contains("Beta"));
         let ai = text.find("Alpha").unwrap();
         let gi = text.find("Gamma").unwrap();
         assert!(ai < gi);
     }
 
     #[test]
-    fn assembly_is_empty_when_nothing_is_enabled() {
-        let skills = vec![entry("/a.md", "Alpha", false)];
-        assert!(assemble_section(&skills, |_| Some("body".into())).is_empty());
+    fn assembly_is_empty_without_invoked_documents() {
+        assert!(assemble_chunks(&[]).is_empty());
     }
 
     #[test]
     fn assembly_stops_at_the_total_budget() {
         let big = "x".repeat((MAX_SKILLS_TOTAL_BYTES / 2) as usize);
-        let skills = vec![
-            entry("/a.md", "First", true),
-            entry("/b.md", "Second", true),
-            entry("/c.md", "Third", true),
+        let items = vec![
+            ("First".to_string(), String::new(), big.clone()),
+            ("Second".to_string(), String::new(), big.clone()),
+            ("Third".to_string(), String::new(), big),
         ];
-        let text = assemble_section(&skills, |_| Some(big.clone()));
+        let text = assemble_chunks(&items);
         assert!(text.contains("First"));
         // The second chunk exceeds the remaining budget: it is cut (its
         // header may survive) and the section ends — the third never joins.
         assert!(!text.contains("Third"));
         assert!(text.len() as u64 <= MAX_SKILLS_TOTAL_BYTES);
+    }
+
+    // -- reference documents ----------------------------------------------------
+
+    #[test]
+    fn ref_docs_next_to_skill_md_are_collected_not_listed_as_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        // Canonicalised: the scan reports canonical paths, and a temp dir can
+        // sit behind a symlink (macOS /var -> /private/var).
+        let skill = write_file(
+            dir.path(),
+            "topic/mine/SKILL.md",
+            "---\nname: mine\n---\nmain body\n",
+        )
+        .canonicalize()
+        .unwrap();
+        write_file(
+            dir.path(),
+            "topic/mine/HUNTING.md",
+            "# Hunting\n\nhow to hunt\n",
+        );
+        write_file(
+            dir.path(),
+            "topic/mine/NOTES.markdown",
+            "# Notes\n\nside notes\n",
+        );
+        // A README OUTSIDE the skill directory stays noise.
+        write_file(dir.path(), "topic/README.md", "# Readme\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        // Exactly one library entry: the SKILL.md.
+        assert_eq!(outcome.skills.len(), 1);
+        let mut names: Vec<&str> = outcome.refs.iter().map(|r| r.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["hunting", "notes"]);
+        for r in &outcome.refs {
+            assert!(r.enabled);
+            assert_eq!(r.skill, skill.to_string_lossy());
+        }
+        // Enabled refs are loadable through /name.
+        assert!(outcome.name_index.contains_key("hunting"));
+    }
+
+    #[test]
+    fn refs_resolve_beside_a_lowercased_skill_md() {
+        // A case-insensitive filesystem accepts `skill.md` as the skill file;
+        // the owner lookup must find it regardless of casing, or the refs
+        // beside it are silently dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let skill = write_file(dir.path(), "mine/skill.md", "---\nname: mine\n---\nmain\n")
+            .canonicalize()
+            .unwrap();
+        write_file(dir.path(), "mine/HUNTING.md", "# Hunting\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        assert_eq!(outcome.skills.len(), 1);
+        let r = outcome.refs.iter().find(|r| r.name == "hunting").unwrap();
+        assert_eq!(r.skill, skill.to_string_lossy());
+        assert!(outcome.name_index.contains_key("hunting"));
+    }
+
+    #[test]
+    fn ref_name_colliding_with_a_skill_name_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        // A real skill named "hunting" elsewhere...
+        write_file(
+            dir.path(),
+            "elsewhere/hunting.md",
+            "---\nname: hunting\n---\nskill\n",
+        );
+        // ...and a reference doc that would derive the same name.
+        write_file(dir.path(), "mine/SKILL.md", "---\nname: mine\n---\nmain\n");
+        write_file(dir.path(), "mine/HUNTING.md", "# Hunting\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        assert!(outcome.skills.iter().any(|s| s.name == "hunting"));
+        assert!(!outcome.refs.iter().any(|r| r.name == "hunting"));
+        // The skill keeps the name in the index.
+        assert_eq!(
+            outcome.name_index.get("hunting").map(|d| d.path.clone()),
+            Some(
+                outcome
+                    .skills
+                    .iter()
+                    .find(|s| s.name == "hunting")
+                    .unwrap()
+                    .path
+                    .clone()
+            )
+        );
+    }
+
+    #[test]
+    fn duplicate_ref_slugs_in_one_dir_resolve_by_path_not_read_dir_order() {
+        // `HUNTING.md` and `hunting.md` derive the same slug; the lexicographically
+        // first path must win on every machine, not whichever read_dir returned.
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mine/SKILL.md", "---\nname: mine\n---\nmain\n");
+        let upper = write_file(dir.path(), "mine/HUNTING.md", "# Upper\n");
+        write_file(dir.path(), "mine/hunting.md", "# lower\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        let r = outcome.refs.iter().find(|r| r.name == "hunting").unwrap();
+        assert_eq!(r.path, upper.canonicalize().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn disabled_skill_makes_its_refs_unloadable() {
+        let dir = tempfile::tempdir().unwrap();
+        // Canonicalised: the disable list is matched against the scan's
+        // canonical paths (temp dirs can sit behind a symlink).
+        let skill = write_file(dir.path(), "mine/SKILL.md", "---\nname: mine\n---\nmain\n")
+            .canonicalize()
+            .unwrap();
+        write_file(dir.path(), "mine/HUNTING.md", "# Hunting\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![skill.to_string_lossy().into_owned()],
+        };
+        let outcome = scan_sources(&registry);
+        let r = outcome.refs.iter().find(|r| r.name == "hunting").unwrap();
+        assert!(!r.enabled);
+        assert!(!outcome.name_index.contains_key("hunting"));
+    }
+
+    #[test]
+    fn spaced_names_and_dotted_files_slugify_for_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "Email Assistant/SKILL.md",
+            "---\nname: Email Assistant\n---\nmain\n",
+        );
+        write_file(dir.path(), "Email Assistant/HUNTING NOTES.md", "# Notes\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        // The library keeps the readable name; the token form is the slug.
+        let s = outcome
+            .skills
+            .iter()
+            .find(|s| s.slug == "email-assistant")
+            .unwrap();
+        assert_eq!(s.name, "Email Assistant");
+        let r = outcome
+            .refs
+            .iter()
+            .find(|r| r.slug == "hunting-notes")
+            .unwrap();
+        assert_eq!(r.name, "hunting notes");
+        // Both resolve through /name.
+        assert!(outcome.name_index.contains_key("email-assistant"));
+        assert!(outcome.name_index.contains_key("hunting-notes"));
+    }
+
+    #[test]
+    fn file_source_stays_a_skill_even_beside_a_skill_md() {
+        let dir = tempfile::tempdir().unwrap();
+        // The sibling SKILL.md exists, but the source is the FILE the user
+        // registered explicitly: it must stay a library skill, not be
+        // demoted to a reference document.
+        write_file(dir.path(), "SKILL.md", "---\nname: Sibling\n---\nsibling\n");
+        let file = write_file(dir.path(), "chosen.md", "---\nname: Chosen\n---\nbody\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: file.to_string_lossy().into_owned(),
+                kind: SourceKind::File,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        assert_eq!(outcome.skills.len(), 1);
+        assert_eq!(outcome.skills[0].name, "Chosen");
+        assert!(outcome.refs.is_empty());
+    }
+
+    #[test]
+    fn skill_md_itself_is_never_a_ref_of_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mine/SKILL.md", "---\nname: mine\n---\nmain\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        assert!(outcome.refs.is_empty());
     }
 
     #[test]

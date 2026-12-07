@@ -13,16 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   activity-bar entry) for reusable instruction documents. Register **sources**
   (directories to scan, or single Markdown files); a skill is a Markdown file
   with `name`/`description` frontmatter (optional `group`/`tags`) or a folder
-  containing `SKILL.md`. The library view has a group navigation rail with
-  active/total counts and whole-group toggles, a searchable skill list
-  (sort by group/name), and a Markdown preview pane. Per-skill enable/disable
-  is persisted; disabled skills never reach the model. Enabled skills are
-  injected into every chat turn as a system section — identical for all
-  providers — after the rules section. Rescans (manual + automatic at app
-  start) prune skills whose files were deleted, without touching entries
-  under temporarily unreachable sources. Sources and registry live in the
-  app config dir; scan/assembly are size-capped with the same posture as the
-  rules and file tools.
+  containing `SKILL.md`. The Markdown files beside a `SKILL.md` become its
+  **reference documents** — not library entries, but loadable in chat under
+  names derived from their file names. The library view has a group navigation
+  rail with available/total counts and whole-group toggles, a searchable skill
+  list (sort by group/name), and a Markdown preview pane that also lists the
+  skill's reference documents. Delivery is explicit: `/name` in the chat
+  composer loads the invoked skill or reference doc for that turn as a system
+  section — identical for all providers — after the rules section; the
+  per-skill "available" toggle gates `/name` resolution, so a hidden skill
+  never reaches the model. Rescans (manual + automatic at app start) prune
+  skills whose files were deleted, without touching entries under temporarily
+  unreachable sources. Sources and registry live in the app config dir;
+  scan/assembly are size-capped with the same posture as the rules and file
+  tools.
 
 ## [0.7.0] - 2026-12-07
 

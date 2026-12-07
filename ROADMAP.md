@@ -205,7 +205,12 @@ packages — and use them with **whatever model is active**, cloud or local.
 - [x] Model-agnostic delivery: enabled skills are exposed to the provider bus and
       injected into the active model's context (system-prompt section or skill tool
       call) — identical behavior for Claude/OpenAI/Gemini/Ollama/local
-      (shipped as the system-prompt section, appended after the rules section)
+      (final shape before release: explicit `/name` invocation in the chat
+      composer; the invoked skill — or one of its reference documents, the
+      Markdown files beside its `SKILL.md`, loadable under names derived from
+      their file names — is assembled as the system-prompt section appended
+      after the rules section; the per-skill toggle gates `/name` resolution
+      as available/hidden; auto-injection of enabled skills was removed)
 - [x] UI: module `core.skills` — main-area library view (group rail + list + preview),
       add-directory / add-file buttons, rescan; activity-bar entry opens it
 - [x] Rust: `commands/skills.rs` (scan, frontmatter parse, source management) with the

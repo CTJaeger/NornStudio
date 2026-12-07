@@ -4,15 +4,18 @@
  * preview pane. Registered as module `core.skills` — a main-surface module
  * with a fixed activity-bar entry (like Chat and the Tools).
  *
- * Sources (directories to walk, single Markdown files) are registered here;
- * the enabled skills are injected into chat as a system section by the Rust
- * side (commands/skills.rs) — identical for every provider. The view is
+ * Sources (directories to walk, single Markdown files) are registered here.
+ * Delivery is explicit: the user invokes a skill in chat with /name (skills
+ * and their reference docs), and Rust assembles exactly those documents into
+ * the system section — identical for every provider. The "available" toggle
+ * gates /name resolution; a hidden skill never reaches a model. The view is
  * view-local state: every open rescans (bounded walk), so the library never
  * shows stale counts after files changed outside the app.
  */
 import { onMount } from 'svelte';
 import { open } from '@tauri-apps/plugin-dialog';
 import { t } from '../i18n';
+import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown } from '../markdown';
 import {
@@ -57,6 +60,9 @@ async function applyChange(change: () => Promise<SkillsReport>): Promise<void> {
 	busy = true;
 	try {
 		report = await change();
+		// Keep the chat picker's slug set in sync: a toggle made here must be
+		// visible to /name typed in the chat seconds later.
+		chat.syncSkillSlugs(report);
 	} catch (err) {
 		ui.setStatus(`skills: ${String(err)}`);
 	} finally {
@@ -170,6 +176,12 @@ const listGroups = $derived.by(() => {
 
 const selected = $derived(
 	selectedPath === null ? null : (report?.skills.find((s) => s.path === selectedPath) ?? null)
+);
+
+/** The selected skill's reference documents: not library entries, but what
+ *  chat can load from this skill's folder via /name. */
+const selectedRefs = $derived(
+	selected === null ? [] : (report?.refs.filter((r) => r.skill === selected.path) ?? [])
 );
 
 // -- preview -------------------------------------------------------------------
@@ -394,6 +406,16 @@ $effect(() => {
 					{/each}
 				</div>
 				<div class="preview-path" title={selected.path}>{selected.path}</div>
+				{#if selectedRefs.length > 0}
+					<div class="preview-refs">
+						<span class="preview-refs-title">{t('skills.refsTitle')}</span>
+						<div class="preview-refs-list">
+							{#each selectedRefs as r (r.slug)}
+								<span class="tag">/{r.slug}</span>
+							{/each}
+						</div>
+					</div>
+				{/if}
 				{#if preview?.truncated}
 					<div class="warn">{t('skills.truncated')}</div>
 				{/if}
@@ -751,6 +773,22 @@ $effect(() => {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		margin-bottom: 10px;
+	}
+	.preview-refs {
+		margin-bottom: 10px;
+	}
+	.preview-refs-title {
+		display: block;
+		font-size: 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--fg-muted);
+		margin-bottom: 4px;
+	}
+	.preview-refs-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
 	}
 	.warn {
 		font-size: 11px;

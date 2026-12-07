@@ -115,7 +115,7 @@ registerModule({
 	name: 'Skills',
 	version: '0.1.0',
 	description:
-		'Skill library: Markdown instruction documents from user-managed sources, injected into chat as a system section.',
+		'Skill library: Markdown instruction documents from user-managed sources; invoked in chat with /name and delivered as a system section.',
 	surface: 'main',
 	icon: ICON_SKILLS,
 	defaultActive: true,

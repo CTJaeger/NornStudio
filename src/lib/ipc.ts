@@ -206,15 +206,26 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  system section for this turn; null sends no rules at all.
  *  `workspaceRoot` (the opened folder, if any) enables the workspace file
  *  tools: the model may read/write/list files there instead of pasting code
- *  into the conversation. */
+ *  into the conversation.
+ *  `skillNames` (Phase 1c) carries the `/name` tokens typed in the composer:
+ *  Rust assembles exactly those skill documents into the system section.
+ *  Null/empty sends no skills at all — no skill I/O on that turn. */
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
 	messages: ChatMessage[],
 	rules: ChatRulesRequest | null,
-	workspaceRoot: string | null
+	workspaceRoot: string | null,
+	skillNames: string[] | null
 ): Promise<void> {
-	return invoke<void>('chat_stream', { channel, config, messages, rules, workspaceRoot });
+	return invoke<void>('chat_stream', {
+		channel,
+		config,
+		messages,
+		rules,
+		workspaceRoot,
+		skillNames
+	});
 }
 
 /** Aborts the running stream for a channel; partial text stays as final. */
@@ -394,6 +405,8 @@ export interface SkillEntry {
 	/** Canonical file path — the identity key for enable/disable. */
 	path: string;
 	name: string;
+	/** The `/name` form of the name — what the chat picker inserts. */
+	slug: string;
 	description: string;
 	group: string;
 	tags: string[];
@@ -412,9 +425,24 @@ export interface SkillSourceInfo {
 	stale: boolean;
 }
 
+/** A reference document of a skill directory (mirrors Rust `SkillRef`) —
+ *  not a library entry; loadable in chat via `/name`, inheriting the owning
+ *  skill's enabled state. */
+export interface SkillRef {
+	/** Lower-cased file name without extension. */
+	name: string;
+	/** The `/name` form of the name — what the chat picker inserts. */
+	slug: string;
+	path: string;
+	/** Canonical path of the owning skill's SKILL.md. */
+	skill: string;
+	enabled: boolean;
+}
+
 /** One scan run (mirrors Rust `SkillsReport`). */
 export interface SkillsReport {
 	skills: SkillEntry[];
+	refs: SkillRef[];
 	sources: SkillSourceInfo[];
 	/** Best-effort scan problems; non-fatal, the report carries what was
 	 *  found regardless. */
@@ -460,7 +488,10 @@ export function skillsSetEnabled(changes: SkillEnableChange[]): Promise<SkillsRe
 	return invoke<SkillsReport>('skills_set_enabled', { changes });
 }
 
-/** Reads one skill's body (frontmatter stripped, capped) for the preview. */
+/** Reads one skill's body (frontmatter stripped, capped) for the preview.
+ *  The path must be a Markdown file inside a registered skills source —
+ *  Rust rejects anything else, so a preview call can never surface an
+ *  arbitrary file. */
 export function skillsRead(path: string): Promise<SkillBody> {
 	return invoke<SkillBody>('skills_read', { path });
 }
