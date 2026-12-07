@@ -127,7 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   textarea and a control row (rules chip, provider, model, auto-compact)
   with a round send/stop at its right end — the send glyph is ghost-styled
   (no button background). The status strip keeps telemetry and threshold
-  warnings only.
+  warnings only. The textarea grows with the draft up to 10 lines and
+  scrolls beyond that; the auto-compact label matches the bar's 11px strip
+  typography.
 - Auto-compaction no longer deletes the replaced messages: they stay in the
   conversation, dimmed and marked "out of context", while the summary bubble
   sits at the keep boundary and only summary + recent tail reach the model.

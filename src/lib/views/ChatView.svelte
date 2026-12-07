@@ -41,6 +41,25 @@ function avatarName(msg: { role: string; provider?: string }): string {
 
 let showProviders = $state(false);
 let input = $state('');
+/** Textarea element for the auto-grow effect below. */
+let taEl = $state<HTMLTextAreaElement | null>(null);
+
+/* The composer grows with the typed content up to 10 lines, then scrolls
+   internally so long drafts stay readable (user request 2026-12-07).
+   Runs on `input` — which also covers programmatic clears (send), since
+   the effect re-runs whenever the bound value changes. The cap is
+   measured from the computed line box + padding, not a magic number. */
+$effect(() => {
+	const el = taEl;
+	if (el === null) return;
+	input;
+	el.style.height = 'auto';
+	const cs = getComputedStyle(el);
+	const line = parseFloat(cs.lineHeight) || 19.5;
+	const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+	const max = 10 * line + padY;
+	el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+});
 let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
 let showRulesMenu = $state(false);
@@ -299,6 +318,7 @@ function openImage(path: string): void {
 				bind:value={input}
 				onkeydown={onKeydown}
 				aria-label={t('chat.placeholder')}
+				bind:this={taEl}
 			></textarea>
 			<!-- Control row INSIDE the box, modeled on the VSCode chat composer
 			     (user request 2026-12-07): rules / provider / model /
@@ -703,6 +723,11 @@ function openImage(path: string): void {
 		padding: 10px 12px 4px;
 		font-size: 13px;
 		font-family: inherit;
+		/* Fixed line box so the auto-grow maths (10-line cap) is exact, and
+		   scrolling once the cap is reached (user request 2026-12-07). */
+		line-height: 1.5;
+		overflow-y: auto;
+		min-height: 53px;
 	}
 	.composer-bar {
 		display: flex;
@@ -776,6 +801,10 @@ function openImage(path: string): void {
 		gap: 4px;
 		cursor: pointer;
 		white-space: nowrap;
+		/* Same strip typography as the rest of the bar (user report
+		   2026-12-07: the label rendered at body size next to 11px chips). */
+		font-size: 11px;
+		color: var(--fg-muted);
 	}
 	.auto-compact input {
 		margin: 0;
