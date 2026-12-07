@@ -14,7 +14,12 @@
  * for the skills/agent layer (Phase 3).
  */
 import { browser } from '$app/env';
-import { scanHost as scanHostCommand, scanTools, type DiscoveredTool } from '../ipc';
+import {
+	scanHost as scanHostCommand,
+	scanTools,
+	probeServer,
+	type DiscoveredTool
+} from '../ipc';
 import { chat } from './chat.svelte';
 import { ui } from './ui.svelte';
 import { t } from '../i18n';
@@ -329,7 +334,7 @@ class ToolsStore {
 	 *  picker offers what the server serves. An existing record for the same
 	 *  tool is updated in place (name, instructions, cached window survive);
 	 *  its API key stays in the keyring under the same provider id. */
-	useTool(tool: DiscoveredTool): void {
+	async useTool(tool: DiscoveredTool): Promise<void> {
 		// A text tool without models would persist a provider with an empty
 		// model (blank picker entry, confusing send failures) — the view
 		// disables the button; this guard is the backstop (review finding).
@@ -365,6 +370,16 @@ class ToolsStore {
 				extra_models: tool.models.slice(1),
 				api_models: tool.models
 			});
+		}
+		// A local server exposes its context window / slot count via the
+		// probe (llama.cpp /props, Ollama /api/show); cache them onto the
+		// record right here, or the provider arrives window-unknown and
+		// auto-compaction stays inactive (user report 2026-12-07 — the
+		// probe rules live in chat.cacheProbe, shared with the test path).
+		const rec = chat.providers.find((p) => p.id === id);
+		if (rec && rec.kind === 'openai_compat') {
+			const probe = await probeServer(rec).catch(() => null);
+			if (probe && !probe.skipped) chat.cacheProbe(rec, probe);
 		}
 		const name = existing?.name ?? toolDisplayName(tool.tool);
 		ui.setStatus(t('tools.useDone').replace('{name}', name), 'ok');

@@ -54,6 +54,13 @@ export default {
 	'chat.connectSubscription': 'Abo verbinden',
 	'chat.connectingSubscription': 'Warte auf Browser-Autorisierung…',
 	'chat.subscriptionConnected': 'Abo verbunden',
+	'chat.providersQuarantined':
+		'{n} unvollständige Provider-Datensatz/Datensätze wurden beiseitegelegt (Storage-Quarantäne) — unter Provider… neu anlegen',
+	'chat.setDefault': 'Als Standard setzen',
+	'chat.setDefaultHint':
+		'Provider, mit dem ein neuer Chat startet, wenn nichts ausgewählt wurde',
+	'chat.isDefault': 'Standard',
+	'chat.defaultSet': '“{name}” ist jetzt der Standard-Provider für neue Chats',
 	'chat.connectFail': 'Verbindung fehlgeschlagen',
 	'chat.keyStored': 'Schlüssel gespeichert',
 	'chat.noKeys': 'Noch keine Geheimnisse gespeichert',

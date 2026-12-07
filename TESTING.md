@@ -47,6 +47,18 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
 - [ ] Overlapping operations list together (e.g. a provider test while a reply streams).
 - [ ] No stuck spinner after Stop, a failure, or deleting the conversation.
 
+### Chat continuity & defaults (added 2026-12-07)
+- [ ] Restart the app: the last open conversation and the last picked provider
+      are restored (provider select shows it, strip shows its models).
+- [ ] Provider… → **Set as default**: with no pick and no conversation open,
+      the next new chat starts on the default provider; the row shows a
+      "Default" badge afterwards.
+- [ ] **Use in chat** on the llama.cpp tool: the record gains its context
+      window from the probe (llama.cpp `/props`), the strip shows the window
+      and auto-compaction is active for it (no "window unknown" warning).
+- [ ] A corrupted provider record is quarantined with a status message
+      (storage key `ai-studio.providers.quarantine`) instead of vanishing.
+
 ---
 
 ## Phase 1b — Local AI Tools Discovery (`core.tools`)

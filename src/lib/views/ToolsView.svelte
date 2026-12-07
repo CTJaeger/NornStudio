@@ -167,7 +167,7 @@ function offlineBadge(reg: RegisteredTool): string {
 							class="use"
 							disabled={tool.models.length === 0}
 							title={tool.models.length === 0 ? t('tools.noModels') : undefined}
-							onclick={() => tools.useTool(tool)}
+							onclick={() => void tools.useTool(tool)}
 						>
 							{t('tools.use')}
 						</button>

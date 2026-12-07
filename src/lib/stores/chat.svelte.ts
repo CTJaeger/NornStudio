@@ -30,6 +30,7 @@ import {
 	type ChatMessage,
 	type ChatStatus,
 	type KeyStatus,
+	type ProbeInfo,
 	type ProviderConfig,
 	type ProviderKind,
 	type Usage
@@ -108,6 +109,19 @@ export interface Conversation {
 }
 
 const PROVIDERS_KEY = 'ai-studio.providers';
+/** Provider records the loader rejected as incomplete. Kept instead of
+ *  silently dropped: a load-time drop followed by any persist made the loss
+ *  permanent (the lost Claude Subscription record, 2026-12-07) — quarantining
+ *  preserves the data for recovery and a status message makes it visible. */
+const PROVIDER_QUARANTINE_KEY = 'ai-studio.providers.quarantine';
+/** Last provider picked in the status strip (persisted: the chat must
+ *  remember it across opens — user question 2026-12-07). */
+const SELECTED_PROVIDER_KEY = 'ai-studio.chat.selectedProvider';
+/** Fallback provider for a new chat / first open when nothing was picked. */
+const DEFAULT_PROVIDER_KEY = 'ai-studio.chat.defaultProvider';
+/** Last open conversation — the chat reopens where it was left (the user's
+ *  "remembers … when opening the next time", 2026-12-07). */
+const ACTIVE_CONVERSATION_KEY = 'ai-studio.chat.activeConversation';
 const CONVERSATIONS_KEY = 'ai-studio.conversations';
 /** Keep the history bounded; oldest conversations are dropped first. */
 const MAX_CONVERSATIONS = 50;
@@ -302,6 +316,20 @@ function loadList<T>(key: string, valid: (v: unknown) => v is T): T[] {
 	}
 }
 
+/** Parses a persisted JSON array WITHOUT validating entries — the caller
+ *  splits valid from invalid itself (quarantine, see PROVIDER_QUARANTINE_KEY). */
+function loadRawList(key: string): unknown[] {
+	if (!browser) return [];
+	try {
+		const raw = localStorage.getItem(key);
+		if (!raw) return [];
+		const parsed: unknown = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed : [];
+	} catch {
+		return [];
+	}
+}
+
 function newId(): string {
 	return crypto.randomUUID();
 }
@@ -399,7 +427,25 @@ class ChatStore {
 	init(): void {
 		if (this.loaded || !browser) return;
 		this.loaded = true;
-		const rawProviders = loadList(PROVIDERS_KEY, isProvider);
+		// Providers: validate every entry, but quarantine the rejects instead
+		// of dropping them silently — a drop plus any later persist made the
+		// loss permanent (the lost Claude Subscription record, 2026-12-07),
+		// and the status message makes a quarantine visible while it happens.
+		const rawAll = loadRawList(PROVIDERS_KEY);
+		const kept: Provider[] = [];
+		const dropped: unknown[] = [];
+		for (const entry of rawAll) (isProvider(entry) ? kept : dropped).push(entry);
+		const rawProviders = kept;
+		if (dropped.length) {
+			try {
+				localStorage.setItem(PROVIDER_QUARANTINE_KEY, JSON.stringify(dropped));
+			} catch {
+				// Storage full: quarantine is best effort, never fatal.
+			}
+			ui.setStatus(
+				t('chat.providersQuarantined').replace('{n}', String(dropped.length))
+			);
+		}
 		this.providers = rawProviders.map((p) => sanitizeSlots(sanitizeContextWindow(p)));
 		// Anthropic records saved before the model switcher existed get the
 		// Claude family offered, so the strip shows a model picker on them
@@ -423,7 +469,24 @@ class ChatStore {
 		if (this.conversations.some((c, i) => c !== rawConversations[i])) {
 			this.persistConversations();
 		}
-		this.activeId = this.conversations[0]?.id ?? null;
+		// Remembered state: last open conversation, last strip pick and the
+		// default — each only when its id still resolves to a record (a
+		// stale pick falls through to the chain's next link).
+		const storedActive = this.readString(ACTIVE_CONVERSATION_KEY);
+		this.activeId =
+			storedActive && this.conversations.some((c) => c.id === storedActive)
+				? storedActive
+				: (this.conversations[0]?.id ?? null);
+		const storedSelected = this.readString(SELECTED_PROVIDER_KEY);
+		this.selectedProviderId =
+			storedSelected && this.providers.some((p) => p.id === storedSelected)
+				? storedSelected
+				: null;
+		const storedDefault = this.readString(DEFAULT_PROVIDER_KEY);
+		this.defaultProviderId =
+			storedDefault && this.providers.some((p) => p.id === storedDefault)
+				? storedDefault
+				: null;
 		void this.refreshKeys();
 		void this.refreshStatus();
 	}
@@ -432,6 +495,30 @@ class ChatStore {
 
 	private persistProviders(): void {
 		if (browser) localStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.providers));
+	}
+
+	private persistSelectedProvider(): void {
+		if (browser) localStorage.setItem(SELECTED_PROVIDER_KEY, JSON.stringify(this.selectedProviderId));
+	}
+
+	private persistDefaultProvider(): void {
+		if (browser) localStorage.setItem(DEFAULT_PROVIDER_KEY, JSON.stringify(this.defaultProviderId));
+	}
+
+	private persistActiveConversation(): void {
+		if (browser)
+			localStorage.setItem(ACTIVE_CONVERSATION_KEY, JSON.stringify(this.activeId));
+	}
+
+	/** Reads a persisted string slot (stored via JSON.stringify). */
+	private readString(key: string): string | null {
+		if (!browser) return null;
+		try {
+			const v: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+			return typeof v === 'string' ? v : null;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Persists the conversation list; false when the write FAILED (quota) —
@@ -460,13 +547,26 @@ class ChatStore {
 
 	// -- provider registry ---------------------------------------------------
 
-	/** Provider picked in the status strip before any conversation exists. */
+	/** Provider picked in the status strip before any conversation exists.
+	 *  Persisted: the chat remembers the last pick across opens. */
 	selectedProviderId = $state<string | null>(null);
+	/** Fallback pick for a new chat / first open ("Set as default" in the
+	 *  provider manager); used only when nothing was picked. */
+	defaultProviderId = $state<string | null>(null);
 
 	get activeProvider(): Provider | undefined {
 		const conv = this.conversations.find((c) => c.id === this.activeId);
-		const id = conv?.providerId ?? this.selectedProviderId ?? this.providers[0]?.id;
-		return this.providers.find((p) => p.id === id);
+		// Each link must still resolve to a record: a stale persisted pick
+		// (deleted provider) falls through to the next link instead of
+		// leaving the strip empty.
+		const byId = (id: string | null | undefined) =>
+			id ? this.providers.find((p) => p.id === id) : undefined;
+		return (
+			byId(conv?.providerId) ??
+			byId(this.selectedProviderId) ??
+			byId(this.defaultProviderId) ??
+			this.providers[0]
+		);
 	}
 
 	/** Model picked in the status strip before any conversation exists. */
@@ -501,6 +601,7 @@ class ChatStore {
 		} else {
 			this.selectedProviderId = id;
 			this.selectedModelId = null;
+			this.persistSelectedProvider();
 		}
 		void this.refreshStatus();
 	}
@@ -541,9 +642,29 @@ class ChatStore {
 	removeProvider(id: string): void {
 		this.providers = this.providers.filter((p) => p.id !== id);
 		this.persistProviders();
+		// A persisted pick must not survive the record it points at (the
+		// activeProvider chain falls through stale ids, but keeping them
+		// would resurrect the pick on the next open).
+		if (this.selectedProviderId === id) {
+			this.selectedProviderId = null;
+			this.persistSelectedProvider();
+		}
+		if (this.defaultProviderId === id) {
+			this.defaultProviderId = null;
+			this.persistDefaultProvider();
+		}
 		// Drop the secret too; conversations keep their history but show a
 		// "provider missing" hint until the user repoints or deletes them.
 		void keyDelete(id).catch(() => undefined);
+		void this.refreshStatus();
+	}
+
+	/** Marks a provider as the fallback for new chats / first open and
+	 *  persists it (user request 2026-12-07: a point to set one as default). */
+	setDefaultProvider(id: string): void {
+		if (!this.providers.some((p) => p.id === id)) return;
+		this.defaultProviderId = id;
+		this.persistDefaultProvider();
 		void this.refreshStatus();
 	}
 
@@ -580,6 +701,40 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
+	/** Caches a local-server probe onto a provider record. The provenance
+	 *  rules live HERE so every probe path follows one rule (2026-12-07:
+	 *  the Tools panel's "Use" probes as well — a tool used from there must
+	 *  arrive with its context window, or auto-compaction stays inactive):
+	 *  a PROBE-cached value is replaced by the fresh probe (a server
+	 *  restarted with a smaller `-c`, or a model switch that stalemates the
+	 *  model stamp, would otherwise keep a window the backend refuses or
+	 *  overshoots), while a MANUAL value stays — the user's override outranks
+	 *  the probe. Declared-only windows (no runtime value) are never cached:
+	 *  the runtime may be a fraction of them. */
+	cacheProbe(p: Provider, probe: ProbeInfo): void {
+		const patch: Partial<Provider> = {};
+		if (
+			probe.context_window != null &&
+			probe.context_window_runtime &&
+			(p.context_window == null || p.context_window_probed === true)
+		) {
+			patch.context_window = probe.context_window;
+			patch.context_window_probed = true;
+			// Stamp the model the window belongs to (Ollama probes are
+			// model-scoped; llama.cpp leaves it null — server-wide). Without
+			// it a per-conversation model switch would budget against the
+			// wrong model's window (review finding).
+			patch.context_window_model = probe.context_window_model ?? null;
+		}
+		if (probe.slots_total != null && (p.slots_total == null || p.slots_probed === true)) {
+			patch.slots_total = probe.slots_total;
+			patch.slots_probed = true;
+		}
+		// In-place patch: addProvider() would move the record to the end of
+		// the list — a passive probe must not reorder it (review finding).
+		if (Object.keys(patch).length) this.patchProvider(p.id, patch);
+	}
+
 	// -- conversations -------------------------------------------------------
 
 	get active(): Conversation | undefined {
@@ -588,6 +743,7 @@ class ChatStore {
 
 	selectConversation(id: string): void {
 		this.activeId = id;
+		this.persistActiveConversation();
 		void this.refreshStatus();
 	}
 
@@ -604,6 +760,7 @@ class ChatStore {
 		this.conversations = [conv, ...this.conversations];
 		this.activeId = conv.id;
 		this.persistConversations();
+		this.persistActiveConversation();
 		return conv.id;
 	}
 
@@ -626,6 +783,7 @@ class ChatStore {
 		this.conversations = this.conversations.filter((c) => c.id !== id);
 		if (this.activeId === id) {
 			this.activeId = this.conversations[0]?.id ?? null;
+			this.persistActiveConversation();
 			// The resolved window was stamped for the DELETED conversation's
 			// provider/model; the new active one may differ. Re-resolve so the
 			// strip and the next send never budget against the wrong window

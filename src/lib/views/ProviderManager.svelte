@@ -166,6 +166,13 @@ function saveForm(): void {
 let armedDelete = $state<string | null>(null);
 let armTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** Marks the provider as the fallback for new chats / first open and
+ *  confirms visibly (user request 2026-12-07). */
+function setDefault(p: Provider): void {
+	chat.setDefaultProvider(p.id);
+	ui.setStatus(t('chat.defaultSet').replace('{name}', p.name), 'ok');
+}
+
 function remove(p: Provider): void {
 	if (armedDelete === p.id) {
 		if (armTimer) clearTimeout(armTimer);
@@ -236,39 +243,9 @@ async function test(p: Provider): Promise<void> {
 			if (probe.slots_total != null) found.push(`${probe.slots_total} ${t('chat.probeSlots')}`);
 			if (found.length) {
 				text += ` — ${t('chat.probeFound')}: ${found.join(' · ')}`;
-				const patch: Partial<Provider> = {};
-				// Provenance decides refresh: a PROBE-cached value is replaced
-				// by the fresh probe on every re-test (a server restarted with
-				// a smaller `-c`, or a model switch that stalemates the model
-				// stamp, would otherwise keep a window the backend refuses or
-				// overshoots — review findings), while a MANUAL value stays:
-				// the user's override outranks the probe.
-				// Declared-only windows are never cached (the runtime may be a
-				// fraction of them — review finding).
-				if (
-					probe.context_window != null &&
-					probe.context_window_runtime &&
-					(p.context_window == null || p.context_window_probed === true)
-				) {
-					patch.context_window = probe.context_window;
-					patch.context_window_probed = true;
-					// Stamp the model the window belongs to (Ollama probes are
-					// model-scoped; llama.cpp leaves it null — server-wide).
-					// Without it a per-conversation model switch would budget
-					// against the wrong model's window (review finding).
-					patch.context_window_model = probe.context_window_model ?? null;
-				}
-				if (
-					probe.slots_total != null &&
-					(p.slots_total == null || p.slots_probed === true)
-				) {
-					patch.slots_total = probe.slots_total;
-					patch.slots_probed = true;
-				}
-				// In-place patch: addProvider() would move the record to the
-				// end of the list — a passive test must not reorder it
-				// (review finding).
-				if (Object.keys(patch).length) chat.patchProvider(p.id, patch);
+				// The provenance rules live in the store so every probe path
+				// (this test and the Tools panel's "Use") follows one rule.
+				chat.cacheProbe(p, probe);
 			} else if (probe.unrecognized_response) {
 				// The server ANSWERED but with a shape the probe does not
 				// recognize — saying "found nothing" would be a false statement
@@ -509,6 +486,14 @@ function submitUnlock(): void {
 							{#if presence[p.id]}
 								<span class="badge ok">{t('chat.subscriptionConnected')}</span>
 							{/if}
+						{/if}
+						{#if chat.defaultProviderId === p.id}
+							<span class="badge ok">{t('chat.isDefault')}</span>
+						{:else}
+							<button
+								onclick={() => setDefault(p)}
+								title={t('chat.setDefaultHint')}>{t('chat.setDefault')}</button
+							>
 						{/if}
 						<!-- Edit stays dark while a test runs: the form snapshots
 						     the record, and a probe landing mid-edit would be

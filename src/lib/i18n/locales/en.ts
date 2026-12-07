@@ -54,6 +54,12 @@ export default {
 	'chat.connectSubscription': 'Connect subscription',
 	'chat.connectingSubscription': 'Waiting for browser authorization…',
 	'chat.subscriptionConnected': 'Subscription connected',
+	'chat.providersQuarantined':
+		'{n} incomplete provider record(s) were set aside (storage quarantine) — re-add them under Provider…',
+	'chat.setDefault': 'Set as default',
+	'chat.setDefaultHint': 'Provider a new chat opens with when nothing was picked',
+	'chat.isDefault': 'Default',
+	'chat.defaultSet': '“{name}” is now the default provider for new chats',
 	'chat.connectFail': 'Connect failed',
 	'chat.keyStored': 'Key stored',
 	'chat.noKeys': 'No secrets stored yet',

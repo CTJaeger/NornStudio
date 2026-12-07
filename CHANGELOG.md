@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offline row (with last-seen stamp) replaces it when the tool dies. The
   manual registration form stays as the fallback for tools the scan cannot
   find on its own.
+- Chat now **remembers the last picked provider and the last open
+  conversation** across opens; a provider can be marked **Default** in the
+  provider manager (the fallback a new chat / first open uses when nothing
+  was picked).
+- Tools panel **"Use in chat"** now probes the local server's context window
+  and slot count (llama.cpp `/props`, Ollama `/api/show`) and caches them on
+  the provider record, so auto-compaction is active immediately for local
+  LLMs instead of waiting for a manual connection test.
+- Incomplete provider records are no longer dropped silently at load (a drop
+  plus any later save made the loss permanent): they are **quarantined** in
+  storage (`ai-studio.providers.quarantine`) and a status message reports it.
 - Tools panel: **host scan** — enter the name, IP, `host:port` or a pasted
   URL of another computer and the scanner probes its well-known AI-tool
   ports (plus the explicit port, if any) and lists everything it finds with
