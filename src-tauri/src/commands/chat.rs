@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, State};
 
-use crate::commands::keys;
 use crate::commands::file_tools;
+use crate::commands::keys;
 use crate::commands::rules::{self, ChatRulesRequest};
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 

@@ -29,8 +29,7 @@ fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
         }
         if let Some(calls) = &m.tool_calls {
             for c in calls {
-                let input: Value =
-                    serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({}));
+                let input: Value = serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({}));
                 blocks.push(json!({
                     "type": "tool_use",
                     "id": c.id,
@@ -250,10 +249,7 @@ pub async fn stream(
                     {
                         tools_acc[idx].2.push_str(part);
                     }
-                    if let Some(text) = delta
-                        .and_then(|d| d.get("text"))
-                        .and_then(|v| v.as_str())
-                    {
+                    if let Some(text) = delta.and_then(|d| d.get("text")).and_then(|v| v.as_str()) {
                         on_event(ChatEvent::Delta {
                             text: text.to_string(),
                         });

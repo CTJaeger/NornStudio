@@ -109,8 +109,7 @@ pub fn execute(name: &str, arguments: &str, root: &Path) -> Result<String, Strin
 
 fn read_file(args: &Value, root: &Path) -> Result<String, String> {
     let path = resolve_in_root(root, arg_path(args)?)?;
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut text = bytes;
     let truncated = text.len() > MAX_READ_BYTES;
     if truncated {
@@ -141,10 +140,8 @@ fn write_file(args: &Value, root: &Path) -> Result<String, String> {
     }
     // Atomic: write a sibling temp file, then rename over the target, so a
     // crash mid-write cannot leave a half-written source file.
-    let temp = tempfile::NamedTempFile::new_in(
-        path.parent().unwrap_or(root),
-    )
-    .map_err(|e| format!("cannot create temp file: {e}"))?;
+    let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(root))
+        .map_err(|e| format!("cannot create temp file: {e}"))?;
     std::fs::write(temp.path(), content)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let written = path.display().to_string();
@@ -155,8 +152,8 @@ fn write_file(args: &Value, root: &Path) -> Result<String, String> {
 
 fn list_dir(args: &Value, root: &Path) -> Result<String, String> {
     let path = resolve_in_root(root, arg_path(args)?)?;
-    let entries = std::fs::read_dir(&path)
-        .map_err(|e| format!("cannot list {}: {e}", path.display()))?;
+    let entries =
+        std::fs::read_dir(&path).map_err(|e| format!("cannot list {}: {e}", path.display()))?;
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
         .map(|e| {
@@ -192,7 +189,10 @@ mod tests {
             resolve_in_root(root, "src/app.js").unwrap(),
             PathBuf::from("/workspace/src/app.js")
         );
-        assert_eq!(resolve_in_root(root, ".").unwrap(), PathBuf::from("/workspace"));
+        assert_eq!(
+            resolve_in_root(root, ".").unwrap(),
+            PathBuf::from("/workspace")
+        );
     }
 
     /// write_file creates parent dirs and persists content readable by
@@ -204,8 +204,12 @@ mod tests {
         let args = json!({ "path": "site/index.html", "content": "<h1>hi</h1>" });
         let wrote = execute("write_file", &args.to_string(), root).unwrap();
         assert!(wrote.contains("site/index.html"));
-        let read = execute("read_file", &json!({ "path": "site/index.html" }).to_string(), root)
-            .unwrap();
+        let read = execute(
+            "read_file",
+            &json!({ "path": "site/index.html" }).to_string(),
+            root,
+        )
+        .unwrap();
         assert_eq!(read, "<h1>hi</h1>");
         let listed = execute("list_dir", &json!({ "path": "site" }).to_string(), root).unwrap();
         assert_eq!(listed, "index.html");

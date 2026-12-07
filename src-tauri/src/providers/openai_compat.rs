@@ -3,7 +3,9 @@
 //! Covers OpenAI proper, Ollama `/v1`, llama.cpp server, LM Studio and any
 //! other endpoint speaking the OpenAI wire protocol.
 
-use super::{ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec, sse::SseReader};
+use super::{
+    ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec, sse::SseReader,
+};
 
 /// One tool call accumulating its streamed argument fragments.
 struct PendingToolCall {
@@ -152,8 +154,7 @@ pub async fn stream(
     // transient allocation on long conversations). Going through
     // `wire_message` keeps the wire shape (tool calls, tool results) from
     // drifting per call site.
-    let mut message_values: Vec<serde_json::Value> =
-        messages.iter().map(wire_message).collect();
+    let mut message_values: Vec<serde_json::Value> = messages.iter().map(wire_message).collect();
     if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
         message_values.insert(
             0,
@@ -237,14 +238,19 @@ pub async fn stream(
                 .get("choices")
                 .and_then(|c| c.get(0))
                 .and_then(|c| c.get("delta"));
-            if let Some(text) = delta.and_then(|d| d.get("content")).and_then(|v| v.as_str()) {
+            if let Some(text) = delta
+                .and_then(|d| d.get("content"))
+                .and_then(|v| v.as_str())
+            {
                 on_event(ChatEvent::Delta {
                     text: text.to_string(),
                 });
             }
             // Tool calls arrive as indexed fragments: id and name once, the
             // JSON arguments in several pieces. Accumulate by index.
-            if let Some(calls) = delta.and_then(|d| d.get("tool_calls")).and_then(|v| v.as_array())
+            if let Some(calls) = delta
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(|v| v.as_array())
             {
                 for call in calls {
                     let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -260,12 +266,15 @@ pub async fn stream(
                         slot.id = Some(id.to_string());
                     }
                     let function = call.get("function");
-                    if let Some(name) = function.and_then(|f| f.get("name")).and_then(|v| v.as_str())
+                    if let Some(name) = function
+                        .and_then(|f| f.get("name"))
+                        .and_then(|v| v.as_str())
                     {
                         slot.name = name.to_string();
                     }
-                    if let Some(args) =
-                        function.and_then(|f| f.get("arguments")).and_then(|v| v.as_str())
+                    if let Some(args) = function
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(|v| v.as_str())
                     {
                         slot.arguments.push_str(args);
                     }

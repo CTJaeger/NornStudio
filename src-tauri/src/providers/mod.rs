@@ -133,13 +133,26 @@ pub struct Usage {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatEvent {
-    Delta { text: String },
+    Delta {
+        text: String,
+    },
     /// The model requested a workspace file tool (shown live in the bubble).
-    ToolCall { name: String, arguments: String },
+    ToolCall {
+        name: String,
+        arguments: String,
+    },
     /// The tool finished; `detail` is a short human-readable outcome.
-    ToolResult { name: String, ok: bool, detail: String },
-    Done { usage: Option<Usage> },
-    Failed { message: String },
+    ToolResult {
+        name: String,
+        ok: bool,
+        detail: String,
+    },
+    Done {
+        usage: Option<Usage>,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 /// Idle bound for streaming reads: a backend that sends nothing for this
