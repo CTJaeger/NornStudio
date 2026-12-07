@@ -254,6 +254,47 @@ class UiStore {
 		await this.loadChildren(root);
 	}
 
+	/** Reloads the opened workspace tree IN PLACE (expansion state kept):
+	 *  new or removed files appear without collapsing and re-expanding by
+	 *  hand. Expanded directories are reloaded recursively; collapsed ones
+	 *  keep their lazy children until they are expanded again. */
+	async reloadWorkspace(): Promise<void> {
+		if (this.rootNode) await this.reloadNode(this.rootNode);
+	}
+
+	private async reloadNode(node: TreeNode): Promise<void> {
+		const previous = new Map(
+			(node.children ?? []).map((child) => [child.entry.path, child])
+		);
+		node.loading = true;
+		node.error = null;
+		try {
+			const { entries, truncated } = await listDir(node.entry.path);
+			// Existing paths keep their node (with expansion state and loaded
+			// children); the recursion below refreshes those anyway, so a
+			// carried-over node never shows stale content for long.
+			node.children = entries.map((entry) => {
+				const old = previous.get(entry.path);
+				if (old) {
+					old.entry = entry;
+					return old;
+				}
+				return { entry, expanded: false, children: null, loading: false, error: null };
+			});
+			if (truncated) {
+				this.setStatus(`directory truncated at 1000 entries: ${node.entry.path}`);
+			}
+		} catch (err) {
+			node.loading = false;
+			node.error = String(err);
+			return;
+		}
+		node.loading = false;
+		for (const child of node.children ?? []) {
+			if (child.expanded) await this.reloadNode(child);
+		}
+	}
+
 	/** Loads one directory level into a node (first expansion or refresh). */
 	async loadChildren(node: TreeNode): Promise<void> {
 		node.loading = true;

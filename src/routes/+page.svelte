@@ -31,6 +31,15 @@ onMount(async () => {
 	if (saved >= 180 && saved <= 720) sidebarWidth = saved;
 });
 
+// The native webview context menu offers "Reload", which reloads the WHOLE
+// app: in-memory chat state and every running stream die with the page.
+// Suppress it; the explorer carries a pane-only refresh button instead.
+const preventContextMenu = (e: MouseEvent): void => e.preventDefault();
+onMount(() => {
+	document.addEventListener('contextmenu', preventContextMenu);
+	return () => document.removeEventListener('contextmenu', preventContextMenu);
+});
+
 // Guard against out-of-order lazy loads when the user switches views fast.
 let sidebarToken = 0;
 $effect(() => {

@@ -6,6 +6,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { ui } from '../stores/ui.svelte';
 import { t } from '../i18n';
+import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
 
 async function pickFolder(): Promise<void> {
@@ -19,6 +20,19 @@ async function pickFolder(): Promise<void> {
 <div class="explorer">
 	<div class="toolbar">
 		<button onclick={pickFolder}>{t('shell.openFolder')}</button>
+		{#if ui.rootNode}
+			<!-- Pane-only refresh: the tree reloads in place (expansion kept);
+				new files from chat turns or outside tools show up without
+				manually collapsing and re-expanding. -->
+			<button
+				class="icon-only"
+				onclick={() => void ui.reloadWorkspace()}
+				title={t('explorer.refresh')}
+				aria-label={t('explorer.refresh')}
+			>
+				<Icon name="refresh" size={15} />
+			</button>
+		{/if}
 	</div>
 
 	{#if ui.rootNode}
@@ -37,11 +51,20 @@ async function pickFolder(): Promise<void> {
 		height: 100%;
 	}
 	.toolbar {
+		display: flex;
+		gap: 6px;
 		padding: 8px;
 		border-bottom: 1px solid var(--border);
 	}
 	.toolbar button {
-		width: 100%;
+		flex: 1;
+	}
+	.toolbar button.icon-only {
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0 8px;
 	}
 	.tree {
 		flex: 1;

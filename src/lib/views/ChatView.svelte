@@ -165,6 +165,13 @@ async function openGlobalRules(): Promise<void> {
 	}
 }
 
+// Queued messages typed in the conversation just switched to go out once
+// nothing is in flight (flushQueue matches by conversation and idle state).
+$effect(() => {
+	const id = chat.active?.id;
+	if (id) chat.flushQueue();
+});
+
 function send(): void {
 	const text = input;
 	// The store's busy getter covers BOTH phases of a send (the pre-stream
@@ -460,6 +467,13 @@ function newChat(): void {
 					</label>
 				{/if}
 				<span class="spacer"></span>
+				{#if chat.queuedCount > 0}
+					<!-- Messages sent while a turn runs: they go out in order once
+					     it ends (Stop discards them). -->
+					<span class="queued-badge" title={t('chat.queuedTitle')}>
+						{chat.queuedCount}
+					</span>
+				{/if}
 				<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
 				     the running stream): a hung status IPC would otherwise leave
 				     the composer with no cancel affordance. -->
@@ -783,6 +797,13 @@ function newChat(): void {
 		gap: 8px;
 		flex-wrap: wrap;
 		padding: 2px 10px 9px;
+	}
+	.queued-badge {
+		font-size: 11px;
+		color: var(--fg-muted);
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		padding: 1px 8px;
 	}
 	.status {
 		display: flex;

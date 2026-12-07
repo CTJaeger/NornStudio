@@ -21,3 +21,6 @@ src-tauri/target/
 
 # Local reference notes (app naming background etc.) — not versioned
 /ABOUT.md
+
+# Internal testing notes — not versioned
+/TESTING.md
