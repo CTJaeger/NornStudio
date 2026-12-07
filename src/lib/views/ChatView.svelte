@@ -599,14 +599,15 @@ function openImage(path: string): void {
 	.spacer {
 		flex: 1;
 	}
-	/* The conversation reads as a centered column (~80% of the page width,
-	   user request 2026-12-07); the horizontal padding IS the centering —
-	   bubbles stay left/right aligned inside it. Composer and status strip
-	   share the same inset so the whole screen lines up on one column. */
+	/* The conversation reads as a centered column at ~95% of the page width
+	   (user request 2026-12-07: the chat surface stays wide, 80% felt too
+	   narrow); the horizontal padding IS the centering — bubbles stay
+	   left/right aligned inside it. Composer and status strip share the
+	   same inset so the whole screen lines up on one column. */
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 12px max(12px, 10%);
+		padding: 12px max(12px, 2.5%);
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -710,7 +711,7 @@ function openImage(path: string): void {
 		border: 1px solid var(--border);
 		border-radius: 12px;
 		background: var(--bg-main);
-		margin-inline: max(12px, 10%);
+		margin-inline: max(12px, 2.5%);
 		margin-bottom: 2px;
 	}
 	.composer textarea {
@@ -743,7 +744,7 @@ function openImage(path: string): void {
 		/* Telemetry row under the composer box: no panel background anymore
 		   (the box is the visual anchor), same column inset. */
 		padding: 0 0 6px;
-		margin-inline: max(12px, 10%);
+		margin-inline: max(12px, 2.5%);
 		font-size: 11px;
 		color: var(--fg-muted);
 		flex-wrap: wrap;
