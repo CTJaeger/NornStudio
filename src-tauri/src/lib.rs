@@ -40,7 +40,8 @@ pub fn run() {
             commands::rules::rules_report,
             commands::context::resolve_context_window,
             commands::context::probe_server,
-            commands::tools::scan_tools
+            commands::tools::scan_tools,
+            commands::tools::scan_host
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

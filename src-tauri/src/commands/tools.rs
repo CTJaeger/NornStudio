@@ -9,9 +9,12 @@
 //! layer.
 //!
 //! Security posture (ROADMAP Phase 1b review items):
-//! - Only two endpoint sources are probed: localhost default ports and
-//!   URLs the user registered explicitly (user-confirmed registration).
-//!   No subnet sweep, no external calls — LAN-local by construction.
+//! - Only three endpoint sources are probed: localhost default ports,
+//!   URLs the user registered explicitly (user-confirmed registration),
+//!   and the well-known tool ports of ONE host the user typed into the
+//!   host-scan field (`scan_host`, 2026-12-07 user request — tools on
+//!   another machine are the normal case, not the exception). No subnet
+//!   sweep, no external calls — LAN-local by construction.
 //! - Every probe is a single short-timeout GET that carries no auth
 //!   headers and follows no redirects (a registered URL is contacted
 //!   exactly as typed); bodies are capped at 64 KiB via the shared
@@ -81,6 +84,21 @@ const LOCAL_DEFAULTS: &[(&str, u16)] = &[
     ("imagination", 7870),
 ];
 
+/// Ports probed on a user-supplied host (`scan_host`): the well-known tool
+/// ports plus 8088, a common llama.cpp alternative seen in the wild (the
+/// user's gx10 runs it there — 2026-12-07). Identification is always by
+/// endpoint fingerprint, never by port; an explicit port in the typed host
+/// (`gx10:9000`) is probed on top of this list.
+const HOST_PORTS: &[(&str, u16)] = &[
+    ("ollama", 11434),
+    ("lmstudio", 1234),
+    ("llamacpp", 8080),
+    ("llamacpp", 8088),
+    ("comfyui", 8188),
+    ("a1111", 7860),
+    ("imagination", 7870),
+];
+
 /// Upper bound on user-registered bases per scan (bounds the fan-out of a
 /// long registration list; the frontend keeps the list short in practice).
 const MAX_EXTRA_BASES: usize = 32;
@@ -97,20 +115,22 @@ const CONCURRENT_PROBES: usize = 6;
 /// otherwise hold a candidate for six full probe timeouts (review finding).
 const CANDIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-#[tauri::command]
-pub async fn scan_tools(extra_bases: Vec<String>) -> Result<ScanReport, String> {
-    // Client-level timeouts cover the whole request INCLUDING the body read
-    // (same posture as the provider probe); they are shorter than the
-    // connection-test probe because a scan touches many endpoints and a
-    // dead one must not hold the whole scan for ten seconds.
-    let client = reqwest::Client::builder()
+/// The scan HTTP client: short timeouts covering the whole request INCLUDING
+/// the body read (same posture as the provider probe), no redirects (a
+/// target is contacted exactly as typed — a redirect could bounce the probe
+/// to an address the user never confirmed).
+fn scan_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(2))
         .timeout(std::time::Duration::from_secs(4))
-        // A registered URL is contacted exactly as typed: redirects could
-        // bounce the probe to an address the user never confirmed.
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| format!("http client init failed: {e}"))?;
+        .map_err(|e| format!("http client init failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn scan_tools(extra_bases: Vec<String>) -> Result<ScanReport, String> {
+    let client = scan_client()?;
 
     // Candidates: localhost defaults first, then the validated, deduped
     // user-registered bases.
@@ -147,6 +167,89 @@ pub async fn scan_tools(extra_bases: Vec<String>) -> Result<ScanReport, String> 
         .flatten()
         .collect();
     // Stable display order regardless of probe completion order.
+    tools.sort_by(|a, b| a.base_url.cmp(&b.base_url));
+
+    Ok(ScanReport {
+        tools,
+        scanned_at: now_millis(),
+        probed,
+    })
+}
+
+/// Parses the host-scan input into (host, explicit port). Accepts a bare
+/// host name or IP (`gx10`, `192.168.2.64`), one with a port (`gx10:8088`),
+/// or a pasted URL (`http://gx10:8088/tools` — scheme and path dropped, the
+/// host and any explicit port are what matter). Same input posture as
+/// [`normalize_base`]: no whitespace/control characters, length-capped.
+/// Returns None for anything unusable — the caller shows a clear message.
+fn parse_host_input(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_BASE_LEN {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    // A bare "host" or "host:port" is not a valid URL on its own; give it
+    // the http scheme so the url crate does the parsing (and IPv6 bracket
+    // handling) for us. An https:// prefix is accepted but probed as http —
+    // every tool we fingerprint serves plain http on the LAN.
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let url = reqwest::Url::parse(&with_scheme).ok()?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, url.port()))
+}
+
+/// Scans ONE user-supplied host for AI tools: the well-known tool ports
+/// ([`HOST_PORTS`]) plus an explicit port from the input, each identified by
+/// the same fingerprint chain as the localhost scan. Results are listed for
+/// the user to register — nothing is persisted by a host scan itself.
+#[tauri::command]
+pub async fn scan_host(host: String) -> Result<ScanReport, String> {
+    let (host, explicit_port) =
+        parse_host_input(&host).ok_or("Invalid host — enter a name, IP, or http(s) URL.")?;
+    let client = scan_client()?;
+
+    let mut candidates: Vec<(String, String)> = HOST_PORTS
+        .iter()
+        .map(|(hint, port)| (format!("http://{host}:{port}"), (*hint).to_string()))
+        .collect();
+    let mut seen: std::collections::HashSet<u16> =
+        HOST_PORTS.iter().map(|(_, port)| *port).collect();
+    // A port the user typed explicitly is probed even when it is not a
+    // known tool port (pasting `http://gx10:9000` must find what runs there).
+    if let Some(port) = explicit_port
+        && seen.insert(port)
+    {
+        candidates.push((format!("http://{host}:{port}"), "auto".to_string()));
+    }
+    let probed = candidates.len();
+
+    let mut tools: Vec<DiscoveredTool> = futures_util::stream::iter(candidates)
+        .map(|(base, hint)| {
+            let client = client.clone();
+            async move {
+                tokio::time::timeout(CANDIDATE_TIMEOUT, probe_candidate(&client, &base, &hint))
+                    .await
+                    .unwrap_or_default()
+            }
+        })
+        .buffer_unordered(CONCURRENT_PROBES)
+        .collect::<Vec<Option<DiscoveredTool>>>()
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
     tools.sort_by(|a, b| a.base_url.cmp(&b.base_url));
 
     Ok(ScanReport {
@@ -574,6 +677,31 @@ mod tests {
         assert!(d.contains("24 GiB VRAM"), "{d}");
         // A version-less answer yields no detail (not reportable noise).
         assert_eq!(comfy_detail(&json!({"devices": []})), None);
+    }
+
+    #[test]
+    fn parses_host_scan_input() {
+        // Bare host name and IP.
+        assert_eq!(parse_host_input("gx10"), Some(("gx10".into(), None)));
+        assert_eq!(
+            parse_host_input("  192.168.2.64 "),
+            Some(("192.168.2.64".into(), None))
+        );
+        // Explicit port and a pasted URL (scheme/path dropped).
+        assert_eq!(
+            parse_host_input("gx10:8088"),
+            Some(("gx10".into(), Some(8088)))
+        );
+        assert_eq!(
+            parse_host_input("http://GX10:8088/tools/"),
+            Some(("gx10".into(), Some(8088)))
+        );
+        // Unusable input: empty, embedded whitespace, foreign scheme,
+        // out-of-range port.
+        assert_eq!(parse_host_input("  "), None);
+        assert_eq!(parse_host_input("gx 10"), None);
+        assert_eq!(parse_host_input("ftp://gx10"), None);
+        assert_eq!(parse_host_input("gx10:99999"), None);
     }
 
     #[test]

@@ -14,7 +14,7 @@
  * for the skills/agent layer (Phase 3).
  */
 import { browser } from '$app/env';
-import { scanTools, type DiscoveredTool } from '../ipc';
+import { scanHost as scanHostCommand, scanTools, type DiscoveredTool } from '../ipc';
 import { chat } from './chat.svelte';
 import { ui } from './ui.svelte';
 import { t } from '../i18n';
@@ -164,6 +164,13 @@ class ToolsStore {
 	scanning = $state(false);
 	lastScanAt = $state<number | null>(null);
 	lastProbed = $state<number | null>(null);
+	/** Results of the last host scan (session-only — registering a tool is
+	 *  what makes it persistent). */
+	hostResults = $state<DiscoveredTool[]>([]);
+	/** The host the current `hostResults` belong to (null = never scanned). */
+	hostScannedFor = $state<string | null>(null);
+	/** True while a host scan runs (drives the host-scan button). */
+	scanningHost = $state(false);
 	/** A scan requested while one was running — re-run after it finishes so
 	 *  a registration during an in-flight scan is never silently dropped
 	 *  (review finding). */
@@ -213,6 +220,26 @@ class ToolsStore {
 				this.scanPending = false;
 				void this.scan();
 			}
+		}
+	}
+
+	/** Scans one user-supplied host (name, IP, `host:port` or a pasted URL)
+	 *  for AI tools — the "tools on another machine" case (2026-12-07 user
+	 *  request). The Rust command validates the input and probes the
+	 *  well-known tool ports; failures surface as a status message and the
+	 *  previous results stay untouched. */
+	async scanHost(raw: string): Promise<void> {
+		const trimmed = raw.trim();
+		if (trimmed.length === 0 || this.scanningHost) return;
+		this.scanningHost = true;
+		try {
+			const report = await scanHostCommand(trimmed);
+			this.hostResults = report.tools;
+			this.hostScannedFor = trimmed;
+		} catch (err) {
+			ui.setStatus(String(err));
+		} finally {
+			this.scanningHost = false;
 		}
 	}
 

@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offline row (with last-seen stamp) replaces it when the tool dies. The
   manual registration form stays as the fallback for tools the scan cannot
   find on its own.
+- Tools panel: **host scan** — enter the name, IP, `host:port` or a pasted
+  URL of another computer and the scanner probes its well-known AI-tool
+  ports (plus the explicit port, if any) and lists everything it finds with
+  the same Register/Use actions. Tools on another machine — the common case
+  for GPU servers — are now discoverable without typing any URL by hand; the
+  security posture is unchanged (one user-named host, fixed port list, no
+  subnet sweep, no credentials, no redirects).
 
 ## [0.6.0] - 2026-12-07
 

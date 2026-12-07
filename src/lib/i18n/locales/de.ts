@@ -149,7 +149,15 @@ export default {
 	'tools.removed': '„{name}“ entfernt',
 	'tools.remove': 'Entfernen',
 	'tools.empty': 'Noch keine lokalen KI-Tools gefunden.',
-	'tools.emptyHint': 'Prüfung starten oder unten einen Endpunkt registrieren.',
+	'tools.emptyHint':
+		'Prüfung starten, einen anderen Computer prüfen oder unten einen Endpunkt registrieren.',
+	'tools.scanHost': 'Anderen Computer prüfen',
+	'tools.scanHostHint':
+		'Namen oder IP eines Rechners mit KI-Tools eingeben — auch eine eingefügte URL funktioniert. Die gängigen Tool-Ports werden geprüft und alles Gefundene wird gelistet; registrieren, was behalten werden soll.',
+	'tools.hostPlaceholder': 'Host oder IP — z. B. gx10 oder 192.168.2.64',
+	'tools.hostScan': 'Host prüfen',
+	'tools.hostFound': 'Gefunden auf {host}:',
+	'tools.hostNone': 'Keine KI-Tools auf {host} gefunden.',
 	'settings.general': 'Allgemein',
 	'settings.theme': 'Design',
 	'settings.theme.system': 'System',

@@ -60,9 +60,9 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
 - [ ] A local Ollama / llama.cpp / LM Studio, when running, is found on the
       localhost defaults: text row with Connected badge, model chips and a
       **Use in chat** button (llama.cpp rows also show its `n_ctx · slots` detail).
-- [ ] **ComfyUI** is found via a registered endpoint (e.g. `http://gx10:8188` —
-      it runs on gx10; the localhost default only matches a local instance):
-      row shows the detail line (version · device · VRAM) and a Generation tool tag.
+- [ ] **ComfyUI** is found via the host scan (`gx10`) or a registered endpoint
+      (the localhost default only matches a local instance): row shows the
+      detail line (version · device · VRAM) and a Generation tool tag.
 - [ ] **Imagination Studio** shows the access-key badge — the scanner sees its
       401 `access:"key"` reply. Note: the studio refuses hosts outside its
       allow list with a 403, so register it by IP (e.g. `http://192.168.2.64:7870`),
@@ -70,6 +70,18 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
 - [ ] Re-scan (button) picks up tools started/stopped since the last scan without
       an app restart; the status bar shows the spinner + "Scanning for local AI
       tools…" while it runs and clears after.
+
+### Host scan (added 2026-12-07)
+- [ ] **Scan another computer**: typing `gx10` and pressing "Scan host" probes
+      the well-known tool ports there and lists what it finds — llama.cpp with
+      model chips + **Use**, ComfyUI with detail row + Generation tag — under a
+      "Found on gx10:" header.
+- [ ] A pasted URL with an explicit port (`http://gx10:9000`-style) also gets
+      that port probed on top of the known list.
+- [ ] An unresolvable/typo'd host shows "No AI tools found on …" — no crash,
+      no stale rows, previous results are replaced only on success.
+- [ ] **Register** on a host-scan result row persists it: the button disappears,
+      a normal Rescan now finds the tool, and an offline row appears if it dies.
 
 ### Use & registration
 - [ ] **Use in chat** on a text tool creates the provider (name = tool name, model
@@ -84,9 +96,10 @@ running, and any ComfyUI / A1111 / Imagination Studio instance on the LAN.
       open" re-probes every minute while the panel is open.
 
 ### Privacy & security
-- [ ] Scanning contacts only the localhost defaults and registered URLs — no
-      subnet sweep, no external calls (the probed count stays small and matches
-      registrations).
+- [ ] Scanning contacts only the localhost defaults, registered URLs, and the
+      one host typed into the host-scan field — no subnet sweep, no external
+      calls (the probed count stays small and matches what was entered).
 - [ ] A dead/slow endpoint never stalls the scan (2 s connect / 4 s total per probe).
-- [ ] Registering a URL happens only through the explicit form (user-confirmed);
-      probes send no credentials and follow no redirects.
+- [ ] Persisting a tool happens only through user action — the Register button
+      on a discovered row or the explicit form; a host scan lists but never
+      persists. Probes send no credentials and follow no redirects.

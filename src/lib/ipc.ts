@@ -356,3 +356,11 @@ export interface ScanReport {
 export function scanTools(extraBases: string[]): Promise<ScanReport> {
 	return invoke<ScanReport>('scan_tools', { extraBases });
 }
+
+/** Scans ONE user-supplied host (name, IP, `host:port` or a pasted URL) for
+ *  AI tools: the well-known tool ports on that host are fingerprinted with
+ *  the same probes as the localhost scan. Results are listed for the user to
+ *  register — nothing is persisted by the scan itself. */
+export function scanHost(host: string): Promise<ScanReport> {
+	return invoke<ScanReport>('scan_host', { host });
+}

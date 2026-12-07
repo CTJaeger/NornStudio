@@ -11,6 +11,7 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
+import type { DiscoveredTool } from '../ipc';
 import { settings } from '../stores/settings.svelte';
 import {
 	flavorForTool,
@@ -38,6 +39,9 @@ $effect(() => {
 	const timer = setInterval(() => void tools.scan(), RESCAN_INTERVAL_MS);
 	return () => clearInterval(timer);
 });
+
+// -- host scan ---------------------------------------------------------------
+let hostInput = $state('');
 
 // -- registration form ------------------------------------------------------
 let regName = $state('');
@@ -96,6 +100,75 @@ function offlineBadge(reg: RegisteredTool): string {
 </script>
 
 <div class="tools">
+	<!-- One tool row — shared by the scan list and the host-scan results
+	     (2026-12-07: host scan lists what it found for one-click Register). -->
+	{#snippet toolRow(tool: DiscoveredTool)}
+		<div class="row">
+			<div class="row-main">
+				<div class="row-title">
+					<span class="name">{toolDisplayName(tool.tool)}</span>
+					<span class="badge connected">{t('tools.connected')}</span>
+					{#if tool.capability === 'image'}
+						<span class="badge">{t('tools.imageTool')}</span>
+					{/if}
+					{#if tool.auth_required}
+						<span class="badge auth">{t('tools.authRequired')}</span>
+					{/if}
+				</div>
+				<div class="url">{tool.base_url}</div>
+				{#if tool.detail}
+					<div class="detail">{tool.detail}</div>
+				{/if}
+				{#if tool.capability === 'text'}
+					<div class="models">
+						{#if tool.models.length > 0}
+							{#each tool.models.slice(0, 6) as model (model)}
+								<span class="chip">{model}</span>
+							{/each}
+							{#if tool.models.length > 6}
+								<span class="chip">+{tool.models.length - 6}</span>
+							{/if}
+						{:else}
+							<span class="muted">{t('tools.noModels')}</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
+			<div class="row-actions">
+				<!-- Registering a discovered tool persists it: the scan
+				     keeps probing it and an offline row (with last-seen)
+				     replaces it when the tool dies (user request
+				     2026-12-07). Hidden once it is in the list. -->
+				{#if !tools.isRegistered(tool.base_url)}
+					<button
+						class="keep"
+						onclick={() =>
+							tools.registerTool(
+								toolDisplayName(tool.tool),
+								tool.base_url,
+								flavorForTool(tool.tool)
+							)}
+					>
+						{t('tools.register')}
+					</button>
+				{/if}
+				{#if tool.capability === 'text'}
+					<!-- A text tool without models would create a provider
+					     with an empty model — the row already shows why the
+					     button is disabled (review finding). -->
+					<button
+						class="use"
+						disabled={tool.models.length === 0}
+						title={tool.models.length === 0 ? t('tools.noModels') : undefined}
+						onclick={() => tools.useTool(tool)}
+					>
+						{t('tools.use')}
+					</button>
+				{/if}
+			</div>
+		</div>
+	{/snippet}
+
 	<header class="head">
 		<div class="head-text">
 			<h1>{t('tools.title')}</h1>
@@ -108,70 +181,7 @@ function offlineBadge(reg: RegisteredTool): string {
 
 	<div class="list">
 		{#each tools.tools as tool (tool.base_url)}
-			<div class="row">
-				<div class="row-main">
-					<div class="row-title">
-						<span class="name">{toolDisplayName(tool.tool)}</span>
-						<span class="badge connected">{t('tools.connected')}</span>
-						{#if tool.capability === 'image'}
-							<span class="badge">{t('tools.imageTool')}</span>
-						{/if}
-						{#if tool.auth_required}
-							<span class="badge auth">{t('tools.authRequired')}</span>
-						{/if}
-					</div>
-					<div class="url">{tool.base_url}</div>
-					{#if tool.detail}
-						<div class="detail">{tool.detail}</div>
-					{/if}
-					{#if tool.capability === 'text'}
-						<div class="models">
-							{#if tool.models.length > 0}
-								{#each tool.models.slice(0, 6) as model (model)}
-									<span class="chip">{model}</span>
-								{/each}
-								{#if tool.models.length > 6}
-									<span class="chip">+{tool.models.length - 6}</span>
-								{/if}
-							{:else}
-								<span class="muted">{t('tools.noModels')}</span>
-							{/if}
-						</div>
-					{/if}
-				</div>
-				<div class="row-actions">
-					<!-- Registering a discovered tool persists it: the scan
-					     keeps probing it and an offline row (with last-seen)
-					     replaces it when the tool dies (user request
-					     2026-12-07). Hidden once it is in the list. -->
-					{#if !tools.isRegistered(tool.base_url)}
-						<button
-							class="keep"
-							onclick={() =>
-								tools.registerTool(
-									toolDisplayName(tool.tool),
-									tool.base_url,
-									flavorForTool(tool.tool)
-								)}
-						>
-							{t('tools.register')}
-						</button>
-					{/if}
-					{#if tool.capability === 'text'}
-						<!-- A text tool without models would create a provider
-						     with an empty model — the row already shows why the
-						     button is disabled (review finding). -->
-						<button
-							class="use"
-							disabled={tool.models.length === 0}
-							title={tool.models.length === 0 ? t('tools.noModels') : undefined}
-							onclick={() => tools.useTool(tool)}
-						>
-							{t('tools.use')}
-						</button>
-					{/if}
-				</div>
-			</div>
+			{@render toolRow(tool)}
 		{/each}
 
 		{#each tools.offlineRegistered as reg (reg.id)}
@@ -193,6 +203,41 @@ function offlineBadge(reg: RegisteredTool): string {
 			</p>
 		{/if}
 	</div>
+
+	<section class="hostscan">
+		<h2>{t('tools.scanHost')}</h2>
+		<p class="hint">{t('tools.scanHostHint')}</p>
+		<form
+			onsubmit={(e) => {
+				e.preventDefault();
+				void tools.scanHost(hostInput);
+			}}
+		>
+			<label class="field">
+				<input
+					type="text"
+					bind:value={hostInput}
+					placeholder={t('tools.hostPlaceholder')}
+					maxlength="256"
+				/>
+			</label>
+			<button type="submit" disabled={tools.scanningHost}>
+				{tools.scanningHost ? t('tools.scanning') : t('tools.hostScan')}
+			</button>
+		</form>
+		{#if tools.hostScannedFor !== null}
+			<p class="hint">
+				{tools.hostResults.length > 0
+					? t('tools.hostFound').replace('{host}', tools.hostScannedFor)
+					: t('tools.hostNone').replace('{host}', tools.hostScannedFor)}
+			</p>
+			{#each tools.hostResults as tool (tool.base_url)}
+				<div class="host-row">
+					{@render toolRow(tool)}
+				</div>
+			{/each}
+		{/if}
+	</section>
 
 	<section class="register">
 		<h2>{t('tools.register')}</h2>
@@ -358,16 +403,22 @@ function offlineBadge(reg: RegisteredTool): string {
 		font-size: 12px;
 		margin: 4px 0;
 	}
-	.register {
+	.register,
+	.hostscan {
 		border-top: 1px solid var(--border);
 		padding: 12px 16px;
 	}
-	.register h2 {
+	.register h2,
+	.hostscan h2 {
 		margin: 0 0 4px;
 		font-size: 13px;
 		font-weight: 600;
 	}
-	.register form {
+	.host-row {
+		margin-top: 8px;
+	}
+	.register form,
+	.hostscan form {
 		display: flex;
 		align-items: flex-end;
 		gap: 8px;
