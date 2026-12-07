@@ -12,6 +12,7 @@
 import { onMount } from 'svelte';
 import { t } from '../i18n';
 import { chat, providerModelsList } from '../stores/chat.svelte';
+import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages } from '../markdown';
@@ -30,7 +31,12 @@ function avatarName(msg: { role: string; provider?: string }): string {
 	if (msg.role === 'user') return 'user';
 	const id = msg.provider ?? chat.active?.providerId;
 	const p = chat.providers.find((x) => x.id === id);
-	return p ? providerIcon(p) : 'model';
+	if (!p) return 'model';
+	// Un-stamped providers (created before the flavor stamp existed) still
+	// get their dedicated icon: the tools store knows the flavor of every
+	// discovered/registered tool by URL, without waiting for a scan.
+	const flavor = p.tool_flavor ?? tools.flavorForProviderId(p.id);
+	return providerIcon({ kind: p.kind, tool_flavor: flavor });
 }
 
 let showProviders = $state(false);

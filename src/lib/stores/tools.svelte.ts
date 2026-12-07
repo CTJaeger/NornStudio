@@ -288,6 +288,25 @@ class ToolsStore {
 		}
 	}
 
+	/** Scanner flavor for a provider id, for icon lookups that must not wait
+	 *  for a scan: discovered tools first (this session's fingerprints), then
+	 *  the persisted registration list (the Register button stores the
+	 *  discovered flavor). Null when nothing matches — the caller falls back
+	 *  to the protocol-kind icon. */
+	flavorForProviderId(providerId: string): string | null {
+		for (const tool of this.tools) {
+			if (providerIdFor(tool.base_url) === providerId) return tool.tool;
+		}
+		for (const tool of this.hostResults) {
+			if (providerIdFor(tool.base_url) === providerId) return tool.tool;
+		}
+		for (const reg of this.registered) {
+			if (reg.flavor === 'auto') continue;
+			if (providerIdFor(reg.baseUrl) === providerId) return reg.flavor;
+		}
+		return null;
+	}
+
 	/** Validates and registers an endpoint. Returns true on success (the
 	 *  view clears its form); failures surface as a status message. A scan
 	 *  runs immediately so the row appears (or stays "not found") at once. */

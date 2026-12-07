@@ -129,7 +129,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat message avatars and the provider list now show a **per-tool icon**
   (a new llama.cpp head for llama.cpp providers, Ollama, LM Studio) instead
   of the generic protocol chip: "Use in chat" stamps the tool flavor on the
-  provider record, and a scan re-stamps existing tool providers by URL.
+  provider record, a scan re-stamps existing tool providers by URL, and
+  un-stamped providers fall back to the flavor of their discovered or
+  registered tool — no rescan needed to see the right icon.
+- The built-in image viewer gained a **Close** button that returns to the
+  view the image was opened from (previously the only way back was the
+  activity bar).
 - Local image references (`![alt](/path.png)` or a bare path) now render as
   thumbnail chips on **user messages too**, not only model replies — the
   chips open in the built-in viewer either way.

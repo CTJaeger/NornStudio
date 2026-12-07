@@ -18,6 +18,7 @@ import {
 } from '../stores/chat.svelte';
 import { probeServer, type ProviderKind } from '../ipc';
 import { ui } from '../stores/ui.svelte';
+import { tools } from '../stores/tools.svelte';
 import Icon from '../components/Icon.svelte';
 import { providerIcon } from '../icons';
 
@@ -433,7 +434,7 @@ function submitUnlock(): void {
 			{#each chat.providers as p (p.id)}
 				<li>
 					<div class="row-main">
-						<Icon name={providerIcon(p)} size={16} />
+						<Icon name={providerIcon({ kind: p.kind, tool_flavor: p.tool_flavor ?? tools.flavorForProviderId(p.id) })} size={16} />
 						<strong>{p.name}</strong>
 						<span class="badge">{t(`chat.kind.${p.kind}`)}</span>
 						<span class="model">{p.model}</span>

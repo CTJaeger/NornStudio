@@ -69,6 +69,10 @@ class UiStore {
 	private openSeq = 0;
 	/** Image currently shown in the viewer, if any. */
 	image = $state<ImageDoc | null>(null);
+	/** The main view shown before the viewer took over — its close button
+	 *  returns here (user report 2026-12-07: a chat thumbnail opened the
+	 *  viewer with no way back except the activity bar). */
+	imageReturnTo: string | null = null;
 
 	/**
 	 * Sets the footer status message. `kind` picks the styling: errors (the
@@ -120,10 +124,22 @@ class UiStore {
 			const url = URL.createObjectURL(new Blob([buf], { type: mimeForName(name) }));
 			if (this.image) URL.revokeObjectURL(this.image.url);
 			this.image = { path, name, url, size: buf.byteLength };
+			// Remember where we came from so the viewer's close button can go
+			// back (only when entering from another view — replacing an image
+			// already in the viewer keeps the current return target).
+			if (this.mainView !== 'core.imageviewer') this.imageReturnTo = this.mainView;
 			this.mainView = 'core.imageviewer';
 		} catch (err) {
 			this.setStatus(String(err));
 		}
+	}
+
+	/** Closes the built-in viewer and returns to the view that opened it. */
+	closeImage(): void {
+		if (this.image) URL.revokeObjectURL(this.image.url);
+		this.image = null;
+		this.mainView = this.imageReturnTo;
+		this.imageReturnTo = null;
 	}
 
 	get activeTab(): EditorTab | undefined {
