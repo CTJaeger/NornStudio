@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Tools panel: discovered rows carry a **Register** button — one click keeps a
+  found tool in the registration list, so later scans keep probing it and an
+  offline row (with last-seen stamp) replaces it when the tool dies. The
+  manual registration form stays as the fallback for tools the scan cannot
+  find on its own.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

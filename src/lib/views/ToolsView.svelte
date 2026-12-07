@@ -13,6 +13,7 @@ import { onMount } from 'svelte';
 import { t } from '../i18n';
 import { settings } from '../stores/settings.svelte';
 import {
+	flavorForTool,
 	toolDisplayName,
 	tools,
 	type RegisteredTool,
@@ -138,19 +139,38 @@ function offlineBadge(reg: RegisteredTool): string {
 						</div>
 					{/if}
 				</div>
-				{#if tool.capability === 'text'}
-					<!-- A text tool without models would create a provider
-					     with an empty model — the row already shows why the
-					     button is disabled (review finding). -->
-					<button
-						class="use"
-						disabled={tool.models.length === 0}
-						title={tool.models.length === 0 ? t('tools.noModels') : undefined}
-						onclick={() => tools.useTool(tool)}
-					>
-						{t('tools.use')}
-					</button>
-				{/if}
+				<div class="row-actions">
+					<!-- Registering a discovered tool persists it: the scan
+					     keeps probing it and an offline row (with last-seen)
+					     replaces it when the tool dies (user request
+					     2026-12-07). Hidden once it is in the list. -->
+					{#if !tools.isRegistered(tool.base_url)}
+						<button
+							class="keep"
+							onclick={() =>
+								tools.registerTool(
+									toolDisplayName(tool.tool),
+									tool.base_url,
+									flavorForTool(tool.tool)
+								)}
+						>
+							{t('tools.register')}
+						</button>
+					{/if}
+					{#if tool.capability === 'text'}
+						<!-- A text tool without models would create a provider
+						     with an empty model — the row already shows why the
+						     button is disabled (review finding). -->
+						<button
+							class="use"
+							disabled={tool.models.length === 0}
+							title={tool.models.length === 0 ? t('tools.noModels') : undefined}
+							onclick={() => tools.useTool(tool)}
+						>
+							{t('tools.use')}
+						</button>
+					{/if}
+				</div>
 			</div>
 		{/each}
 
@@ -321,7 +341,14 @@ function offlineBadge(reg: RegisteredTool): string {
 		font-size: 11px;
 		color: var(--fg-muted);
 	}
+	.row-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-shrink: 0;
+	}
 	.use,
+	.keep,
 	.remove {
 		flex-shrink: 0;
 		font-size: 12px;

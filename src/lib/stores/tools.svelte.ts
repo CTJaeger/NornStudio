@@ -117,6 +117,12 @@ function loadLastSeen(): Record<string, number> {
 	}
 }
 
+/** The declared flavor for a discovered tool id — the scanner's ids are a
+ *  subset of the flavors; anything unexpected registers as `auto`. */
+export function flavorForTool(toolId: string): ToolFlavor {
+	return FLAVORS.includes(toolId as ToolFlavor) ? (toolId as ToolFlavor) : 'auto';
+}
+
 /** Display name for a tool id — proper nouns stay literal, the generic
  *  label goes through i18n. */
 export function toolDisplayName(toolId: string): string {
@@ -215,6 +221,14 @@ class ToolsStore {
 	get offlineRegistered(): RegisteredTool[] {
 		const found = new Set(this.tools.map((tool) => tool.base_url));
 		return this.registered.filter((r) => !found.has(r.baseUrl));
+	}
+
+	/** True when a discovered base is already in the registration list — the
+	 *  row's Register button hides for it (both sides are canonicalized the
+	 *  same way, so a case-insensitive compare is enough). */
+	isRegistered(baseUrl: string): boolean {
+		const lower = baseUrl.toLowerCase();
+		return this.registered.some((r) => r.baseUrl.toLowerCase() === lower);
 	}
 
 	/** Validates and registers an endpoint. Returns true on success (the
