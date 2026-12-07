@@ -35,10 +35,48 @@ pub enum ProviderKind {
 }
 
 /// One chat turn exchanged with a model.
+///
+/// The tool fields are only ever populated INSIDE the Rust tool loop
+/// (commands/chat.rs): the frontend sends plain role/content messages, and
+/// each provider maps these to its own wire shape (OpenAI `tool_calls` /
+/// `tool` role, Anthropic `tool_use` / `tool_result` blocks).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// Assistant turn requesting tool calls; `None` for plain turns.
+    #[serde(default)]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    /// For `role: "tool"` results: the id of the call being answered.
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+}
+
+/// A tool call the model requested during a streamed turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// Raw JSON arguments, accumulated from the streamed fragments.
+    pub arguments: String,
+}
+
+/// One tool the model may call; each provider serializes it into its own
+/// wire shape (OpenAI `function`, Anthropic `input_schema`).
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema describing the arguments.
+    pub input_schema: serde_json::Value,
+}
+
+/// What one streamed completion produced: usage plus any tool calls the
+/// model requested (empty when it answered in plain text).
+#[derive(Debug, Clone, Default)]
+pub struct StreamOutcome {
+    pub usage: Option<Usage>,
+    pub tool_calls: Vec<ToolCall>,
 }
 
 /// Everything needed to reach a model, minus the secret.
@@ -96,6 +134,10 @@ pub struct Usage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatEvent {
     Delta { text: String },
+    /// The model requested a workspace file tool (shown live in the bubble).
+    ToolCall { name: String, arguments: String },
+    /// The tool finished; `detail` is a short human-readable outcome.
+    ToolResult { name: String, ok: bool, detail: String },
     Done { usage: Option<Usage> },
     Failed { message: String },
 }
@@ -159,16 +201,19 @@ pub async fn stream_chat(
     api_key: Option<&str>,
     messages: &[ChatMessage],
     system: Option<&str>,
+    tools: Option<&[ToolSpec]>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<StreamOutcome, String> {
     match config.kind {
         ProviderKind::OpenAiCompat => {
-            openai_compat::stream(config, api_key, messages, system, on_event).await
+            openai_compat::stream(config, api_key, messages, system, tools, on_event).await
         }
         ProviderKind::Anthropic => {
-            anthropic::stream(config, api_key, messages, system, on_event).await
+            anthropic::stream(config, api_key, messages, system, tools, on_event).await
         }
-        ProviderKind::Gemini => gemini::stream(config, api_key, messages, system, on_event).await,
+        ProviderKind::Gemini => {
+            gemini::stream(config, api_key, messages, system, tools, on_event).await
+        }
     }
 }
 

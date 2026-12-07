@@ -28,6 +28,16 @@ import { providerIcon } from '../icons';
  *  mid-chat does not repaint older bubbles. The
  *  provider's tool flavor picks a dedicated icon (llama.cpp head, Ollama)
  *  when it has one; the protocol kind is the fallback. */
+/** The path a file tool targets — the one-line log entry in the bubble. */
+function toolTarget(args: string): string {
+	try {
+		const v = JSON.parse(args) as Record<string, unknown>;
+		return typeof v.path === 'string' ? v.path : '';
+	} catch {
+		return '';
+	}
+}
+
 function avatarName(msg: { role: string; provider?: string }): string {
 	if (msg.role === 'user') return 'user';
 	const id = msg.provider ?? chat.active?.providerId;
@@ -251,6 +261,23 @@ function newChat(): void {
 				{/if}
 			</div>
 					<div class="body">
+						{#if msg.tools?.length}
+							<div class="tool-log">
+								{#each msg.tools as tool (tool)}
+									<div class="tool-line">
+										<span class="tool-name">{tool.name}</span>
+										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+										{#if tool.ok === true}
+											<span class="tool-ok">✓</span>
+										{:else if tool.ok === false}
+											<span class="tool-fail" title={tool.detail}>✕</span>
+										{:else}
+											<span class="tool-run">…</span>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						{/if}
 						{#if msg.role === 'assistant' || msg.compacted}
 							{@const html = renderMarkdown(msg.content)}
 							{@html html}
@@ -290,6 +317,23 @@ function newChat(): void {
 						     visible while it streams. -->
 						{#if chat.streaming.mode === 'compact'}
 							<p class="compacting">{t('chat.status.compacting')}</p>
+						{/if}
+						{#if chat.streaming.tools.length}
+							<div class="tool-log">
+								{#each chat.streaming.tools as tool (tool)}
+									<div class="tool-line">
+										<span class="tool-name">{tool.name}</span>
+										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+										{#if tool.ok === true}
+											<span class="tool-ok">✓</span>
+										{:else if tool.ok === false}
+											<span class="tool-fail" title={tool.detail}>✕</span>
+										{:else}
+											<span class="tool-run">…</span>
+										{/if}
+									</div>
+								{/each}
+							</div>
 						{/if}
 						{@html renderMarkdown(chat.streaming.text)}
 						<span class="cursor">▍</span>
@@ -649,6 +693,34 @@ function newChat(): void {
 		gap: 8px;
 		flex-wrap: wrap;
 		margin-top: 8px;
+	}
+	.tool-log {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		margin: 2px 0 6px;
+		font-family: monospace;
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.tool-line {
+		display: flex;
+		gap: 6px;
+		align-items: baseline;
+	}
+	.tool-name {
+		color: var(--fg);
+	}
+	.tool-arg {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tool-ok {
+		color: var(--fg-success);
+	}
+	.tool-fail {
+		color: var(--fg-error);
 	}
 	.failed {
 		color: var(--fg-error);

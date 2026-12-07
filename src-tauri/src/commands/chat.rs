@@ -15,8 +15,13 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
 use crate::commands::keys;
+use crate::commands::file_tools;
 use crate::commands::rules::{self, ChatRulesRequest};
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
+
+/// Tool-loop bound: a turn that keeps requesting tools after this many
+/// rounds ends with whatever text it has (runaway loops burn slots).
+const MAX_TOOL_ROUNDS: u32 = 8;
 
 /// Shared state for in-flight streams and cancellation handles.
 #[derive(Default)]
@@ -64,13 +69,31 @@ pub fn governor_cap(slots_total: Option<u32>) -> Option<u32> {
     slots_total.map(|total| ((total as f64) * 0.75).floor().max(1.0) as u32)
 }
 
+/// One-line outcome for a tool-result event (UI log, not the model feed).
+fn short_detail(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let one_line = text.replace('\n', " ");
+    if one_line.chars().count() <= MAX_CHARS {
+        return one_line;
+    }
+    let mut capped: String = one_line.chars().take(MAX_CHARS).collect();
+    capped.push('…');
+    capped
+}
+
 /// Streams a chat turn. Emits `chat://<channel>` events:
-/// `{type:"delta",text}` per token, `{type:"done",usage}`, `{type:"failed",message}`.
+/// `{type:"delta",text}` per token, `{type:"done",usage}`, `{type:"failed",message}`,
+/// and while a workspace is open `{type:"tool_call"}`/`{type:"tool_result"}`
+/// around every workspace file tool the model requests.
 ///
 /// `rules` (Phase 1e) selects the rule scopes to assemble into the system
 /// section for this turn; loading happens here — inside Rust — so rule files
 /// are only ever read from the configured scopes (global config dir, the
 /// opened workspace root), never from arbitrary frontend-supplied paths.
+///
+/// `workspace_root` enables the workspace file tools (read/write/list inside
+/// the opened folder) and the tool loop that feeds results back; Gemini has
+/// no tool wire shape yet, so it always answers in plain text.
 #[tauri::command]
 pub async fn chat_stream(
     app: tauri::AppHandle,
@@ -79,6 +102,7 @@ pub async fn chat_stream(
     config: ProviderConfig,
     messages: Vec<ChatMessage>,
     rules: Option<ChatRulesRequest>,
+    workspace_root: Option<String>,
 ) -> Result<(), String> {
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
@@ -149,16 +173,71 @@ pub async fn chat_stream(
                 }
                 None => None,
             };
-            providers::stream_chat(
-                &config,
-                api_key.as_deref(),
-                &messages,
-                system.as_deref(),
-                &|event| {
-                    let _ = app_for_task.emit(&emit_channel, &event);
-                },
-            )
-            .await
+            // Tool loop: with a workspace open, the model may request file
+            // tools; each round's results are fed back until it answers in
+            // plain text (or the round bound hits). `Done` is emitted HERE,
+            // once per turn — not per round — so the frontend finalizes only
+            // when the whole turn (including tool rounds) is complete.
+            let tools_enabled = workspace_root.is_some()
+                && matches!(
+                    config.kind,
+                    providers::ProviderKind::OpenAiCompat | providers::ProviderKind::Anthropic
+                );
+            let emit = |event: ChatEvent| {
+                let _ = app_for_task.emit(&emit_channel, &event);
+            };
+            let mut history = messages;
+            // Assigned on every loop iteration before any exit reads it.
+            let mut usage;
+            let mut rounds = 0u32;
+            loop {
+                let specs = tools_enabled.then(file_tools::tool_specs);
+                let outcome = providers::stream_chat(
+                    &config,
+                    api_key.as_deref(),
+                    &history,
+                    system.as_deref(),
+                    specs.as_deref(),
+                    &emit,
+                )
+                .await?;
+                usage = outcome.usage;
+                if !tools_enabled || outcome.tool_calls.is_empty() || rounds >= MAX_TOOL_ROUNDS {
+                    break;
+                }
+                rounds += 1;
+                history.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: String::new(),
+                    tool_calls: Some(outcome.tool_calls.clone()),
+                    tool_call_id: None,
+                });
+                let root = std::path::PathBuf::from(workspace_root.clone().unwrap_or_default());
+                for call in &outcome.tool_calls {
+                    emit(ChatEvent::ToolCall {
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                    });
+                    let result = file_tools::execute(&call.name, &call.arguments, &root);
+                    let (ok, detail) = match &result {
+                        Ok(text) => (true, short_detail(text)),
+                        Err(e) => (false, short_detail(e)),
+                    };
+                    emit(ChatEvent::ToolResult {
+                        name: call.name.clone(),
+                        ok,
+                        detail,
+                    });
+                    history.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: result.unwrap_or_else(|e| format!("error: {e}")),
+                        tool_calls: None,
+                        tool_call_id: Some(call.id.clone()),
+                    });
+                }
+            }
+            emit(ChatEvent::Done { usage });
+            Ok(())
         }
         .await;
 

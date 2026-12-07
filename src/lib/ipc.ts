@@ -141,6 +141,8 @@ export interface Usage {
 /** Streamed chat event (mirrors Rust `ChatEvent`, tagged by `type`). */
 export type ChatEvent =
 	| { type: 'delta'; text: string }
+	| { type: 'tool_call'; name: string; arguments: string }
+	| { type: 'tool_result'; name: string; ok: boolean; detail: string }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
 
@@ -201,14 +203,18 @@ export function connectSubscription(providerId: string): Promise<void> {
 
 /** Starts a streaming chat turn; events arrive on `chat://<channel>`.
  *  `rules` (Phase 1e) selects which rule scopes Rust assembles into the
- *  system section for this turn; null sends no rules at all. */
+ *  system section for this turn; null sends no rules at all.
+ *  `workspaceRoot` (the opened folder, if any) enables the workspace file
+ *  tools: the model may read/write/list files there instead of pasting code
+ *  into the conversation. */
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
 	messages: ChatMessage[],
-	rules: ChatRulesRequest | null
+	rules: ChatRulesRequest | null,
+	workspaceRoot: string | null
 ): Promise<void> {
-	return invoke<void>('chat_stream', { channel, config, messages, rules });
+	return invoke<void>('chat_stream', { channel, config, messages, rules, workspaceRoot });
 }
 
 /** Aborts the running stream for a channel; partial text stays as final. */

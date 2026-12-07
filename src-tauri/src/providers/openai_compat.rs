@@ -3,7 +3,44 @@
 //! Covers OpenAI proper, Ollama `/v1`, llama.cpp server, LM Studio and any
 //! other endpoint speaking the OpenAI wire protocol.
 
-use super::{ChatEvent, ChatMessage, ProviderConfig, sse::SseReader};
+use super::{ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec, sse::SseReader};
+
+/// One tool call accumulating its streamed argument fragments.
+struct PendingToolCall {
+    id: Option<String>,
+    name: String,
+    arguments: String,
+}
+
+/// Maps one internal message to the OpenAI wire shape (the internal
+/// `ChatMessage` fields are protocol-neutral; only this function knows the
+/// OpenAI spelling of tool calls and tool results).
+fn wire_message(m: &ChatMessage) -> serde_json::Value {
+    use serde_json::json;
+    if m.role == "tool" {
+        return json!({
+            "role": "tool",
+            "tool_call_id": m.tool_call_id,
+            "content": m.content,
+        });
+    }
+    let mut value = json!({ "role": m.role, "content": m.content });
+    if let Some(calls) = &m.tool_calls {
+        value["tool_calls"] = serde_json::Value::Array(
+            calls
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "type": "function",
+                        "function": { "name": c.name, "arguments": c.arguments },
+                    })
+                })
+                .collect(),
+        );
+    }
+    value
+}
 
 fn base(config: &ProviderConfig) -> String {
     config
@@ -86,15 +123,16 @@ fn is_reasoning_generation_model(model: &str) -> bool {
     GPT_REASONING_PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
-/// Streams a chat completion; emits Delta events per token and one Done with
-/// the final usage (backends that report it).
+/// Streams a chat completion; emits Delta events per token. The caller owns
+/// the `Done` event (a tool-loop turn streams several completions).
 pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
     system: Option<&str>,
+    tools: Option<&[ToolSpec]>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<StreamOutcome, String> {
     let client = client()?;
     // Rules (Phase 1e) ride as a leading system-style message. The role name
     // differs across the family: reasoning-era OpenAI
@@ -112,25 +150,40 @@ pub async fn stream(
     // Serialize the history once and prepend the rules entry, instead of
     // cloning every message into an intermediate Vec (the clone doubled
     // transient allocation on long conversations). Going through
-    // `ChatMessage::Serialize` keeps the wire shape from drifting.
-    let mut message_values = match serde_json::to_value(messages) {
-        Ok(serde_json::Value::Array(arr)) => arr,
-        Ok(_) => return Err("message history did not serialize to an array".to_string()),
-        Err(e) => return Err(format!("cannot serialize message history: {e}")),
-    };
+    // `wire_message` keeps the wire shape (tool calls, tool results) from
+    // drifting per call site.
+    let mut message_values: Vec<serde_json::Value> =
+        messages.iter().map(wire_message).collect();
     if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
         message_values.insert(
             0,
             serde_json::json!({ "role": system_role, "content": rules }),
         );
     }
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": message_values,
         "stream": true,
         // Ask for token usage in the final chunk where the backend supports it.
         "stream_options": { "include_usage": true },
     });
+    if let Some(specs) = tools.filter(|t| !t.is_empty()) {
+        body["tools"] = serde_json::Value::Array(
+            specs
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema,
+                        },
+                    })
+                })
+                .collect(),
+        );
+    }
 
     let mut request = client
         .post(format!("{}/chat/completions", base(config)))
@@ -155,6 +208,7 @@ pub async fn stream(
     let mut stream = response.bytes_stream();
     let mut reader = SseReader::new();
     let mut usage = None;
+    let mut pending: Vec<PendingToolCall> = Vec::new();
 
     use futures_util::StreamExt;
     // `[DONE]` ends the stream even if the server keeps the connection open;
@@ -179,21 +233,56 @@ pub async fn stream(
                     output_tokens: u.get("completion_tokens").and_then(|v| v.as_u64()),
                 });
             }
-            if let Some(text) = value
+            let delta = value
                 .get("choices")
                 .and_then(|c| c.get(0))
-                .and_then(|c| c.get("delta"))
-                .and_then(|d| d.get("content"))
-                .and_then(|v| v.as_str())
-            {
+                .and_then(|c| c.get("delta"));
+            if let Some(text) = delta.and_then(|d| d.get("content")).and_then(|v| v.as_str()) {
                 on_event(ChatEvent::Delta {
                     text: text.to_string(),
                 });
             }
+            // Tool calls arrive as indexed fragments: id and name once, the
+            // JSON arguments in several pieces. Accumulate by index.
+            if let Some(calls) = delta.and_then(|d| d.get("tool_calls")).and_then(|v| v.as_array())
+            {
+                for call in calls {
+                    let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    while pending.len() <= idx {
+                        pending.push(PendingToolCall {
+                            id: None,
+                            name: String::new(),
+                            arguments: String::new(),
+                        });
+                    }
+                    let slot = &mut pending[idx];
+                    if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                        slot.id = Some(id.to_string());
+                    }
+                    let function = call.get("function");
+                    if let Some(name) = function.and_then(|f| f.get("name")).and_then(|v| v.as_str())
+                    {
+                        slot.name = name.to_string();
+                    }
+                    if let Some(args) =
+                        function.and_then(|f| f.get("arguments")).and_then(|v| v.as_str())
+                    {
+                        slot.arguments.push_str(args);
+                    }
+                }
+            }
         }
     }
-    on_event(ChatEvent::Done { usage });
-    Ok(())
+    let tool_calls = pending
+        .into_iter()
+        .filter(|p| p.id.is_some() && !p.name.is_empty())
+        .map(|p| ToolCall {
+            id: p.id.unwrap_or_default(),
+            name: p.name,
+            arguments: p.arguments,
+        })
+        .collect();
+    Ok(StreamOutcome { usage, tool_calls })
 }
 
 /// Lists model ids (`GET /models`). Also used as the connection health check.

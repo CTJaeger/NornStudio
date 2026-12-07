@@ -1,8 +1,51 @@
 //! Anthropic Messages API (streaming SSE).
 
 use super::{
-    ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, error_message, sse::SseReader,
+    ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, StreamOutcome, ToolCall, ToolSpec,
+    error_message, sse::SseReader,
 };
+
+/// Maps one internal message to the Anthropic wire shape: tool calls become
+/// `tool_use` content blocks on the assistant turn, tool results become
+/// `tool_result` blocks in a user turn.
+fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut out = Vec::new();
+    for m in messages {
+        if m.role == "tool" {
+            out.push(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id,
+                    "content": m.content,
+                }],
+            }));
+            continue;
+        }
+        let mut blocks = Vec::new();
+        if !m.content.trim().is_empty() {
+            blocks.push(json!({ "type": "text", "text": m.content }));
+        }
+        if let Some(calls) = &m.tool_calls {
+            for c in calls {
+                let input: Value =
+                    serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({}));
+                blocks.push(json!({
+                    "type": "tool_use",
+                    "id": c.id,
+                    "name": c.name,
+                    "input": input,
+                }));
+            }
+        }
+        if blocks.is_empty() {
+            blocks.push(json!({ "type": "text", "text": "" }));
+        }
+        out.push(json!({ "role": m.role, "content": blocks }));
+    }
+    out
+}
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -64,21 +107,38 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client init failed: {e}"))
 }
 
+/// Streams a chat completion; emits Delta events per token. The caller owns
+/// the `Done` event (a tool-loop turn streams several completions).
 pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
     system: Option<&str>,
+    tools: Option<&[ToolSpec]>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<StreamOutcome, String> {
     let key = api_key.ok_or("Anthropic provider requires an API key")?;
     let client = client()?;
     let mut body = serde_json::json!({
         "model": config.model,
         "max_tokens": 8192,
-        "messages": messages,
+        "messages": wire_messages(messages),
         "stream": true,
     });
+    if let Some(specs) = tools.filter(|t| !t.is_empty()) {
+        body["tools"] = serde_json::Value::Array(
+            specs
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": t.input_schema,
+                    })
+                })
+                .collect(),
+        );
+    }
     // System content is a block list: the billing block stays FIRST (the
     // subscription gate only accepts it in that position), then the
     // assembled rules text (Phase 1e). API-key turns without rules send no
@@ -140,6 +200,10 @@ pub async fn stream(
     let mut stream = response.bytes_stream();
     let mut reader = SseReader::new();
     let mut usage = super::Usage::default();
+    // Tool-use blocks accumulate here: (id, name, arguments JSON). The index
+    // tracks the block currently receiving input_json_delta fragments.
+    let mut tools_acc: Vec<(String, String, String)> = Vec::new();
+    let mut current: Option<usize> = None;
 
     use futures_util::StreamExt;
     loop {
@@ -154,9 +218,39 @@ pub async fn stream(
                 continue;
             };
             match value.get("type").and_then(|t| t.as_str()) {
+                Some("content_block_start") => {
+                    let block = value.get("content_block");
+                    if block.and_then(|b| b.get("type")).and_then(|v| v.as_str())
+                        == Some("tool_use")
+                    {
+                        tools_acc.push((
+                            block
+                                .and_then(|b| b.get("id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                            block
+                                .and_then(|b| b.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                            String::new(),
+                        ));
+                        current = Some(tools_acc.len() - 1);
+                    }
+                }
                 Some("content_block_delta") => {
-                    if let Some(text) = value
-                        .get("delta")
+                    let delta = value.get("delta");
+                    if delta.and_then(|d| d.get("type")).and_then(|v| v.as_str())
+                        == Some("input_json_delta")
+                        && let Some(idx) = current
+                        && let Some(part) = delta
+                            .and_then(|d| d.get("partial_json"))
+                            .and_then(|v| v.as_str())
+                    {
+                        tools_acc[idx].2.push_str(part);
+                    }
+                    if let Some(text) = delta
                         .and_then(|d| d.get("text"))
                         .and_then(|v| v.as_str())
                     {
@@ -187,8 +281,19 @@ pub async fn stream(
             }
         }
     }
-    on_event(ChatEvent::Done { usage: Some(usage) });
-    Ok(())
+    let tool_calls = tools_acc
+        .into_iter()
+        .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
+        .map(|(id, name, arguments)| ToolCall {
+            id,
+            name,
+            arguments,
+        })
+        .collect();
+    Ok(StreamOutcome {
+        usage: Some(usage),
+        tool_calls,
+    })
 }
 
 pub async fn list_models(

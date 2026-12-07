@@ -77,6 +77,19 @@ export interface ChatMsg {
 	 *  is NEVER sent to the model — every history/estimate/keep-budget site
 	 *  filters these out. */
 	superseded?: boolean;
+	/** Workspace file tool runs this turn produced (shown as a log line per
+	 *  call: name, target path, outcome). */
+	tools?: ToolActivity[];
+}
+
+/** One workspace file tool run inside a turn. */
+export interface ToolActivity {
+	name: string;
+	/** Raw JSON arguments as the model sent them. */
+	arguments: string;
+	/** Undefined while the tool is still running. */
+	ok?: boolean;
+	detail?: string;
 }
 
 /** A persisted conversation. */
@@ -323,6 +336,8 @@ class ChatStore {
 		/** Chars of the history sent this turn — the calibration anchor for
 		 *  the token estimate once the backend reports input_tokens. */
 		historyChars: number;
+		/** Workspace tool runs so far this turn (live log in the bubble). */
+		tools: ToolActivity[];
 	} | null>(null);
 
 	/** A send is in flight but has not claimed `streaming` yet (the status await
@@ -860,7 +875,8 @@ class ChatStore {
 				text: '',
 				providerId: provider.id,
 				mode: 'turn',
-				historyChars
+				historyChars,
+				tools: []
 			};
 			// Name the operation in the status bar for the whole stream;
 			// closeStream() retires it on every exit.
@@ -874,18 +890,39 @@ class ChatStore {
 						case 'delta':
 							state.text += event.payload.text;
 							break;
+						case 'tool_call':
+							state.tools.push({
+								name: event.payload.name,
+								arguments: event.payload.arguments
+							});
+							break;
+						case 'tool_result': {
+							// Match the oldest still-running entry with this name:
+							// one round can call the same tool several times.
+							const result = event.payload;
+							const pending = state.tools.find(
+								(t) => t.name === result.name && t.ok === undefined
+							);
+							if (pending) {
+								pending.ok = result.ok;
+								pending.detail = result.detail;
+							}
+							break;
+						}
 						case 'done': {
 							const text = state.text;
 							const chars = state.historyChars;
+							const tools = state.tools;
 							this.closeStream();
-							this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars);
+							this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools);
 							break;
 						}
 						case 'failed': {
 							const text = state.text;
 							const chars = state.historyChars;
+							const tools = state.tools;
 							this.closeStream();
-							this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars);
+							this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools);
 							break;
 						}
 					}
@@ -919,10 +956,13 @@ class ChatStore {
 				// entirely, so "disable all rules" costs no file I/O per turn.
 				const allOff =
 					!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
-				await chatStream(channel, { ...provider, model }, history, allOff ? null : {
-					project_root: ui.workspacePath,
-					enabled: rules.enabled
-				});
+				await chatStream(
+					channel,
+					{ ...provider, model },
+					history,
+					allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
+					ui.workspacePath
+				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second
 				// cancel actually reaches it — the pre-invoke guard cannot cover
@@ -1006,11 +1046,14 @@ class ChatStore {
 		text: string,
 		usage: Usage | null,
 		failure?: string,
-		historyChars?: number
+		historyChars?: number,
+		tools?: ToolActivity[]
 	): void {
 		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
-			i === assistantIndex ? { ...m, content: text, failed: failure } : m
+			i === assistantIndex
+				? { ...m, content: text, failed: failure, ...(tools?.length ? { tools } : {}) }
+				: m
 		);
 		conv.usage = usage ?? conv.usage;
 		if (usage?.input_tokens != null && historyChars !== undefined) {
@@ -1267,7 +1310,8 @@ class ChatStore {
 			text: '',
 			providerId: provider.id,
 			mode: 'compact',
-			historyChars: 0
+			historyChars: 0,
+			tools: []
 		};
 		// Name the operation in the status bar from the moment the summary turn
 		// starts; closeStream() retires it on every exit.
@@ -1349,7 +1393,9 @@ class ChatStore {
 				channel,
 				{ ...provider, model },
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
-				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled }
+				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
+				// No file tools in a compaction turn: the summary never writes.
+				null
 			);
 			// Stop may have landed while the invoke was in flight: the backend task
 			// is spawned by now, so a second cancel actually reaches it.

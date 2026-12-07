@@ -29,13 +29,18 @@ fn gemini_role(role: &str) -> &'static str {
     }
 }
 
+/// Streams a chat completion; emits Delta events per token. Gemini's
+/// function-calling wire shape is NOT wired up yet: `tools` is accepted for
+/// the shared signature and ignored, so a tool-loop turn simply gets plain
+/// text back from Gemini.
 pub async fn stream(
     config: &ProviderConfig,
     api_key: Option<&str>,
     messages: &[ChatMessage],
     system: Option<&str>,
+    _tools: Option<&[super::ToolSpec]>,
     on_event: &(dyn Fn(ChatEvent) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<super::StreamOutcome, String> {
     let key = api_key.ok_or("Gemini provider requires an API key")?;
     let client = client()?;
     let contents: Vec<serde_json::Value> = messages
@@ -111,8 +116,10 @@ pub async fn stream(
             }
         }
     }
-    on_event(ChatEvent::Done { usage });
-    Ok(())
+    Ok(super::StreamOutcome {
+        usage,
+        tool_calls: Vec::new(),
+    })
 }
 
 pub async fn list_models(
