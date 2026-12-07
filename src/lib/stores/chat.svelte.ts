@@ -792,6 +792,9 @@ class ChatStore {
 				mode: 'turn',
 				historyChars
 			};
+			// Name the operation in the status bar for the whole stream;
+			// closeStream() retires it on every exit (user request 2026-12-06).
+			ui.setActivity('chat', t('chat.status.generating'));
 
 			try {
 				this.unlisten = await listen<ChatEvent>(`chat://${channel}`, (event) => {
@@ -938,6 +941,11 @@ class ChatStore {
 		const un = this.unlisten;
 		this.unlisten = null;
 		this.streaming = null;
+		// Single teardown point for BOTH stream kinds (compaction + turn): the
+		// status-bar "working" signal is cleared here, so every exit path —
+		// done, failed, Stop, invoke error — retires it. No path can leave a
+		// stuck indicator (user request 2026-12-06).
+		ui.setActivity('chat', null);
 		void un?.();
 	}
 
@@ -1237,6 +1245,9 @@ class ChatStore {
 			mode: 'compact',
 			historyChars: 0
 		};
+		// Name the operation in the status bar from the moment the summary turn
+		// starts; closeStream() retires it on every exit (user request 2026-12-06).
+		ui.setActivity('chat', t('chat.status.compacting'));
 		this.error = null;
 		this.errorPersistent = false;
 		let compacted = false;

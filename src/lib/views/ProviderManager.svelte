@@ -17,6 +17,7 @@ import {
 	type Provider
 } from '../stores/chat.svelte';
 import { probeServer, type ProviderKind } from '../ipc';
+import { ui } from '../stores/ui.svelte';
 import Icon from '../components/Icon.svelte';
 import { providerIconName } from '../icons';
 
@@ -180,6 +181,10 @@ function remove(p: Provider): void {
 async function test(p: Provider): Promise<void> {
 	testResult = { id: p.id, ok: false, text: t('chat.testing') };
 	testingIds = [...testingIds, p.id];
+	// Status-bar "working" signal naming the provider under test; the finally
+	// below retires it on every exit (success, failure, throw) — and several
+	// tests can run at once, each with its own id (user request 2026-12-06).
+	ui.setActivity(`test:${p.id}`, t('chat.status.testing').replace('{name}', p.name));
 	try {
 		// The model list and the local-server probe are independent: run
 		// them together instead of two sequential awaits (review finding —
@@ -281,6 +286,7 @@ async function test(p: Provider): Promise<void> {
 		// running (testingIds is a list), and clearing the whole flag there
 		// would re-enable its Edit button mid-probe (review finding).
 		testingIds = testingIds.filter((id) => id !== p.id);
+		ui.setActivity(`test:${p.id}`, null);
 	}
 }
 

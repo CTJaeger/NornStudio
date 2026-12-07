@@ -75,6 +75,8 @@ export default {
 	'chat.status.compact': 'Context near the limit — auto-compaction is off for this chat',
 	'chat.status.compactAuto': 'Context near the limit — compacting before the next reply',
 	'chat.status.compacting': 'Compacting context…',
+	'chat.status.generating': 'Generating response…',
+	'chat.status.testing': 'Testing {name}…',
 	'chat.status.windowUnknown': 'window unknown',
 	'chat.status.windowUnknownHint': 'No context window is known for this provider/model — auto-compaction is inactive. Set an override on the provider record (it applies to every model, per-conversation picks included), or test the connection to detect the server\'s window for the provider\'s model.',
 	'chat.status.autoCompact': 'Auto-compact',

@@ -119,12 +119,12 @@ them in **Settings → Modules**.
         slots**, leaving headroom so other processes can run in parallel
       - [x] **status strip under the chat**: active model, slot usage (in-flight/total),
         governor cap, context estimate vs. window and the auto-compaction controls
-- [ ] **Always-visible activity status** (user request 2026-12-06): a long
+- [x] **Always-visible activity status** (user request 2026-12-06): a long
       operation must never look like a freeze — while anything runs (provider
       probe/test, compaction, streaming, later agent tasks) the app shows a
       persistent "working" signal naming what is happening (status-bar
       indicator + the strip), cleared when it finishes; generalises the
-      Phase 3 running-agents note to every operation
+      Phase 3 running-agents note to every operation (0.5.0, 2026-12-07)
 - [x] Claude **subscription connect** button: `claude setup-token` flow driven
       from the provider manager, token stored in Rust (keyring/vault), presence
       badge; manual token entry stays as fallback (0.3.0, 2026-12-06)

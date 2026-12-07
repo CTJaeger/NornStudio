@@ -75,6 +75,8 @@ export default {
 	'chat.status.compact': 'Kontext am Limit — Auto-Kompaktierung ist für diesen Chat aus',
 	'chat.status.compactAuto': 'Kontext am Limit — wird vor der nächsten Antwort kompaktiert',
 	'chat.status.compacting': 'Kompaktiere Kontext…',
+	'chat.status.generating': 'Generiere Antwort…',
+	'chat.status.testing': 'Teste {name}…',
 	'chat.status.windowUnknown': 'Fenster unbekannt',
 	'chat.status.windowUnknownHint': 'Für diesen Anbieter/dieses Modell ist kein Kontextfenster bekannt — Auto-Kompaktierung ist inaktiv. Hinterlege eine manuelle Größe beim Anbieter (gilt für alle Modelle, auch pro Chat gewählt) oder prüfe die Verbindung, um das Serverfenster für das Modell des Anbieters zu erkennen.',
 	'chat.status.autoCompact': 'Auto-Kompakt',

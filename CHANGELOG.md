@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it on the provider record when unset (Ollama exposes no slot count — the
   manual field remains the override there). Detected values are reported in
   the test result, never cached silently.
+- **Always-visible activity status** (user request 2026-12-06): a status-bar
+  "working" signal — spinner plus a label naming the operation — shows while a
+  provider connection test, context compaction, or response generation runs, so
+  a long operation never looks like a freeze. Overlapping operations are listed
+  together, and the signal is cleared from the single stream-teardown point, so
+  no exit path can leave it stuck.
 
 ### Changed
 

@@ -192,6 +192,15 @@ const sidebars = $derived(sidebarModules());
 
 	<footer class="statusbar">
 		<span>{ui.workspacePath ?? t('shell.noFolder')}</span>
+		{#if ui.activities.length > 0}
+			<!-- "Working" signal (user request 2026-12-06): a long operation must
+			     never look like a freeze. Names what is running (compaction,
+			     streaming, provider test); several can run at once. -->
+			<span class="status-activity">
+				<span class="activity-spinner" aria-hidden="true"></span>
+				<span class="activity-label">{ui.activities.map((a) => a.label).join(' · ')}</span>
+			</span>
+		{/if}
 		{#if ui.statusMessage}
 			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'}>{ui.statusMessage}</span>
 		{/if}
@@ -304,6 +313,37 @@ const sidebars = $derived(sidebarModules());
 		color: var(--fg-success);
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.status-activity {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		color: var(--fg-muted);
+		min-width: 0;
+	}
+	.activity-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.activity-spinner {
+		width: 10px;
+		height: 10px;
+		flex-shrink: 0;
+		border: 2px solid var(--border);
+		border-top-color: var(--accent);
+		border-radius: 50%;
+		animation: activity-spin 0.8s linear infinite;
+	}
+	@keyframes activity-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.activity-spinner {
+			animation: none;
+		}
 	}
 	.spacer {
 		flex: 1;

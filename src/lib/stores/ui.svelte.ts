@@ -58,6 +58,11 @@ class UiStore {
 	statusKind = $state<'error' | 'ok'>('error');
 	/** Auto-clear timer for a transient 'ok' status message. */
 	private statusTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Active long-running operations, each with a stable id and the label the
+	 *  status bar shows. Non-empty = the app is working; the bar names them so a
+	 *  long operation never looks like a freeze (user request 2026-12-06). The
+	 *  array is reassigned (not mutated) so Svelte observes every change. */
+	activities = $state<{ id: string; label: string }[]>([]);
 	/** In-flight file reads, keyed by path (duplicate-open guard). */
 	private opening = new Map<string, Promise<void>>();
 	/** Monotonic request counter so the latest open click wins (C2). */
@@ -85,6 +90,22 @@ class UiStore {
 				this.statusKind = 'error';
 				this.statusTimer = null;
 			}, OK_STATUS_MS);
+		}
+	}
+
+	/**
+	 * Marks an operation running (`label` names it in the status bar) or clears
+	 * it (label null). The id matches the set/clear pair, so an operation only
+	 * removes its own entry; several can run at once and are shown together.
+	 * Callers must clear in a `finally` so no path leaves a stuck "working"
+	 * signal (user request 2026-12-06: a long operation must never look like a
+	 * freeze).
+	 */
+	setActivity(id: string, label: string | null): void {
+		if (label === null) {
+			this.activities = this.activities.filter((a) => a.id !== id);
+		} else {
+			this.activities = [...this.activities.filter((a) => a.id !== id), { id, label }];
 		}
 	}
 
