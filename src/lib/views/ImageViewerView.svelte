@@ -27,8 +27,7 @@ function zoomBy(factor: number): void {
 	{#if img}
 		<header class="bar">
 			<!-- The viewer replaces the main view; without this button the
-				only way back was the activity bar (user report 2026-12-07 —
-				"no button to go back to the chat"). -->
+				only way back was the activity bar. -->
 			<button type="button" onclick={() => ui.closeImage()} title="Close and return">
 				✕ Close
 			</button>

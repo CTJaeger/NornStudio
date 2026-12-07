@@ -90,7 +90,7 @@ pub struct RuleScopeReport {
     /// Set when the scope is enabled but its source could not be read (corrupt
     /// bytes, permissions, symlink). The scope then contributes nothing and
     /// the UI must show the failure — silently skipping would let a user's
-    /// rules stop applying with no cue (review finding).
+    /// rules stop applying with no cue.
     pub error: Option<String>,
     pub enabled: bool,
 }
@@ -137,8 +137,7 @@ struct LoadedRule {
 /// nearest UTF-8 char boundary. Returns `(capped text, was truncated)`.
 ///
 /// Shared by the file-read and provider-instruction paths so the two caps
-/// can never diverge (review finding — near-duplicate cap logic was exactly
-/// what the `fs.rs` atomic-write extraction prevented elsewhere).
+/// can never diverge.
 fn cap_rule_text(text: &str) -> (String, bool) {
     if text.len() as u64 <= MAX_RULE_SOURCE_BYTES {
         return (text.to_string(), false);
@@ -164,7 +163,7 @@ fn cap_rule_text(text: &str) -> (String, bool) {
 ///
 /// The previous `valid_up_to() + 3 >= head.len()` guard misclassified
 /// corruption whenever the bad byte fell in the last three bytes of the cap
-/// region as a size cut (review finding); its rationale was also wrong —
+/// region as a size cut; its rationale was also wrong —
 /// Unicode scalar values span up to **4** bytes, not 3.
 fn is_incomplete_tail(tail: &[u8]) -> bool {
     let Some(&lead) = tail.first() else {
@@ -206,7 +205,7 @@ fn is_incomplete_tail(tail: &[u8]) -> bool {
 
 /// Re-verifies an opened rule file against symlink redirection through the
 /// *open descriptor*, closing the stat-then-open TOCTOU window the plain
-/// `symlink_metadata` check leaves (review finding): between the two calls a
+/// `symlink_metadata` check leaves: between the two calls a
 /// concurrent process could swap the file for a symlink pointing outside the
 /// workspace. On Linux/macOS the fd resolves to its target via
 /// `/proc/self/fd` (resp. `/dev/fd`); if the target is not the file's own
@@ -255,13 +254,12 @@ fn verify_open_target(_file: &std::fs::File, _path: &Path) -> Result<(), String>
 ///
 /// A missing file yields `Ok(None)` (scopes are optional); an unreadable one
 /// is an error surfaced to the user. The read is bounded with `take`, closing
-/// the stat-then-read TOCTOU gap for files growing while we read (same fix as
-/// `fs.rs` review finding S3).
+/// the stat-then-read TOCTOU gap for files growing while we read.
 fn read_rule_file(path: &Path) -> Result<Option<LoadedRule>, String> {
     // `symlink_metadata` on purpose, not `metadata`: a symlinked
     // AGENTS.md/NORN.md would let a cloned repo point "project rules" at any
     // readable file outside the workspace (e.g. ~/.ssh/id_rsa) and have its
-    // contents auto-sent to the provider every turn (review finding). The
+    // contents auto-sent to the provider every turn. The
     // link itself is rejected as an error so the report shows it, instead of
     // silently reading through or silently skipping.
     let meta = match std::fs::symlink_metadata(path) {
@@ -278,7 +276,7 @@ fn read_rule_file(path: &Path) -> Result<Option<LoadedRule>, String> {
     // Open with O_NONBLOCK (Unix): a FIFO or device swapped in during the
     // stat-then-open window would otherwise block `open(2)` forever on a
     // read-only FIFO — leaking a blocking-pool thread per turn until the
-    // pool exhausts (review finding). With O_NONBLOCK the open returns at
+    // pool exhausts. With O_NONBLOCK the open returns at
     // once and the fstat below rejects the non-regular file. `custom_flags`
     // is OR-ed into std's own flags, so regular files are unaffected.
     let mut open_opts = std::fs::OpenOptions::new();
@@ -309,7 +307,7 @@ fn read_rule_file(path: &Path) -> Result<Option<LoadedRule>, String> {
         return Err(format!("not a regular file: {}", path.display()));
     }
     // Close the stat-then-open symlink race through the open descriptor
-    // (review finding); no-op on platforms without an fd-resolvable path.
+    //; no-op on platforms without an fd-resolvable path.
     verify_open_target(&handle, path)?;
     let mut buf: Vec<u8> = Vec::new();
     handle
@@ -321,7 +319,7 @@ fn read_rule_file(path: &Path) -> Result<Option<LoadedRule>, String> {
     // Decode only the cap region: invalid bytes BEYOND the cap are irrelevant
     // (the file gets cut there anyway), while invalid bytes INSIDE it are
     // corruption — mislabeling those as "truncated at the cap" would send the
-    // user resizing the wrong thing (review finding).
+    // user resizing the wrong thing.
     let head = &buf[..MAX_RULE_SOURCE_BYTES.min(buf.len() as u64) as usize];
     let text = match std::str::from_utf8(head) {
         Ok(s) => {
@@ -385,7 +383,7 @@ fn gather_rules(
     global: Option<&LoadedRule>,
     // Read error of the global file (if any): surfaced in the report so a
     // corrupt/unreadable global file is visible in the UI, not just a log
-    // line nobody sees in release builds (review finding).
+    // line nobody sees in release builds.
     global_error: Option<&str>,
     // Reported even when the file does not exist yet, so the UI can offer
     // to create/open it at a known location.
@@ -414,7 +412,7 @@ fn gather_rules(
         // section is `trim_end`ed, so trailing whitespace must not inflate
         // the count, and a whitespace-only file contributes no section at
         // all (must report 0) — otherwise the strip chip would disagree with
-        // the delivery (review findings).
+        // the delivery.
         let contributes = !text.trim().is_empty();
         let delivered = text.trim_end();
         if contributes {
@@ -447,7 +445,7 @@ fn gather_rules(
         let mut project_error: Option<String> = None;
         // Body text only — the section headers this scope adds must not count
         // toward `chars`, or the same content would report different numbers
-        // than the global/provider scopes (review finding).
+        // than the global/provider scopes.
         let mut project_body_chars = 0usize;
         if enabled.project
             && let Some(root) = project_root
@@ -456,7 +454,7 @@ fn gather_rules(
                 let candidate = root.join(name);
                 // Discovery is best-effort — one odd file must not fail the
                 // turn — but failures are recorded for the report, never
-                // dropped silently (review finding).
+                // dropped silently.
                 match read_rule_file(&candidate) {
                     Ok(Some(loaded)) => {
                         if loaded.truncated {
@@ -464,15 +462,14 @@ fn gather_rules(
                         }
                         // Record the path for any readable candidate, even one
                         // that contributes no text — the report contract is
-                        // "source file path", not "file with content" (review
-                        // finding).
+                        // "source file path", not "file with content".
                         if project_path.is_none() {
                             project_path = loaded.path.clone();
                         }
                         if !loaded.text.trim().is_empty() {
                             // Count the delivered (trimmed) text, not the raw
                             // source — trailing whitespace never reaches the
-                            // model (review finding).
+                            // model.
                             project_body_chars += loaded.text.trim_end().chars().count();
                             project_text.push_str(&format!(
                                 "{}\n{}",
@@ -523,7 +520,7 @@ fn gather_rules(
         } else {
             None
         };
-        // Same shared cap as the file paths (review finding): the provider
+        // Same shared cap as the file paths: the provider
         // record is frontend-persisted data and is not trusted to stay small.
         let (text, truncated) = match raw {
             Some(raw) => cap_rule_text(raw),
@@ -533,7 +530,7 @@ fn gather_rules(
             any_truncated = true;
         }
         // Same contributes-only rule as the other scopes, and `chars` counts
-        // the delivered (trimmed) text, not the raw source (review finding).
+        // the delivered (trimmed) text, not the raw source.
         let contributes = !text.trim().is_empty();
         let delivered = text.trim_end();
         if contributes {
@@ -597,14 +594,14 @@ pub fn load_and_assemble(
     enabled: &RulesEnabled,
 ) -> Result<RulesReport, String> {
     let path = global_rules_path(app)?;
-    // The global load is best-effort (review finding): a corrupt or
+    // The global load is best-effort: a corrupt or
     // over-cap global file must not null the whole report — that would hide
     // the only in-app repair path (the strip's "Open global rules file",
     // which opens the file through the generic editor fs commands). The
     // error travels on in the report so the UI can show it (a log::warn
-    // alone is invisible in release builds — review finding). It is also
-    // skipped entirely when the scope is off, so "disable all rules" really
-    // costs no disk I/O per turn (review finding).
+    // alone is invisible in release builds). It is also skipped entirely
+    // when the scope is off, so "disable all rules" really costs no disk
+    // I/O per turn.
     let (global, global_error) = if enabled.global {
         match read_rule_file(&path) {
             Ok(g) => (g, None),
@@ -616,12 +613,12 @@ pub fn load_and_assemble(
     } else {
         (None, None)
     };
-    // Project scope is best-effort (review finding): a stale workspace path —
+    // Project scope is best-effort: a stale workspace path —
     // the folder was deleted/renamed while open, and the UI never clears
     // `workspacePath` — must degrade to "no project rules", not hard-fail
     // every chat turn until restart. As with the global file, the failure is
     // surfaced in the report, not only logged. The whole resolution is also
-    // skipped when the scope is off (review finding): canonicalising a stale
+    // skipped when the scope is off: canonicalising a stale
     // or network-mounted root for a report that discards the result anyway
     // would pay syscalls per turn for nothing.
     let (root, root_error) = if enabled.project {
@@ -653,11 +650,11 @@ pub fn load_and_assemble(
 /// its path.
 ///
 /// One round trip replaces a get-then-create dance that could not tell
-/// "absent" from "exists and empty" (review finding). Creation is
+/// "absent" from "exists and empty". Creation is
 /// race-free: `create_new` (O_EXCL) fails with AlreadyExists instead of
 /// overwriting, so two concurrent callers — or an external editor creating
 /// the file at the same instant — cannot clobber freshly written content
-/// (review finding). An already-existing file is left untouched.
+///. An already-existing file is left untouched.
 #[tauri::command]
 pub fn rules_global_ensure(app: tauri::AppHandle) -> Result<String, String> {
     let path = global_rules_path(&app)?;
@@ -679,7 +676,7 @@ pub fn rules_global_ensure(app: tauri::AppHandle) -> Result<String, String> {
 
 /// The global rules file path. Resolvable independently of any report, so
 /// the chat strip's "Open global rules file" never dead-ends — even when the
-/// file is corrupt/oversized or the last report failed (review finding).
+/// file is corrupt/oversized or the last report failed.
 #[tauri::command]
 pub fn rules_global_path(app: tauri::AppHandle) -> Result<String, String> {
     Ok(global_rules_path(&app)?.to_string_lossy().into_owned())
@@ -690,8 +687,7 @@ pub fn rules_global_path(app: tauri::AppHandle) -> Result<String, String> {
 ///
 /// Async on the blocking pool for the same reason as `chat_stream`: the
 /// refresh runs on every workspace change, provider switch and toggle, and a
-/// hung network-mounted rule file must not freeze the UI thread (review
-/// finding).
+/// hung network-mounted rule file must not freeze the UI thread.
 #[tauri::command]
 pub async fn rules_report(
     app: tauri::AppHandle,
@@ -843,7 +839,7 @@ mod tests {
         assert!(partial.global && !partial.project && partial.provider);
     }
 
-    /// Regression (review finding): `chars` counts delivered text only. A
+    /// Regression: `chars` counts delivered text only. A
     /// whitespace-only source must report 0 so the strip chip never claims a
     /// scope is active while nothing reaches the model.
     #[test]
@@ -871,7 +867,7 @@ mod tests {
         }
     }
 
-    /// Regression (review finding): invalid UTF-8 inside the cap region is
+    /// Regression: invalid UTF-8 inside the cap region is
     /// corruption, not cap truncation — it must error, not be silently cut
     /// at the first bad byte and labelled "truncated at the size cap".
     #[test]
@@ -886,7 +882,7 @@ mod tests {
         assert!(read_rule_file(&path).is_err());
     }
 
-    /// Regression (review finding): a corrupt byte landing in the last bytes
+    /// Regression: a corrupt byte landing in the last bytes
     /// of the cap region is corruption, not a size cut — the old
     /// `valid_up_to() + 3 >= head.len()` guard mislabelled exactly this case.
     #[test]
@@ -935,7 +931,7 @@ mod tests {
         assert!(!is_incomplete_tail(&[0xF0, 0x9F, 0x98, 0x80])); // complete seq
     }
 
-    /// Regression (review finding): a valid UTF-8 file over the cap whose cut
+    /// Regression: a valid UTF-8 file over the cap whose cut
     /// lands mid multi-byte character is truncated at the char boundary and
     /// flagged — never failed.
     #[test]
@@ -952,7 +948,7 @@ mod tests {
         assert!(loaded.text.chars().all(|c| c == '世'));
     }
 
-    /// Regression (review finding): a symlinked rule file is rejected, not
+    /// Regression: a symlinked rule file is rejected, not
     /// read through — a cloned repo must not be able to point "project rules"
     /// at an arbitrary readable file outside the workspace and have its
     /// contents auto-sent to the provider.
@@ -988,7 +984,7 @@ mod tests {
         assert!(!report.text.contains("do not leak"));
     }
 
-    /// Regression (review finding): source read failures travel on the report
+    /// Regression: source read failures travel on the report
     /// (global file error, stale workspace root), so the UI can show them —
     /// a log::warn alone is invisible in release builds.
     #[test]
@@ -1043,7 +1039,7 @@ mod tests {
         }
     }
 
-    /// Regression (review finding): the project report carries the source
+    /// Regression: the project report carries the source
     /// path for any readable candidate file, even one contributing no text —
     /// the contract is "source file path", consistent with the global scope.
     #[test]

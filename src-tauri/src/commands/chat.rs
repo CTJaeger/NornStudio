@@ -1,7 +1,7 @@
 //! Chat streaming commands: dispatch into the provider bus, emit events to
 //! the frontend, and enforce the local-slot concurrency governor.
 //!
-//! Governor rule (user request 2026-12-05): when a backend reports (or the
+//! Governor rule: when a backend reports (or the
 //! user configures) its parallel-slot capacity, Norn Studio uses at most 75% of
 //! it for our own streams, leaving headroom for other processes on the same
 //! machine (typical for local LLM servers like the gx10 box).
@@ -31,8 +31,8 @@ pub struct ChatState {
 ///
 /// Drop — not sequential code — is the only reliable release point: when
 /// `chat_cancel` aborts the task, the future is dropped at its current await
-/// point and any code after the stream would never run (review blocker 1:
-/// that leaked a slot per cancel until restart).
+/// point and any code after the stream would never run (that leaked a slot
+/// per cancel until restart).
 struct SlotGuard {
     inflight: Arc<Mutex<HashMap<String, u32>>>,
     provider_id: String,
@@ -116,12 +116,12 @@ pub async fn chat_stream(
             provider_id: guard_provider,
         };
         let result = async {
-            // Key read first (review finding): a turn about to fail for a
+            // Key read first: a turn about to fail for a
             // missing key must not pay the rules' file I/O (reads plus
             // canonicalisation) before failing. Both steps are inside the
             // cancellable task, so their order is free.
             let api_key = keys::read_secret(&app_for_task, &provider_id).await?;
-            // Rules assembly runs INSIDE the task (review finding): before
+            // Rules assembly runs INSIDE the task: before
             // the cancellable handle was registered, a Stop click during the
             // file I/O could not abort the turn at all — the stream would run
             // to completion behind a finalized UI. With the assembly here, an
@@ -166,7 +166,7 @@ pub async fn chat_stream(
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
         // Remove our own handle so the map does not grow one entry per turn
-        // (finding 6). chat_cancel removes it earlier when aborting.
+        //. chat_cancel removes it earlier when aborting.
         if let Ok(mut map) = cancels_for_task.lock() {
             map.remove(&channel_for_map);
         }

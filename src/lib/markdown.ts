@@ -5,10 +5,10 @@
  * before it reaches the DOM, with an explicit forbid list covering every
  * element that can reference an external resource (img, svg/image, video,
  * audio, style with url(), iframe, object, embed, form) — the CSP in
- * tauri.conf.json is the second line of defense, not the first (review
- * finding 5). Local images are surfaced as explicit thumbnail chips opened
- * via the built-in viewer instead, so no message can trigger an outbound
- * fetch, script execution, or window navigation to remote content.
+ * tauri.conf.json is the second line of defense, not the first. Local
+ * images are surfaced as explicit thumbnail chips opened via the built-in
+ * viewer instead, so no message can trigger an outbound fetch, script
+ * execution, or window navigation to remote content.
  */
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -27,8 +27,7 @@ const EXT_RE = new RegExp(EXT + '$', 'i');
 /**
  * Markdown image `![alt](path)` OR a bare local path (POSIX absolute or
  * Windows drive letter). The bare alternative carries a negative lookbehind
- * so paths *inside* URLs (https://host/a/b.png) are not matched (review
- * finding 12).
+ * so paths *inside* URLs (https://host/a/b.png) are not matched.
  */
 const IMAGE_REF = new RegExp(
 	String.raw`(?:!\[([^\]]*)\]\(([^)\s]+)\))` +

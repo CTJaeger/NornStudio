@@ -31,8 +31,8 @@ onMount(() => {
 });
 
 // The auto-rescan setting is watched, not read once in onMount: toggling it
-// in Settings while the panel is open takes effect immediately (review
-// finding). The effect cleanup clears the timer on toggle or view destroy.
+// in Settings while the panel is open takes effect immediately. The effect
+// cleanup clears the timer on toggle or view destroy.
 $effect(() => {
 	const auto = settings.getModuleValue('core.tools', 'autoRescan', false) === true;
 	if (!auto) return;
@@ -137,8 +137,8 @@ function offlineBadge(reg: RegisteredTool): string {
 			<div class="row-actions">
 				<!-- Registering a discovered tool persists it: the scan
 				     keeps probing it and an offline row (with last-seen)
-				     replaces it when the tool dies (user request
-				     2026-12-07). Hidden once it is in the list. -->
+				     replaces it when the tool dies. Hidden once it is in
+				     the list. -->
 				{#if !tools.isRegistered(tool.base_url)}
 					<button
 						class="keep"
@@ -155,14 +155,14 @@ function offlineBadge(reg: RegisteredTool): string {
 				{#if tool.capability === 'text'}
 					{#if tools.isInChat(tool)}
 						<!-- Already a provider: the row must say so instead of
-						     offering "Use" again (user request 2026-12-07). -->
+						     offering "Use" again. -->
 						<button class="use" disabled title={t('tools.inChatHint')}>
 							{t('tools.inChat')}
 						</button>
 					{:else}
 						<!-- A text tool without models would create a provider
 						     with an empty model — the row already shows why the
-						     button is disabled (review finding). -->
+						     button is disabled. -->
 						<button
 							class="use"
 							disabled={tool.models.length === 0}

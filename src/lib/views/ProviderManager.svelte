@@ -28,13 +28,13 @@ let { onclose }: { onclose: () => void } = $props();
 let draft = $state<Provider | null>(null);
 /** The record the open form edits (null for a new one): saveForm compares
  *  the context window against it to tell a manual override from an unchanged
- *  probe cache (review finding). */
+ *  probe cache. */
 let editOriginal: Provider | null = null;
 /** The providers a connection test is running on. A LIST, not one id: Test is
  *  not disabled while ANOTHER provider's test runs, so two tests can overlap —
  *  a single id would let the first test's `finally` clear the flag while the
  *  second is still in flight, re-enabling Edit for it and letting a probe land
- *  mid-edit that Save then rolls back (review finding). The Edit button stays
+ *  mid-edit that Save then rolls back. The Edit button stays
  *  dark for every provider under test: the form snapshots the record, and a
  *  probe landing mid-edit would be rolled back by Save — the mirror of the
  *  Test-disabled-while-form-open guard. */
@@ -90,7 +90,7 @@ function startEdit(p: Provider): void {
 	extraModelsText = (p.extra_models ?? []).join(', ');
 	// Snapshot, not a live reference: a connection test patches the record IN
 	// PLACE, and saveForm compares the window against this to tell a manual
-	// override from an unchanged probe cache (review finding).
+	// override from an unchanged probe cache.
 	editOriginal = { ...p };
 }
 
@@ -104,16 +104,16 @@ function saveForm(): void {
 	// the provider's model drops it together with its stamp and provenance —
 	// kept stamped it would be refused for the new model (window unknown under
 	// a contradictory badge), kept unstamped it would overshoot the new model's
-	// real window (review finding). A MANUAL override is the user's decision
+	// real window. A MANUAL override is the user's decision
 	// across models and stays — so the drop only fires while the value is STILL
 	// the cached one; a freshly typed window is a manual decision even though
-	// the snapshot's provenance flag still reads true (review finding).
+	// the snapshot's provenance flag still reads true.
 	const windowUnchanged = draft.context_window === editOriginal?.context_window;
 	const dropWindow =
 		model !== editOriginal?.model && draft.context_window_probed === true && windowUnchanged;
 	// Floor BEFORE the range check: a fractional value like 0.5 passes a raw
 	// `> 0` test but floors to 0, which is outside the valid 1..MAX slot bound
-	// (review finding). Flooring first keeps the check and the stored value
+	//. Flooring first keeps the check and the stored value
 	// consistent with the Rust `sane_slots` bound (>= 1), so a typed 0.5 maps
 	// to "unset" instead of a stored 0.
 	const slots = Math.floor(draft.slots_total ?? 0);
@@ -126,11 +126,11 @@ function saveForm(): void {
 		// Bounded like the context window below: a value above u32::MAX or
 		// fractional would fail serde's Option<u32> on every command carrying
 		// the record; `slots` above is already floored and range-checked (0.5 →
-		// 0 → unset, never a stored 0) (review findings).
+		// 0 → unset, never a stored 0).
 		slots_total: slots >= 1 && slots <= MAX_SLOTS_TOTAL ? slots : null,
 		// Provenance follows the value: a TYPED slots value is a manual
 		// decision (the re-test cache must not overwrite it), an unchanged one
-		// keeps its probe flag (review finding).
+		// keeps its probe flag.
 		slots_probed:
 			draft.slots_total === editOriginal?.slots_total ? draft.slots_probed : false,
 		// Context-window override (Phase 1 close-out): drives the auto-
@@ -138,7 +138,7 @@ function saveForm(): void {
 		// mirror the Rust sanity bounds): anything outside falls back to
 		// "not set" — storing an out-of-range value would be silently
 		// discarded by the backend, leaving the badge and the effective
-		// window disagreeing (review finding).
+		// window disagreeing.
 		context_window: dropWindow
 			? null
 			: draft.context_window &&
@@ -150,7 +150,7 @@ function saveForm(): void {
 		// a typed override is a user decision that applies to EVERY model
 		// (conversations can override the model per conversation), so it must
 		// not stay restricted to the probed one; an unchanged value keeps its
-		// stamp (review finding).
+		// stamp.
 		context_window_model:
 			dropWindow || !windowUnchanged ? null : (draft.context_window_model ?? null),
 		context_window_probed: dropWindow || !windowUnchanged ? false : draft.context_window_probed,
@@ -163,12 +163,12 @@ function saveForm(): void {
 }
 
 /** Two-step delete: first click arms, second click (within 4 s) confirms
- *  (review finding 13 — provider + stored key are unrecoverable). */
+ * . */
 let armedDelete = $state<string | null>(null);
 let armTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Marks the provider as the fallback for new chats / first open and
- *  confirms visibly (user request 2026-12-07). */
+ *  confirms visibly. */
 function setDefault(p: Provider): void {
 	chat.setDefaultProvider(p.id);
 	ui.setStatus(t('chat.defaultSet').replace('{name}', p.name), 'ok');
@@ -191,15 +191,14 @@ async function test(p: Provider): Promise<void> {
 	testingIds = [...testingIds, p.id];
 	// Status-bar "working" signal naming the provider under test; the finally
 	// below retires it on every exit (success, failure, throw) — and several
-	// tests can run at once, each with its own id (user request 2026-12-06).
+	// tests can run at once, each with its own id.
 	ui.setActivity(`test:${p.id}`, t('chat.status.testing').replace('{name}', p.name));
 	try {
 		// The model list and the local-server probe are independent: run
-		// them together instead of two sequential awaits (review finding —
-		// halves the spinner time). Each half settles ON ITS OWN: a failing
-		// probe never fails the test, and a failing model list (wrong key)
-		// must not discard a succeeding probe's findings either (review
-		// finding — Promise.all would).
+		// them together instead of two sequential awaits. Each half settles
+		// ON ITS OWN: a failing probe never fails the test, and a failing
+		// model list (wrong key) must not discard a succeeding probe's
+		// findings either (Promise.all would).
 		const [modelsResult, probe] = await Promise.all([
 			chat
 				.testProvider(p)
@@ -234,7 +233,7 @@ async function test(p: Provider): Promise<void> {
 				const w = probe.context_window.toLocaleString();
 				// A declared-only window (no runtime num_ctx) is the model's
 				// maximum, not what the server serves — say so instead of
-				// reporting it as fact (review finding).
+				// reporting it as fact.
 				found.push(
 					probe.context_window_runtime
 						? `${w} ${t('chat.probeWindow')}`
@@ -249,8 +248,7 @@ async function test(p: Provider): Promise<void> {
 				chat.cacheProbe(p, probe);
 			} else if (probe.unrecognized_response) {
 				// The server ANSWERED but with a shape the probe does not
-				// recognize — saying "found nothing" would be a false statement
-				// (review finding).
+				// recognize — saying "found nothing" would be a false statement.
 				text += ` — ${t('chat.probeFound')}: ${t('chat.probeUnrecognized')}`;
 			} else {
 				text += ` — ${t('chat.probeFound')}: ${t('chat.probeNone')}`;
@@ -262,7 +260,7 @@ async function test(p: Provider): Promise<void> {
 	} finally {
 		// Remove ONLY this test's id: another provider's test may still be
 		// running (testingIds is a list), and clearing the whole flag there
-		// would re-enable its Edit button mid-probe (review finding).
+		// would re-enable its Edit button mid-probe.
 		testingIds = testingIds.filter((id) => id !== p.id);
 		ui.setActivity(`test:${p.id}`, null);
 	}
@@ -388,7 +386,7 @@ function submitUnlock(): void {
 					<span>{t('chat.slotsTotal')}</span>
 					<!-- min=1 matches the save floor: 0 maps to "unset"
 					     (unlimited), so inviting it here would silently
-					     discard the typed value (review finding). -->
+					     discard the typed value. -->
 					<input
 						type="number"
 						min="1"
@@ -402,7 +400,7 @@ function submitUnlock(): void {
 					<!-- min/max are the shared MIN/MAX_CONTEXT_WINDOW bounds (which
 					     mirror the Rust sanity bounds): native validation blocks a
 					     mistyped outlier that would silently disable
-					     auto-compaction (review finding). -->
+					     auto-compaction. -->
 					<input
 						type="number"
 						min={String(MIN_CONTEXT_WINDOW)}
@@ -456,12 +454,11 @@ function submitUnlock(): void {
 						<!-- Test/Connect patch the record in place (probe cache,
 						     model list). With the edit form open for THIS row,
 						     saving would spread a stale draft over those cached
-						     values and roll them back (review finding) — the
-						     buttons stay dark until the form closes. Test also
-						     stays dark while THIS row's own test runs, so a
-						     double-click cannot put two of its ids in
-						     testingIds (the first one's cleanup would then drop
-						     the still-running second — review finding). -->
+						     values and roll them back — the buttons stay dark
+						     until the form closes. Test also stays dark while
+						     THIS row's own test runs, so a double-click cannot
+						     put two of its ids in testingIds (the first one's
+						     cleanup would then drop the still-running second). -->
 						<button
 							onclick={() => test(p)}
 							disabled={draft?.id === p.id || testingIds.includes(p.id)}
@@ -474,7 +471,7 @@ function submitUnlock(): void {
 						{#if p.kind === 'anthropic'}
 							<!-- Connected means the secret is in the keyring:
 							     connecting again would just overwrite it, so the
-							     button goes dark (user request 2026-12-06). -->
+							     button goes dark. -->
 							<button
 								onclick={() => void connect(p)}
 								disabled={connecting === p.id || !!presence[p.id] || draft?.id === p.id}
@@ -498,8 +495,8 @@ function submitUnlock(): void {
 						{/if}
 						<!-- Edit stays dark while a test runs: the form snapshots
 						     the record, and a probe landing mid-edit would be
-						     rolled back by Save (review finding — the mirror of
-						     the Test guard above). -->
+						     rolled back by Save (the mirror of the Test guard
+						     above). -->
 						<button
 							onclick={() => startEdit(p)}
 							disabled={testingIds.includes(p.id)}

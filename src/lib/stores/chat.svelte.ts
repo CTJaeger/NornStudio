@@ -42,8 +42,7 @@ import { ui } from './ui.svelte';
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
 export type Provider = ProviderConfig;
 
-/** Claude family the strip offers on Anthropic providers (user request
- *  2026-12-06: "provide them all, so the user can switch"). */
+/** Claude family the strip offers on Anthropic providers. */
 export const CLAUDE_FAMILY_MODELS = [
 	'claude-opus-5-5',
 	'claude-sonnet-5-5',
@@ -51,12 +50,9 @@ export const CLAUDE_FAMILY_MODELS = [
 	'claude-haiku-5-5'
 ];
 
-/** Models a provider offers for the per-conversation model picker.
- *  The API-provided list wins (cached from the backend's /models on test or
- *  subscription connect; Anthropic falls back to the Claude family list) —
- *  the model typed in the provider settings is NOT appended, so it never
- *  appears twice (user report 2026-12-06). Only providers that offer no
- *  list at all fall back to the settings model alone. */
+/** Models a provider offers for the per-conversation model picker. The
+ *  API-provided list wins; the settings model is NOT appended (it would
+ *  appear twice). Only providers with no list at all fall back to it. */
 export function providerModelsList(p: Provider): string[] {
 	if (p.api_models?.length) return p.api_models;
 	if (p.extra_models?.length) return p.extra_models;
@@ -69,19 +65,16 @@ export interface ChatMsg {
 	content: string;
 	/** Set when the turn failed or was cancelled mid-stream. */
 	failed?: string;
-	/** Model that produced an assistant turn — the bubble identifies itself
-	 *  (user request 2026-12-06: "just the robot symbol" is not enough). */
+	/** Model that produced an assistant turn — the bubble identifies itself. */
 	model?: string;
 	/** Provider id that produced an assistant turn — the avatar icon follows
-	 *  the provider of THIS answer, not the conversation's current one
-	 *  (switching providers mid-chat used to repaint older bubbles). */
+	 *  the provider of THIS answer, not the conversation's current one. */
 	provider?: string;
 	/** Auto-compaction artifact: a model-written summary that replaced older
 	 *  messages. Rendered as a distinct "compacted context" bubble. */
 	compacted?: boolean;
-	/** Replaced by a summary: stays in the conversation (user decision
-	 *  2026-12-07: compacted history is kept, fully visible, dimmed) but is
-	 *  NEVER sent to the model — every history/estimate/keep-budget site
+	/** Replaced by a summary: stays visible in the conversation (dimmed) but
+	 *  is NEVER sent to the model — every history/estimate/keep-budget site
 	 *  filters these out. */
 	superseded?: boolean;
 }
@@ -98,34 +91,27 @@ export interface Conversation {
 	updatedAt: number;
 	/** Last usage reported by the backend, for the status strip. */
 	usage: Usage | null;
-	/** Per-conversation auto-compaction opt-out (absent = on, user request
-	 *  2026-12-06: compaction runs automatically, visibly, before the
-	 *  context is full). */
+	/** Per-conversation auto-compaction opt-out (absent = on). */
 	autoCompact?: boolean;
 	/** Calibration anchor for the token estimate: the backend-reported
 	 *  `input_tokens` of the turn whose history was `chars` long. The delta
 	 *  since then is estimated chars/4. Reset on compaction (new history). */
 	contextBaseline?: { tokens: number; chars: number } | null;
-	/** Estimated tokens right after the last successful compaction. The
-	 *  re-fire guard needs it: a summary that did not free enough space must
-	 *  not make every subsequent turn pay for another compaction turn
-	 *  (review finding, 2026-12-06). */
+	/** Estimated tokens right after the last compaction attempt; the re-fire
+	 *  guard needs it so a summary that freed little space does not make every
+	 *  subsequent turn pay for another compaction turn. */
 	lastCompactTokens?: number | null;
 }
 
 const PROVIDERS_KEY = 'ai-studio.providers';
-/** Provider records the loader rejected as incomplete. Kept instead of
- *  silently dropped: a load-time drop followed by any persist made the loss
- *  permanent (the lost Claude Subscription record, 2026-12-07) — quarantining
- *  preserves the data for recovery and a status message makes it visible. */
+/** Provider records the loader rejected as incomplete. Quarantined instead of
+ *  dropped: a load-time drop followed by any persist made the loss permanent. */
 const PROVIDER_QUARANTINE_KEY = 'ai-studio.providers.quarantine';
-/** Last provider picked in the status strip (persisted: the chat must
- *  remember it across opens — user question 2026-12-07). */
+/** Last provider picked in the status strip (persisted across opens). */
 const SELECTED_PROVIDER_KEY = 'ai-studio.chat.selectedProvider';
 /** Fallback provider for a new chat / first open when nothing was picked. */
 const DEFAULT_PROVIDER_KEY = 'ai-studio.chat.defaultProvider';
-/** Last open conversation — the chat reopens where it was left (the user's
- *  "remembers … when opening the next time", 2026-12-07). */
+/** Last open conversation — the chat reopens where it was left. */
 const ACTIVE_CONVERSATION_KEY = 'ai-studio.chat.activeConversation';
 const CONVERSATIONS_KEY = 'ai-studio.conversations';
 /** Keep the history bounded; oldest conversations are dropped first. */
@@ -133,41 +119,30 @@ const MAX_CONVERSATIONS = 50;
 /** Rough chars-per-token estimate for the compaction hint. */
 const CHARS_PER_TOKEN = 4;
 /** Auto-compaction trigger: at this fraction of the context window the
- *  history is summarized automatically — early enough that the turn after
- *  it always fits (user request 2026-12-06: "before the content is full and
- *  it's not working anymore"). */
+ *  history is summarized — early enough that the next turn always fits. */
 const COMPACT_TRIGGER_RATIO = 0.8;
 /** After compaction, this fraction of the window (in chars/4) stays as raw
  *  recent turns; everything older lives on only through the summary. */
 const COMPACT_KEEP_RATIO = 0.25;
 /** Summary size cap: summary + kept tail must stay under the trigger ratio
- *  (0.5 + 0.25 < 0.8), so one compaction is guaranteed to actually free
- *  space; an overlong summary is cut at a paragraph boundary (review
- *  finding — an unbounded summary kept re-firing compaction every turn). */
+ *  (0.5 + 0.25 < 0.8) so one compaction always frees space; an overlong
+ *  summary is cut at a paragraph boundary. */
 const COMPACT_SUMMARY_MAX_RATIO = 0.5;
 /** Re-fire margin: after a compaction, the estimate must exceed the
  *  post-compaction value by this fraction of the window before the next
  *  automatic compaction may fire. */
 const COMPACT_RE_FIRE_MARGIN_RATIO = 0.1;
-/** Context-window sanity bounds (tokens) — ONE source for the frontend:
- *  sanitizeContextWindow and ProviderManager's form/validation share these,
- *  so the form can never accept a window the loader drops (review finding:
- *  duplicated literals drifted). They mirror Rust's MIN/MAX_CONTEXT_WINDOW
- *  in commands/context.rs — the two stacks cannot share code, so a bound
- *  change must be made in both places (the comments there say the same). */
+/** Context-window sanity bounds (tokens) — ONE source for the frontend so the
+ *  form can never accept a window the loader drops. Mirrors Rust's
+ *  MIN/MAX_CONTEXT_WINDOW in commands/context.rs: bound changes go in both. */
 export const MIN_CONTEXT_WINDOW = 1024;
 export const MAX_CONTEXT_WINDOW = 100_000_000;
-/** Manual slot-count ceiling — mirrors Rust's MAX_SLOTS
- *  (commands/context.rs): a value above u32::MAX or a fractional one fails
- *  serde's Option<u32> on EVERY Tauri command carrying the provider record,
- *  bricking the provider until the record is hand-fixed (review finding —
- *  the same boundary class context_window guards). Out-of-range becomes
- *  "unset" at save and at load. */
+/** Manual slot-count ceiling — mirrors Rust's MAX_SLOTS (commands/context.rs):
+ *  above u32::MAX or fractional, serde's Option<u32> fails on every command
+ *  carrying the record. Out-of-range becomes "unset" at save and at load. */
 export const MAX_SLOTS_TOTAL = 1024;
-/** Chars of the messages the model actually sees. Superseded messages stay
- *  in the conversation for the user (dimmed, user decision 2026-12-07) but
- *  never enter the context — every estimate/keep-budget/re-anchor site goes
- *  through here so the numbers agree with what is sent. */
+/** Chars of the messages the model actually sees; superseded ones never enter
+ *  the context — every estimate/keep-budget/re-anchor site goes through here. */
 function inContextChars(messages: ChatMsg[]): number {
 	return messages.reduce((sum, m) => (m.superseded ? sum : sum + m.content.length), 0);
 }
@@ -190,30 +165,23 @@ function isProvider(v: unknown): v is Provider {
 		typeof p.kind === 'string' &&
 		(p.extra_models === undefined || Array.isArray(p.extra_models)) &&
 		(p.api_models === undefined || Array.isArray(p.api_models)) &&
-		// Phase 1e: a non-string `instructions` would break every turn at the
-		// Rust Option<String> boundary and crash the edit form (review finding).
+		// A non-string `instructions` would break every turn at the Rust
+		// Option<String> boundary and crash the edit form.
 		(p.instructions === undefined || typeof p.instructions === 'string') &&
-		// Context awareness: context_window is deliberately NOT shape-checked
-		// here — sanitizeBounded() normalizes EVERY corrupt shape (string,
-		// NaN, out-of-range) to null at load, so one malformed window never
-		// drops the whole provider record (review finding).
+		// context_window is deliberately NOT shape-checked here —
+		// sanitizeBounded() normalizes every corrupt shape to null at load.
 		// The probe stamp is a plain string; a corrupt one would mismatch
-		// every model and silently disable the cached window (review finding).
+		// every model and silently disable the cached window.
 		(p.context_window_model === undefined ||
 			p.context_window_model === null ||
 			typeof p.context_window_model === 'string')
 	);
 }
 
-/** Maps a persisted numeric field (context_window, slots_total) onto the
- *  range Rust accepts, mirroring its sanity bounds: fractional values floor,
- *  out-of-range / NaN / non-number values become null ("unset"). A stored
- *  5e9 fails Rust's Option<u32> deserialization on every command carrying the
- *  record (review finding) — and normalizing EVERY shape here is what keeps
- *  one malformed field from dropping the whole provider record (isProvider
- *  shape-checks only the fields whose corruption is unrecoverable). The
- *  bounds live in one helper so the two fields can never drift apart in
- *  lockstep edits (review finding). */
+/** Maps a persisted numeric field onto the range Rust accepts: fractional
+ *  values floor, out-of-range / NaN / non-number become null ("unset"), so
+ *  one malformed field never drops the whole provider record. One helper for
+ *  both fields so their bounds can never drift apart. */
 function sanitizeBounded(
 	p: Provider,
 	field: 'context_window' | 'slots_total',
@@ -229,9 +197,8 @@ function sanitizeBounded(
 	return floored === w ? p : { ...p, [field]: floored };
 }
 
-/** context_window onto MIN..MAX_CONTEXT_WINDOW (mirrors Rust's
- *  resolve_context_window filter): the badge and the trigger must agree
- *  (review finding). */
+/** context_window onto MIN..MAX_CONTEXT_WINDOW; the badge and the trigger
+ *  must agree. */
 function sanitizeContextWindow(p: Provider): Provider {
 	return sanitizeBounded(p, 'context_window', MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW);
 }
@@ -242,12 +209,9 @@ function sanitizeSlots(p: Provider): Provider {
 	return sanitizeBounded(p, 'slots_total', 1, MAX_SLOTS_TOTAL);
 }
 
-/** Maps corrupted persisted compaction fields onto sane values: the token
- *  estimate, the re-fire anchor and the opt-out all come from storage, and a
- *  corrupted contextBaseline (e.g. a string token count) would poison
- *  estimateTokensOf to NaN — every comparison false, auto-compaction
- *  silently disabled and NaN in the strip (review finding — the same
- *  load-time hardening sanitizeContextWindow does for providers). */
+/** Maps corrupted persisted compaction fields onto sane values: a corrupted
+ *  contextBaseline (e.g. a string token count) would poison the estimate to
+ *  NaN and silently disable auto-compaction. */
 function sanitizeConversation(c: Conversation): Conversation {
 	// Baseline: both fields must be finite; anything else drops to null
 	// (pure chars/4 until the next calibrated turn).
@@ -266,15 +230,13 @@ function sanitizeConversation(c: Conversation): Conversation {
 	// number) must not silently flip the user's choice; absent reads as on.
 	const autoCompact = c.autoCompact === false ? false : true;
 	// Malformed message elements are SALVAGED, not fatal: dropping the record
-	// over one corrupt element would destroy the whole history, and the
-	// estimate/render paths deref m.content on every render (review finding).
-	// filter keeps the surviving elements' identities, so an equal length
-	// means nothing was removed.
+	// over one corrupt element would destroy the whole history. filter keeps
+	// the survivors' identities, so an equal length means nothing was removed.
 	const messages = c.messages.filter(isWellFormedMessage);
 	// Keep the SAME object when nothing needed repair: init() compares
-	// identities to tell whether storage held corrupt values, so the
-	// sanitization can be persisted once instead of leaving storage corrupted
-	// until the next unrelated save (review finding).
+	// identities to detect whether storage held corrupt values, so the repair
+	// is persisted once instead of leaving storage corrupt until the next
+	// unrelated save.
 	const baseUnchanged =
 		contextBaseline === null
 			? b === undefined || b === null
@@ -293,9 +255,8 @@ function sanitizeConversation(c: Conversation): Conversation {
 function isConversation(v: unknown): v is Conversation {
 	const c = v as Conversation;
 	// Only the record's shape is checked here: a malformed MESSAGE element is
-	// salvaged field-by-field by sanitizeConversation (dropping the record
-	// would destroy the rest of the history — review finding), like the
-	// provider side repairs corrupt fields instead of dropping records.
+	// salvaged field-by-field by sanitizeConversation — dropping the record
+	// would destroy the rest of the history.
 	return !!c && typeof c.id === 'string' && Array.isArray(c.messages);
 }
 
@@ -313,8 +274,7 @@ function isWellFormedMessage(m: unknown): m is ChatMsg {
 	);
 }
 
-/** Loads a persisted list, dropping entries whose shape no longer matches
- *  (stale or foreign data must not crash the view — review finding 14). */
+/** Loads a persisted list, dropping entries whose shape no longer matches. */
 function loadList<T>(key: string, valid: (v: unknown) => v is T): T[] {
 	if (!browser) return [];
 	try {
@@ -365,29 +325,22 @@ class ChatStore {
 		historyChars: number;
 	} | null>(null);
 
-	/** A send is in flight but has not claimed `streaming` yet: the status
-	 *  await and a possible compaction run before the claim. send()'s guard
-	 *  rejects a second send during that window — keydown auto-repeat or a
-	 *  fast double-click would otherwise race two sends to the same slots:
-	 *  the second overwrites `streaming`, the first turn's assistant slot
-	 *  stays empty forever while its backend task runs on (review finding).
-	 *  Released by send()'s finally on every exit path. */
+	/** A send is in flight but has not claimed `streaming` yet (the status await
+	 *  and a possible compaction run before the claim). The guard rejects a
+	 *  second send during that window: a race would overwrite `streaming` and
+	 *  leave the first turn's assistant slot empty forever. Released by
+	 *  send()'s finally on every exit path. */
 	private sending = $state(false);
 
-	/** Stop pressed while a send is in its PRE-stream phase (the status await,
-	 *  before `streaming` is claimed and before any chat_cancel handle
-	 *  exists): send() checks the flag after the await and aborts cleanly —
-	 *  without it a hung status IPC would leave the composer with no cancel
-	 *  affordance at all (review finding). Reset when a send claims. */
+	/** Stop pressed while a send is in its PRE-stream phase (before `streaming`
+	 *  is claimed and before any chat_cancel handle exists): send() checks the
+	 *  flag after the await and aborts cleanly. Reset when a send claims. */
 	private cancelRequested = $state(false);
 
-	/** True while a send is in flight in ANY phase (the pre-stream window the
-	 *  `sending` claim covers, plus a running stream). The composer's own
-	 *  guard must see both: clearing the input before send()'s guard could
-	 *  reject would silently lose the message (review finding). Both backing
-	 *  fields are `$state`: a send that aborts before claiming a stream must
-	 *  still re-render the composer (Send instead of a dead Stop button —
-	 *  review finding). */
+	/** True while a send is in flight in ANY phase. The composer's own guard
+	 *  must see both: clearing the input before send()'s guard could reject
+	 *  would silently lose the message. Both backing fields are `$state` so a
+	 *  send that aborts before claiming a stream still re-renders the composer. */
 	get busy(): boolean {
 		return this.streaming !== null || this.sending;
 	}
@@ -396,33 +349,28 @@ class ChatStore {
 	 *  when unknown (no auto-compaction trigger). Refreshed with the status. */
 	contextWindow = $state<number | null>(null);
 
-	/** Model the resolved contextWindow belongs to. The window depends on the
-	 *  model (per-model heuristic table): a model switch inside send()'s status
-	 *  await could land a window for the NEW model while the turn was composed
-	 *  for the old one — judging that history against it would use the wrong
-	 *  budget (review finding). send()'s compaction guard requires a match. */
+	/** Model the resolved contextWindow belongs to. A model switch inside
+	 *  send()'s status await could land a window for the NEW model while the
+	 *  turn was composed for the old one — send()'s compaction guard requires
+	 *  a match. */
 	private windowModel: string | null = null;
 
-	/** Provider the resolved contextWindow belongs to. Two providers can serve
-	 *  the SAME model name from different servers with different real windows
-	 *  (a probed llama.cpp box vs a smaller one); comparing only the model name
-	 *  would let a conversation compact against the other provider's window
-	 *  (review finding). send()'s compaction guard requires both to match. */
+	/** Provider the resolved contextWindow belongs to: two providers can serve
+	 *  the same model name with different real windows, so comparing only the
+	 *  model name would compact against the wrong one. The guard requires both
+	 *  model and provider to match. */
 	private windowProviderId: string | null = null;
 
-	/** Resolves the deferred the running compaction waits on (stop() path).
-	 *  The resolve value carries the outcome: `true` = cancelled by Stop.
-	 *  stop() claims this field synchronously *before* any await — a new
-	 *  compaction started during the cancel await would otherwise have its
-	 *  resolver fired by the old stop() (review finding, round 6). */
+	/** Resolves the deferred the running compaction waits on; the resolve value
+	 *  carries the outcome (`true` = cancelled by Stop). stop() claims it
+	 *  synchronously *before* any await so an old stop cannot fire a new
+	 *  compaction's resolver. */
 	private compactResolve: ((cancelled: boolean) => void) | null = null;
 
 	/** True while `error` describes an ongoing state problem (a failed history
 	 *  persist, "context still near the limit after compaction") rather than a
-	 *  one-turn failure: such errors must survive a successful turn and stay
-	 *  until a later send supersedes them (review findings, round 7). Maintained
-	 *  by the turn lifecycle (send / compact / writeFinal); interleaved UI
-	 *  errors retire at the next send's clear. */
+	 *  one-turn failure: such errors survive a successful turn until a later
+	 *  send supersedes them. */
 	private errorPersistent = false;
 
 	error = $state<string | null>(null);
@@ -439,10 +387,8 @@ class ChatStore {
 	init(): void {
 		if (this.loaded || !browser) return;
 		this.loaded = true;
-		// Providers: validate every entry, but quarantine the rejects instead
-		// of dropping them silently — a drop plus any later persist made the
-		// loss permanent (the lost Claude Subscription record, 2026-12-07),
-		// and the status message makes a quarantine visible while it happens.
+		// Providers: validate every entry, but quarantine the rejects instead of
+		// dropping them — a drop plus any later persist made the loss permanent.
 		const rawAll = loadRawList(PROVIDERS_KEY);
 		const kept: Provider[] = [];
 		const dropped: unknown[] = [];
@@ -460,8 +406,7 @@ class ChatStore {
 		}
 		this.providers = rawProviders.map((p) => sanitizeSlots(sanitizeContextWindow(p)));
 		// Anthropic records saved before the model switcher existed get the
-		// Claude family offered, so the strip shows a model picker on them
-		// (user request 2026-12-06). Only fills a missing field, never edits.
+		// Claude family offered. Only fills a missing field, never edits.
 		let migrated = false;
 		for (const p of this.providers) {
 			if (p.kind === 'anthropic' && p.extra_models === undefined) {
@@ -469,10 +414,8 @@ class ChatStore {
 				migrated = true;
 			}
 		}
-		// Persist the sanitized state ONCE: in-memory sanitization alone
-		// leaves storage corrupted until the next unrelated save, and the
-		// sanitizers return the SAME object when nothing changed — so this
-		// only writes when a value was actually repaired (review finding).
+		// Persist the sanitized state ONCE: the sanitizers return the SAME object
+		// when nothing changed, so this only writes when a value was repaired.
 		if (migrated || this.providers.some((p, i) => p !== rawProviders[i])) {
 			this.persistProviders();
 		}
@@ -534,8 +477,8 @@ class ChatStore {
 	}
 
 	/** Persists the conversation list; false when the write FAILED (quota) —
-	 *  writeFinal must not let a turn error overwrite the "history could not
-	 *  be saved" persistent error that just landed (review finding). */
+	 *  writeFinal must not let a turn error overwrite the persistent "history
+	 *  could not be saved" error that just landed. */
 	private persistConversations(): boolean {
 		if (!browser) return true;
 		if (this.conversations.length > MAX_CONVERSATIONS) {
@@ -548,9 +491,8 @@ class ChatStore {
 			localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(this.conversations));
 			return true;
 		} catch (err) {
-			// Quota overflow must not throw inside send/finalize (finding 14).
-			// Persistent: the history is NOT saved — the error must survive a
-			// successful turn (writeFinal's success branch keeps it).
+			// Quota overflow must not throw inside send/finalize. Persistent: the
+			// history is NOT saved, so the error must survive a successful turn.
 			this.error = `conversation history could not be saved: ${String(err)}`;
 			this.errorPersistent = true;
 			return false;
@@ -618,10 +560,9 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
-	/** Per-conversation model switch (status-strip model select). The
-	 *  resolved context window is model-dependent (OpenAI family table,
-	 *  Gemini legacy vs 1M), so the status must be refreshed too — without
-	 *  it the strip keeps the previous model's window (review finding). */
+	/** Per-conversation model switch (status-strip model select). The resolved
+	 *  context window is model-dependent, so the status must be refreshed too —
+	 *  otherwise the strip keeps the previous model's window. */
 	setActiveModel(model: string): void {
 		const conv = this.active;
 		if (conv) {
@@ -633,10 +574,8 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
-	/** Per-conversation auto-compaction toggle (status strip). Auto-compaction
-	 *  fires at ~80% of the context window; opting out only silences it for
-	 *  THIS conversation — the provider record is untouched (user decision
-	 *  2026-12-06: automatic + visible, with a visible escape hatch). */
+	/** Per-conversation auto-compaction toggle (status strip). Opting out only
+	 *  silences compaction for THIS conversation — the record is untouched. */
 	setAutoCompact(on: boolean): void {
 		const conv = this.active;
 		if (conv) {
@@ -671,8 +610,7 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
-	/** Marks a provider as the fallback for new chats / first open and
-	 *  persists it (user request 2026-12-07: a point to set one as default). */
+	/** Marks a provider as the fallback for new chats / first open, persisted. */
 	setDefaultProvider(id: string): void {
 		if (!this.providers.some((p) => p.id === id)) return;
 		this.defaultProviderId = id;
@@ -686,23 +624,20 @@ class ChatStore {
 	}
 
 	/** Caches a backend's reported model list on the provider record, so the
-	 *  strip's picker shows exactly what the API offers (user request
-	 *  2026-12-06: the settings model must not appear next to it twice). */
+	 *  strip's picker shows exactly what the API offers. */
 	setApiModels(id: string, models: string[]): void {
 		const p = this.providers.find((x) => x.id === id);
 		if (!p) return;
 		p.api_models = models;
 		this.persistProviders();
-		// A shrinking list can drop the active provider's model from the offered
-		// set, and activeModel then falls back to a DIFFERENT model — whose
-		// window is model-dependent. Refresh so the strip (and send()'s
-		// window guard) never keeps the old model's stamp (review finding).
+		// A shrinking list can drop the active model from the offered set, and
+		// activeModel then falls back to a DIFFERENT model whose window is
+		// model-dependent — refresh so nothing keeps the old model's stamp.
 		void this.refreshStatus();
 	}
 
-	/** Merges a patch into a provider record IN PLACE: addProvider() moves
-	 *  the record to the end of the list, and a passive connection test must
-	 *  not silently reorder the provider list (review finding). */
+	/** Merges a patch into a provider record IN PLACE: a passive connection
+	 *  test must not silently reorder the list (addProvider would move it). */
 	patchProvider(id: string, patch: Partial<Provider>): void {
 		const p = this.providers.find((x) => x.id === id);
 		if (!p) return;
@@ -713,16 +648,10 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
-	/** Caches a local-server probe onto a provider record. The provenance
-	 *  rules live HERE so every probe path follows one rule (2026-12-07:
-	 *  the Tools panel's "Use" probes as well — a tool used from there must
-	 *  arrive with its context window, or auto-compaction stays inactive):
-	 *  a PROBE-cached value is replaced by the fresh probe (a server
-	 *  restarted with a smaller `-c`, or a model switch that stalemates the
-	 *  model stamp, would otherwise keep a window the backend refuses or
-	 *  overshoots), while a MANUAL value stays — the user's override outranks
-	 *  the probe. Declared-only windows (no runtime value) are never cached:
-	 *  the runtime may be a fraction of them. */
+	/** Caches a local-server probe onto a provider record; one rule for every
+	 *  probe path: a PROBE-cached value is replaced by the fresh probe, a
+	 *  MANUAL value stays (the user's override outranks the probe), and
+	 *  declared-only windows (no runtime value) are never cached. */
 	cacheProbe(p: Provider, probe: ProbeInfo): void {
 		const patch: Partial<Provider> = {};
 		if (
@@ -733,17 +662,15 @@ class ChatStore {
 			patch.context_window = probe.context_window;
 			patch.context_window_probed = true;
 			// Stamp the model the window belongs to (Ollama probes are
-			// model-scoped; llama.cpp leaves it null — server-wide). Without
-			// it a per-conversation model switch would budget against the
-			// wrong model's window (review finding).
+			// model-scoped; llama.cpp leaves it null — server-wide); without it
+			// a model switch would budget against the wrong model's window.
 			patch.context_window_model = probe.context_window_model ?? null;
 		}
 		if (probe.slots_total != null && (p.slots_total == null || p.slots_probed === true)) {
 			patch.slots_total = probe.slots_total;
 			patch.slots_probed = true;
 		}
-		// In-place patch: addProvider() would move the record to the end of
-		// the list — a passive probe must not reorder it (review finding).
+		// In-place patch: a passive probe must not reorder the list.
 		if (Object.keys(patch).length) this.patchProvider(p.id, patch);
 	}
 
@@ -777,13 +704,11 @@ class ChatStore {
 	}
 
 	deleteConversation(id: string): void {
-		// A deleted conversation must not keep its stream or compaction
-		// running: the events would mutate a detached conversation (a
-		// "Context compacted" status line for a conversation that no longer
-		// exists) and the backend task would burn tokens and a governor slot
-		// for nothing (review finding). Cancel like stop() does — the compact
-		// resolver is claimed synchronously so the waiting send() sees the
-		// outcome and its liveness guard drops the turn.
+		// A deleted conversation must not keep its stream or compaction running:
+		// the events would mutate a detached conversation and the backend task
+		// would burn tokens and a governor slot for nothing. Cancel like stop()
+		// does — the compact resolver is claimed synchronously so the waiting
+		// send() sees the outcome and its liveness guard drops the turn.
 		const st = this.streaming;
 		if (st && st.conversationId === id) {
 			const claimedCompactResolve = st.mode === 'compact' ? this.compactResolve : null;
@@ -797,9 +722,7 @@ class ChatStore {
 			this.activeId = this.conversations[0]?.id ?? null;
 			this.persistActiveConversation();
 			// The resolved window was stamped for the DELETED conversation's
-			// provider/model; the new active one may differ. Re-resolve so the
-			// strip and the next send never budget against the wrong window
-			// (review finding).
+			// provider/model; re-resolve so nothing budgets against it.
 			void this.refreshStatus();
 		}
 		this.persistConversations();
@@ -810,8 +733,7 @@ class ChatStore {
 	/** Writes a cancelled turn into the conversation: the user message plus an
 	 *  empty assistant slot marked `failed: 'cancelled'` — the same shape a
 	 *  normal turn takes when stop() lands mid-stream. Shared by the two send()
-	 *  cancel paths (stop during the pre-turn compaction, and stop landing
-	 *  while compaction finishes) so the two cannot drift (review finding). */
+	 *  cancel paths so the two cannot drift. */
 	private writeCancelledTurn(
 		conv: Conversation,
 		trimmed: string,
@@ -844,91 +766,66 @@ class ChatStore {
 			if (!conv) return;
 		}
 
-		// Model is captured BEFORE the status await: the await can let the
-		// user switch conversations, and the reactive activeModel would then
-		// belong to the NEW one — the turn must answer with the model it was
-		// composed against (review finding).
+		// Model is captured BEFORE the status await: the await can let the user
+		// switch conversations, and the turn must answer with the model it was
+		// composed against.
 		const model = this.activeModel ?? provider.model;
 
-		// Claim the send synchronously: the status await and a possible
-		// compaction below run before `streaming` is claimed, and a second
-		// Enter during that window would race two sends to the same slots
-		// (review finding). The finally releases the claim on every exit.
+		// Claim the send synchronously: a second Enter during the pre-stream
+		// window would race two sends to the same slots. The finally releases
+		// the claim on every exit.
 		this.sending = true;
 		this.cancelRequested = false;
 		try {
-			// A provider/model switch may still be refreshing the status (two
-			// IPC calls); await it so the compaction trigger never reads the
-			// previous provider's window (review finding). The inner refresh
-			// catches everything, so this never rejects.
+			// A provider/model switch may still be refreshing the status; await it
+			// so the compaction trigger never reads the previous provider's
+			// window. The inner refresh catches everything, so this never rejects.
 			await this.statusInflight;
-			// Stop during this await (review finding): nothing has been written
-			// yet — abort cleanly instead of launching a turn the user cancelled
-			// before it started.
+			// Stop during this await: nothing has been written yet — abort cleanly
+			// instead of launching a turn the user cancelled before it started.
 			if (this.cancelRequested) return;
-			// Auto-compaction (user request 2026-12-06): before this turn lands,
-			// a history crossing the trigger ratio is summarized first — the
-			// compaction starts at the right time, before the context is full and
-			// stops working. A failed compaction leaves the history untouched;
-			// the turn proceeds and the error shows.
+			// Auto-compaction: before this turn lands, a history crossing the
+			// trigger ratio is summarized first. A failed compaction leaves the
+			// history untouched; the turn proceeds and the error shows.
 			let compactError = false;
-			// The status await above may have let the user switch conversations
-			// or providers: the resolved window now belongs to the NEW active
-			// one. Compacting this conversation against it would mix state
-			// (review finding) — skip auto-compaction for this send; the next
-			// send from this conversation compacts. The message still lands in
-			// the conversation and provider it was composed for.
+			// The status await above may have let the user switch conversations or
+			// providers: the resolved window now belongs to the NEW active one —
+			// skip auto-compaction for this send (the next one re-checks); the
+			// message still lands where it was composed.
 			if (
 				this.active?.id === conv.id &&
 				this.activeProvider?.id === provider.id &&
 				// The landed window must belong to the model this turn was
-				// composed for: a model switch inside the status await above
-				// could leave a window for the NEW model behind — compacting
-				// this history against it would use the wrong budget (review
-				// finding). Skip compaction for this send; the next one
-				// re-checks.
+				// composed for, and from THIS provider: the same model name can
+				// be served from two servers with different real windows.
 				this.windowModel === model &&
-				// ...and from THIS provider: the same model name can be served
-				// from two servers with different real windows (review finding).
 				this.windowProviderId === provider.id &&
 				conv.messages.length > 0 &&
 				conv.autoCompact !== false &&
 				this.compactDue(conv)
 			) {
 				const outcome = await this.compact(conv, provider, model);
-				// The conversation can be deleted while compaction runs (a long
-				// window): the captured conv is then detached — persistConversations
-				// only saves this.conversations, so the turn would vanish and the
-				// streaming state would point at a dead id (review finding).
-				// Drop the send instead.
+				// The conversation can be deleted while compaction runs: the captured
+				// conv is then detached and the turn would vanish — drop the send.
 				if (!this.conversations.some((c) => c.id === conv.id)) return;
 				if (outcome === 'cancelled') {
-					// Stop during the pre-turn compaction cancels the whole send
-					// (review finding): the user message stays visible with a
-					// cancelled assistant slot — the same shape as stopping a
-					// normal turn — and no answer is streamed. stop() already set
-					// the error.
+					// Stop during the pre-turn compaction cancels the whole send: the
+					// user message stays visible with a cancelled assistant slot and
+					// no answer is streamed. stop() already set the error.
 					this.writeCancelledTurn(conv, trimmed, model, provider);
 					return;
 				}
-				// Success leaves a compacted history; failure leaves the original
-				// one — either way this turn proceeds. Errors set DURING compaction
-				// must survive the error-clear further down: a failure explains why
-				// this turn may overflow, and a success can still carry the "still
-				// near the limit" warning (review findings). compact() nulls the
-				// error at its start, so a non-null error after it always belongs
-				// to this compaction.
+				// Success leaves a compacted history, failure the original — either
+				// way this turn proceeds. Errors set DURING compaction must survive
+				// the error-clear further down; compact() nulls the error at its
+				// start, so a non-null error after it belongs to this compaction.
 				compactError = outcome === 'failed' || this.error !== null;
 			}
-			// Same liveness guard for the no-compaction path: the conversation can
-			// be deleted during the status await above.
+			// Same liveness guard for the no-compaction path.
 			if (!this.conversations.some((c) => c.id === conv.id)) return;
-			// Stop may have landed while compaction was finishing — its stream had
-			// already closed (`streaming` null, `sending` still true), so stop()
-			// took the no-stream branch and only set cancelRequested. The check
-			// above ran BEFORE compaction; re-check now, before the turn is
-			// committed, or the cancelled turn would stream anyway (review
-			// finding). Abort with a cancelled slot, like a cancelled compaction.
+			// Stop may have landed while compaction was finishing (stop() then only
+			// set cancelRequested); re-check before the turn is committed or the
+			// cancelled turn would stream anyway.
 			if (this.cancelRequested) {
 				this.writeCancelledTurn(conv, trimmed, model, provider);
 				return;
@@ -948,10 +845,9 @@ class ChatStore {
 			this.persistConversations();
 
 			const channel = newId();
-			// History = everything up to (not including) the empty assistant
-			// slot, minus the superseded messages: they stay visible in the
-			// conversation but never reach the model (user decision
-			// 2026-12-07).
+			// History = everything up to (not including) the empty assistant slot,
+			// minus the superseded messages: visible in the conversation, never
+			// sent to the model.
 			const history: ChatMessage[] = conv.messages
 				.slice(0, assistantIndex)
 				.filter((m) => !m.superseded)
@@ -967,7 +863,7 @@ class ChatStore {
 				historyChars
 			};
 			// Name the operation in the status bar for the whole stream;
-			// closeStream() retires it on every exit (user request 2026-12-06).
+			// closeStream() retires it on every exit.
 			ui.setActivity('chat', t('chat.status.generating'));
 
 			try {
@@ -995,30 +891,21 @@ class ChatStore {
 					}
 				});
 			} catch (err) {
-				// Event registration failed (webview teardown / IPC error): this
-				// turn can never report back. Finalize the slot as failed instead
-				// of leaving the streaming state stuck — the rejection would be
-				// unhandled (send() is void-called) and the composer blocked
-				// until Stop (review finding). The send must then STOP: falling
-				// through would spawn the backend task for a turn nobody reads —
-				// it would run to completion holding a governor slot (a `-np 1`
-				// llama.cpp box then rejects every next send until the orphan
-				// ends; review finding).
+				// Event registration failed (webview teardown / IPC error): this turn
+				// can never report back. Finalize the slot as failed instead of
+				// leaving the streaming state stuck, and STOP the send: falling
+				// through would spawn the backend task for a turn nobody reads,
+				// holding a governor slot until the orphan ends.
 				if (this.streaming?.channel !== channel) return;
 				this.closeStream();
 				this.writeFinal(conv, assistantIndex, '', null, String(err));
 				return;
 			}
-			// Stop (or deleteConversation) may have landed DURING the listen
-			// await above: stop() already finalized the slot as cancelled, and
-			// its chatCancel ran against a channel whose task does not exist
-			// yet — spawning now would burn a governor slot on an orphan that
-			// streams to a dead channel (review finding; compact() carries the
-			// same guard, and on a `-np 1` server the orphan would lock out
-			// every later send until it finishes). The listener resolved during
-			// that await was stored AFTER closeStream() had already nulled
-			// this.unlisten — unregister it here instead of leaking one Tauri
-			// listener per occurrence (review finding).
+			// Stop (or deleteConversation) may have landed DURING the listen await:
+			// spawning now would burn a governor slot on an orphan streaming to a
+			// dead channel. The listener resolved during that await was stored
+			// AFTER closeStream() nulled this.unlisten — unregister it here
+			// instead of leaking one Tauri listener per occurrence.
 			if (this.streaming?.channel !== channel) {
 				this.unlisten?.();
 				this.unlisten = null;
@@ -1026,29 +913,26 @@ class ChatStore {
 			}
 
 			try {
-				// Phase 1e: Rust assembles the enabled rule scopes (global file,
-				// the opened workspace's AGENTS.md/NORN.md, this provider's
-				// instructions) into the system section for this turn. With every
-				// scope off the request is omitted entirely, so "disable all
-				// rules" costs no file I/O per turn.
+				// Rust assembles the enabled rule scopes (global file, the opened
+				// workspace's AGENTS.md/NORN.md, this provider's instructions) into
+				// the system section. With every scope off the request is omitted
+				// entirely, so "disable all rules" costs no file I/O per turn.
 				const allOff =
 					!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
 				await chatStream(channel, { ...provider, model }, history, allOff ? null : {
 					project_root: ui.workspacePath,
 					enabled: rules.enabled
 				});
-				// Stop may have landed while the invoke was in flight: the
-				// backend task is spawned by the time the invoke resolves, so a
-				// second cancel actually reaches it — the pre-invoke guard
-				// cannot cover this window (review finding; compact() carries the
-				// same guard). Without it the orphan streams to a dead channel,
-				// burning a governor slot and tokens on a turn nobody reads.
+				// Stop may have landed while the invoke was in flight: the backend
+				// task is spawned by the time the invoke resolves, so a second
+				// cancel actually reaches it — the pre-invoke guard cannot cover
+				// this window.
 				if (this.streaming?.channel !== channel) {
 					void chatCancel(channel).catch(() => undefined);
 				}
 			} catch (err) {
 				// Invoke-level failure (e.g. governor rejection) before streaming.
-				// Only finalize if nobody else already did (stop/done race, finding 2).
+				// Only finalize if nobody else already did (stop/done race).
 				if (this.streaming?.channel !== channel) return;
 				const text = this.streaming.text;
 				this.closeStream();
@@ -1063,39 +947,31 @@ class ChatStore {
 	async stop(): Promise<void> {
 		const state = this.streaming;
 		if (!state) {
-			// No stream yet: a send in its pre-stream phase (status await) is
-			// cancelled by request — send() checks the flag after the await and
-			// aborts before anything is written (review finding).
+			// No stream yet: a send in its pre-stream phase is cancelled by
+			// request — send() checks the flag after the await.
 			if (this.sending) this.cancelRequested = true;
 			return;
 		}
-		// Claim finalization synchronously *before* awaiting: a `done` event
-		// or a second Stop click must not write over this result (finding 2).
+		// Claim finalization synchronously *before* awaiting: a `done` event or a
+		// second Stop click must not write over this result.
 		const { text, conversationId, assistantIndex, mode } = state;
-		// The assistant slot OBJECT, captured before the cancel await below: a
-		// new send during that await can re-index conv.messages (auto-compaction
-		// replaces the array), so the deferred writeFinal must resolve the slot
-		// by identity, not the captured index — a stale index would stamp
-		// partial text + 'cancelled' onto an arbitrary message (review finding).
+		// The assistant slot OBJECT, captured before the cancel await below: a new
+		// send during that await can re-index conv.messages, so the deferred
+		// writeFinal must resolve the slot by identity, not the captured index.
 		const convAtStop = this.conversations.find((c) => c.id === conversationId);
 		const assistantSlot = convAtStop?.messages[assistantIndex];
-		// Claim the compaction deferred synchronously too: closeStream() lets
-		// a new send start during the cancel await below, and a new compaction
-		// would overwrite the field — resolving the *then-current* resolver
-		// after the await would cancel the wrong compaction and let its
-		// orphaned stream rewrite the history (review finding, round 6).
+		// Claim the compaction deferred synchronously too: a new compaction during
+		// the cancel await would overwrite the field, and resolving the
+		// *then-current* resolver would cancel the wrong compaction.
 		const claimedCompactResolve = mode === 'compact' ? this.compactResolve : null;
 		this.compactResolve = null;
 		this.closeStream();
 		if (mode === 'compact') {
-			// Compaction aborted: the history is untouched and the waiting
-			// send() aborts the whole turn — a Stop during the pre-turn
-			// compaction must not still stream the answer afterwards
-			// (review finding). The effects land synchronously, BEFORE the
-			// cancel await below: a new send started during that await must
-			// be able to supersede them — writing the error after the await
-			// would attribute a stale "compaction cancelled" message to the
-			// new, healthy turn (review finding).
+			// Compaction aborted: the history is untouched and the waiting send()
+			// aborts the whole turn. The effects land synchronously, BEFORE the
+			// cancel await below: writing the error after the await would
+			// attribute a stale "compaction cancelled" message to a new, healthy
+			// turn.
 			this.error = t('chat.compactCancelled');
 			claimedCompactResolve?.(true);
 		}
@@ -1103,9 +979,9 @@ class ChatStore {
 		if (mode === 'compact') return;
 		const conv = this.conversations.find((c) => c.id === conversationId);
 		if (!conv) return;
-		// Identity, not the captured index: compaction during the await may
-		// have re-indexed the history; indexOf -1 = the slot was replaced away
-		// — nothing left to finalize (writing would corrupt the new history).
+		// Identity, not the captured index: compaction during the await may have
+		// re-indexed the history; indexOf -1 = the slot was replaced away —
+		// nothing left to finalize.
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
 		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled');
 	}
@@ -1115,10 +991,8 @@ class ChatStore {
 		const un = this.unlisten;
 		this.unlisten = null;
 		this.streaming = null;
-		// Single teardown point for BOTH stream kinds (compaction + turn): the
-		// status-bar "working" signal is cleared here, so every exit path —
-		// done, failed, Stop, invoke error — retires it. No path can leave a
-		// stuck indicator (user request 2026-12-06).
+		// Single teardown point for BOTH stream kinds: the status-bar "working"
+		// signal is cleared here, so no exit path can leave a stuck indicator.
 		ui.setActivity('chat', null);
 		void un?.();
 	}
@@ -1148,20 +1022,17 @@ class ChatStore {
 		const saved = this.persistConversations();
 		if (failure) {
 			if (failure !== 'cancelled' && saved) {
-				// The persist JUST failed: its "history could not be saved"
-				// error is the more urgent fact and must not be overwritten by
-				// the turn error (review finding). The failure stays visible in
-				// the assistant bubble either way.
+				// The persist JUST failed: its "history could not be saved" error is
+				// the more urgent fact and must not be overwritten by the turn
+				// error; the failure stays visible in the bubble either way.
 				this.error = failure;
 				this.errorPersistent = false;
 			}
 		} else if (!this.errorPersistent) {
-			// A successful turn clears one-turn errors: a compaction failure
-			// the turn survived stays visible *through* the turn (it explains
-			// the overflow risk), but it must not linger next to a completed
-			// answer (review finding). Persistent errors (quota, "still near
-			// the limit") describe ongoing state and stay until a later send
-			// supersedes them (review findings, rounds 6-7).
+			// A successful turn clears one-turn errors: a compaction failure the
+			// turn survived must not linger next to a completed answer.
+			// Persistent errors (quota, "still near the limit") stay until a
+			// later send supersedes them.
 			this.error = null;
 		}
 		void this.refreshStatus();
@@ -1234,10 +1105,8 @@ class ChatStore {
 
 	// -- status strip --------------------------------------------------------
 
-	/** Generation counter for refreshStatus: overlapping calls (quick
-	 *  provider/model switches) can resolve out of order, and a stale call
-	 *  must not overwrite the newer status/window (review finding). Every
-	 *  call bumps the counter; only the newest call's results land. */
+	/** Generation counter for refreshStatus: overlapping calls can resolve out
+	 *  of order, and a stale call must not overwrite the newer status/window. */
 	private statusGen = 0;
 	/** The in-flight refresh, so send() can await it before reading the
 	 *  window (a switch's refresh may still be running when the user
@@ -1259,11 +1128,9 @@ class ChatStore {
 			this.windowProviderId = null;
 			return;
 		}
-		// The two IPC calls are independent: run them together instead of
-		// two sequential awaits (review finding — halves the window during
-		// which send() could read a stale value). The model is captured here
-		// and stamped with the window it was resolved for, so send() can tell
-		// whether the window belongs to its model (review finding).
+		// The two IPC calls are independent: run them together instead of two
+		// sequential awaits. The model is captured here and stamped with the
+		// window it was resolved for, so send() can verify the match.
 		const model = this.activeModel ?? provider.model;
 		const [status, window] = await Promise.all([
 			chatStatus(provider).catch(() => null),
@@ -1281,28 +1148,20 @@ class ChatStore {
 
 	/** Estimated context tokens of the active conversation: the backend's
 	 *  reported `input_tokens` of the last turn (calibration anchor) plus a
-	 *  chars/4 estimate of everything added since; pure chars/4 before the
-	 *  first report. The anchor includes the system/rules section while
-	 *  `chars` counts messages only, so the estimate runs high by the
-	 *  system-prompt size — the safe direction (the window is the TOTAL the
-	 *  request occupies, and the trigger compares against it). The divergence
-	 *  scales with the rules size, not "slightly": when it makes compaction
-	 *  useless (the history fits the keep budget), compact()'s pre-check
-	 *  skips the summary turn and surfaces the rules/window warning instead
-	 *  (review finding). */
+	 *  chars/4 estimate of everything added since. The anchor includes the
+	 *  system/rules section while `chars` counts messages only, so the estimate
+	 *  runs high by the system-prompt size — the safe direction (the window is
+	 *  the TOTAL the request occupies). */
 	get estimatedTokens(): number {
 		const conv = this.active;
 		return conv ? this.estimateTokensOf(conv) : 0;
 	}
 
-	/** Single-entry memo for the estimate (review finding): every streaming
-	 *  render re-evaluates estimatedTokens / compactThresholdReached /
-	 *  compactPending, and each used to run a full O(history) reduce. The key
-	 *  is O(1) to check — the messages array, the calibration anchor and the
-	 *  last message's length: a writeFinal filling the placeholder changes the
-	 *  length, a compaction replaces the array, a calibration replaces the
-	 *  anchor. Streaming deltas accumulate on the streaming state, not the
-	 *  messages, so mid-turn renders all hit the memo. */
+	/** Single-entry memo for the estimate: every streaming render re-evaluates
+	 *  the estimate getters, and each would run a full O(history) reduce. The
+	 *  key is O(1) to check — the messages array, the calibration anchor and
+	 *  the last message's length. Streaming deltas accumulate on the streaming
+	 *  state, not the messages, so mid-turn renders hit the memo. */
 	private estMemo: {
 		msgs: ChatMsg[];
 		base: Conversation['contextBaseline'];
@@ -1310,11 +1169,9 @@ class ChatStore {
 		value: number;
 	} | null = null;
 
-	/** Token estimate for ONE conversation. The compaction guard needs the
-	 *  passed conversation's own estimate: send() awaits the status refresh,
-	 *  and the user may switch chats during that await — the guard must not
-	 *  mix the new active conversation's state into the old one's decision
-	 *  (review finding). */
+	/** Token estimate for ONE conversation: the compaction guard must not mix
+	 *  the new active conversation's state into the old one's decision (the
+	 *  user may switch chats during send()'s status await). */
 	private estimateTokensOf(conv: Conversation): number {
 		const msgs = conv.messages;
 		const tailLen = msgs.length > 0 ? msgs[msgs.length - 1].content.length : 0;
@@ -1344,21 +1201,17 @@ class ChatStore {
 		return w !== null && this.estimatedTokens >= Math.floor(w * COMPACT_TRIGGER_RATIO);
 	}
 
-	/** Whether auto-compaction should run before the next turn: the trigger
-	 *  is crossed AND the history grew enough since the last compaction.
-	 *  The margin is the re-fire guard (review finding 2026-12-06): a
-	 *  summary that did not free enough space — or a compaction whose error
-	 *  the user is watching — must not make every single turn pay for
-	 *  another compaction turn. */
+	/** Whether auto-compaction should run before the next turn: the trigger is
+	 *  crossed AND the history grew enough since the last attempt — the margin
+	 *  is the re-fire guard so a summary that freed little space does not make
+	 *  every turn pay for another compaction turn. */
 	private compactDue(conv: Conversation): boolean {
 		const w = this.contextWindow;
 		if (w === null) return false;
 		// At most ONE in-context message can never be compacted: the keep loop
-		// always keeps the newest message, so nothing could be replaced —
-		// compacting would spend a model summary turn and then fail with a
-		// wrong "fits the keep budget" error (review finding). Once a second
-		// in-context message exists, the older one becomes replaceable.
-		// (Superseded messages don't count — they are already out of context.)
+		// always keeps the newest message, so nothing could be replaced. Once a
+		// second in-context message exists, the older one becomes replaceable.
+		// (Superseded messages don't count — already out of context.)
 		if (conv.messages.filter((m) => !m.superseded).length <= 1) return false;
 		const est = this.estimateTokensOf(conv);
 		if (est < Math.floor(w * COMPACT_TRIGGER_RATIO)) return false;
@@ -1366,10 +1219,9 @@ class ChatStore {
 		return last == null || est >= last + w * COMPACT_RE_FIRE_MARGIN_RATIO;
 	}
 
-	/** True when the NEXT send will actually compact: threshold crossed AND
-	 *  the re-fire guard allows it. The strip warning uses this, not the raw
-	 *  threshold — after a suppressed attempt the raw threshold would
-	 *  promise a compaction that will not run (review finding). */
+	/** True when the NEXT send will actually compact: threshold crossed AND the
+	 *  re-fire guard allows it. The strip warning uses this, not the raw
+	 *  threshold, so it never promises a compaction that will not run. */
 	get compactPending(): boolean {
 		const conv = this.active;
 		return conv !== undefined && this.compactDue(conv);
@@ -1377,30 +1229,25 @@ class ChatStore {
 
 	// -- auto-compaction -------------------------------------------------------
 
-	/** Summarizes the conversation history in place (auto-compaction, user
-	 *  request 2026-12-06). Runs as a real model turn on its own channel —
-	 *  same governor, cancellation and rules delivery as a normal turn — and
-	 *  resolves when the stream ended. `'success'` replaced the history;
-	 *  `'failed'` left it untouched (the error is set, the caller proceeds
-	 *  with the original one); `'cancelled'` means Stop won — the caller
-	 *  must abort the whole send, not stream after a cancelled summary. */
+	/** Summarizes the conversation history in place. Runs as a real model turn
+	 *  on its own channel — same governor, cancellation and rules delivery as a
+	 *  normal turn. `'success'` replaced the history; `'failed'` left it
+	 *  untouched (the caller proceeds with the original); `'cancelled'` means
+	 *  Stop won — the caller must abort the whole send. */
 	private async compact(
 		conv: Conversation,
 		provider: Provider,
 		model: string
 	): Promise<'success' | 'failed' | 'cancelled'> {
 		const channel = newId();
-		// The window that triggered the compaction: a provider/conversation
-		// switch mid-stream could null this.contextWindow, and the keep-budget
-		// must not collapse to zero because of it (review finding).
+		// The window that triggered the compaction, captured up front: a
+		// provider/conversation switch mid-stream could null it and the
+		// keep-budget must not collapse to zero.
 		const windowAtCompact = this.contextWindow ?? 0;
-		// Pre-check (review finding): when the WHOLE history already fits the
-		// keep budget, applyCompact would replace nothing — the window pressure
-		// comes from the system/rules section, which compaction cannot shrink
-		// (the estimate intentionally includes it: the window is the TOTAL the
-		// request occupies). Skipping the summary turn here saves a wasted model
-		// turn per growth margin on heavy-rules setups and surfaces the
-		// actionable warning instead of the puzzling "nothing to replace".
+		// Pre-check: when the WHOLE history already fits the keep budget,
+		// applyCompact would replace nothing — the window pressure comes from
+		// the system/rules section, which compaction cannot shrink. Skip the
+		// summary turn and surface the actionable warning instead.
 		if (windowAtCompact > 0) {
 			const keepBudgetChars = Math.floor(windowAtCompact * COMPACT_KEEP_RATIO * CHARS_PER_TOKEN);
 			// In-context chars only: superseded messages never reach the model,
@@ -1423,16 +1270,15 @@ class ChatStore {
 			historyChars: 0
 		};
 		// Name the operation in the status bar from the moment the summary turn
-		// starts; closeStream() retires it on every exit (user request 2026-12-06).
+		// starts; closeStream() retires it on every exit.
 		ui.setActivity('chat', t('chat.status.compacting'));
 		this.error = null;
 		this.errorPersistent = false;
 		let compacted = false;
-		// The resolve value carries the outcome: `false` = the stream ended
-		// on its own (done/failed/invoke error), `true` = Stop claimed this
-		// compaction. stop() claims the resolver synchronously *before* any
-		// await, so a compaction started during a cancel await can never
-		// receive the old stop's signal (review finding, round 6).
+		// The resolve value carries the outcome: `false` = the stream ended on its
+		// own, `true` = Stop claimed this compaction. stop() claims the resolver
+		// synchronously *before* any await, so a new compaction can never receive
+		// an old stop's signal.
 		let finalize: (cancelled: boolean) => void = () => {};
 		const finished = new Promise<boolean>((resolve) => {
 			finalize = resolve;
@@ -1465,12 +1311,9 @@ class ChatStore {
 				}
 			});
 		} catch (err) {
-			// Event registration failed (webview teardown / IPC error): no
-			// event can ever arrive on this channel. Without this the
-			// deferred hangs send() forever and the streaming state silently
-			// blocks the composer (review finding). Same shape as the
-			// invoke-level failure below: history untouched, the turn
-			// proceeds with the error shown.
+			// Event registration failed (webview teardown / IPC error): no event can
+			// ever arrive on this channel — without this the deferred hangs send()
+			// forever. History untouched, the turn proceeds with the error shown.
 			if (this.streaming?.channel !== channel) {
 				// Stop landed during the listen await: report the cancel.
 				return 'cancelled';
@@ -1482,25 +1325,21 @@ class ChatStore {
 			this.anchorCompactAttempt(conv);
 			return 'failed';
 		}
-		// Stop may have landed between the streaming setup and the invoke:
-		// the cancel already resolved this promise — spawning the turn now
-		// would burn tokens on an orphaned summary nobody reads (review
-		// finding). No re-fire anchor: the cancel is the user's decision,
-		// and the unchanged history must re-trigger compaction on the next
-		// send (the opt-out stays the per-conversation toggle). The listener
-		// resolved during the await above was stored AFTER closeStream() had
-		// nulled this.unlisten — unregister it here instead of leaking it.
+		// Stop may have landed between the streaming setup and the invoke: the
+		// cancel already resolved this promise — spawning now would burn tokens
+		// on an orphaned summary nobody reads. No re-fire anchor: the unchanged
+		// history must re-trigger compaction on the next send. The listener
+		// resolved during the await was stored AFTER closeStream() nulled
+		// this.unlisten — unregister it here instead of leaking it.
 		if (this.streaming?.channel !== channel) {
 			this.unlisten?.();
 			this.unlisten = null;
 			return 'cancelled';
 		}
 		try {
-			// Failed turns keep their partial text / error message in the
-			// slot; those fragments must not become part of the permanent
-			// summary (review finding). Superseded messages stay out too —
-			// the summary summarizes what the model actually saw (an older
-			// summary is in-context and carries its facts forward).
+			// Failed turns keep their partial text in the slot; those fragments
+			// must not become part of the permanent summary. Superseded messages
+			// stay out too — the summary summarizes what the model actually saw.
 			const history: ChatMessage[] = conv.messages
 				.filter((m) => !m.failed && !m.superseded)
 				.map((m) => ({ role: m.role, content: m.content }));
@@ -1512,29 +1351,23 @@ class ChatStore {
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled }
 			);
-			// Stop may have landed while the invoke was in flight: the
-			// backend task is spawned by now, so a second cancel actually
-			// reaches it — the pre-invoke guard cannot cover this window
-			// (review finding).
+			// Stop may have landed while the invoke was in flight: the backend task
+			// is spawned by now, so a second cancel actually reaches it.
 			if (this.streaming?.channel !== channel) {
 				void chatCancel(channel).catch(() => undefined);
 			}
 		} catch (err) {
-			// Someone else closed the stream while the invoke was in flight:
-			// either Stop claimed this compaction (the deferred carries
-			// `true`) or a late done/failed event finalized it (`false`).
-			// Await the claimed outcome instead of guessing — returning
-			// 'cancelled' blindly would swallow a compaction that actually
-			// succeeded (review finding, round 6).
+			// Someone else closed the stream while the invoke was in flight: await
+			// the claimed outcome instead of guessing — returning 'cancelled'
+			// blindly would swallow a compaction that actually succeeded.
 			if (this.streaming?.channel !== channel) {
 				const cancelledLate = await finished;
 				if (compacted) return 'success';
 				return cancelledLate ? 'cancelled' : 'failed';
 			}
-			// Invoke-level failure before streaming (e.g. governor rejection):
-			// no task was spawned, so no `failed` event can ever arrive — the
-			// deferred promise must be resolved here, or `await finished`
-			// below hangs send() forever (security-review finding, 2026-12-06).
+			// Invoke-level failure before streaming (e.g. governor rejection): no
+			// task was spawned, so no `failed` event can arrive — the deferred
+			// must be resolved here, or `await finished` below hangs send() forever.
 			this.closeStream();
 			this.compactResolve = null;
 			this.error = `${t('chat.compactFailed')}: ${String(err)}`;
@@ -1548,39 +1381,30 @@ class ChatStore {
 			// send re-triggers compaction.
 			return 'cancelled';
 		}
-		// Anchor the re-fire guard on failed/empty attempts too: a
-		// persistently failing compaction must not re-run on every single
-		// turn — the runaway the margin guard exists to prevent (review
-		// finding).
+		// Anchor the re-fire guard on failed/empty attempts too: a persistently
+		// failing compaction must not re-run on every single turn.
 		this.anchorCompactAttempt(conv);
 		return 'failed';
 	}
 
-	/** Anchors the re-fire guard on a compaction attempt that did NOT
-	 *  replace the history: the next automatic compaction only fires once
-	 *  the (unchanged) history has grown by the margin again. The anchor
-	 *  uses the SAME estimator as the guard (baseline-anchored) — storing a
-	 *  raw chars/4 value would sit systematically below the calibrated
-	 *  estimate and let the guard re-fire on every turn (review finding). */
+	/** Anchors the re-fire guard on a compaction attempt that did NOT replace
+	 *  the history. The anchor uses the SAME estimator as the guard
+	 *  (baseline-anchored) — a raw chars/4 value would sit systematically
+	 *  below the calibrated estimate and let the guard re-fire on every turn. */
 	private anchorCompactAttempt(conv: Conversation): void {
 		conv.lastCompactTokens = this.estimateTokensOf(conv);
-		// Refresh updatedAt BEFORE persisting: persistConversations truncates
-		// to MAX_CONVERSATIONS ordered by updatedAt — with more conversations
-		// than the cap, a stale (oldest) anchor could slice off the very
-		// conversation a send is running in, and send()'s liveness guard would
-		// then drop the user's message silently (review finding). The anchor
-		// IS activity on this conversation.
+		// Refresh updatedAt BEFORE persisting: persistConversations truncates to
+		// MAX_CONVERSATIONS ordered by updatedAt, so a stale anchor could slice
+		// off the very conversation a send is running in. The anchor IS
+		// activity on this conversation.
 		conv.updatedAt = Date.now();
 		this.persistConversations();
 	}
 
-	/** Applies a successful compaction: the summary becomes a distinct bubble
-	 *  at the keep boundary, the most recent turns under COMPACT_KEEP_RATIO of
-	 *  `window` stay raw, and everything older is marked superseded — kept in
-	 *  the conversation for the user (dimmed, never sent to the model) instead
-	 *  of deleted (user decision 2026-12-07). Returns true when the model
-	 *  context was replaced (false on an empty summary — the history is kept
-	 *  rather than lost). */
+	/** Applies a successful compaction: the summary becomes a distinct bubble at
+	 *  the keep boundary, the most recent turns under COMPACT_KEEP_RATIO stay
+	 *  raw, and everything older is marked superseded — kept visible but never
+	 *  sent to the model. Returns true when the model context was replaced. */
 	private applyCompact(conv: Conversation, summary: string, window: number): boolean {
 		let trimmed = summary.trim();
 		if (!trimmed) {
@@ -1589,9 +1413,8 @@ class ChatStore {
 			return false;
 		}
 		// Cap the summary so summary + kept tail stay under the trigger ratio
-		// (0.5 + 0.25 < 0.8): one compaction then always frees enough space,
-		// instead of an overlong summary re-firing compaction every turn
-		// (review finding). Cut at a paragraph boundary, marker included.
+		// (0.5 + 0.25 < 0.8): one compaction then always frees enough space.
+		// Cut at a paragraph boundary, marker included.
 		const maxSummaryChars = Math.floor(window * COMPACT_SUMMARY_MAX_RATIO * CHARS_PER_TOKEN);
 		if (maxSummaryChars > 0 && trimmed.length > maxSummaryChars) {
 			const cut = trimmed.slice(0, maxSummaryChars);
@@ -1614,45 +1437,34 @@ class ChatStore {
 			keepFrom = i;
 		}
 		if (keepFrom === 0) {
-			// Defensive net, not a live path: unreachable while the invariants
-			// hold — compactDue() rejects single-message histories and
-			// compact()'s pre-check rejects a history that already fits the keep
-			// budget, so the keep loop always breaks before index 0. Kept so a
-			// future invariant break degrades to a visible error instead of
-			// silently prepending a summary that only ADDS context (review
-			// finding).
+			// Defensive net, not a live path: unreachable while compactDue() and
+			// compact()'s pre-check hold. Kept so a future invariant break
+			// degrades to a visible error instead of prepending a summary that
+			// only ADDS context.
 			this.error = t('chat.compactNothingToReplace');
 			return false;
 		}
-		// The replaced messages STAY in the conversation, marked superseded
-		// (user decision 2026-12-07: compacted history is kept, fully
-		// visible, dimmed) — only the model context shrinks to summary +
-		// kept tail. `replaced` counts the messages THIS compaction
-		// supersedes (an earlier compacted prefix may already be marked).
+		// The replaced messages STAY in the conversation, marked superseded —
+		// only the model context shrinks to summary + kept tail. `replaced`
+		// counts the messages THIS compaction supersedes.
 		const replaced = conv.messages.slice(0, keepFrom).filter((m) => !m.superseded).length;
 		conv.messages = [
 			...conv.messages.slice(0, keepFrom).map((m) => ({ ...m, superseded: true })),
 			{ role: 'user', content: trimmed, compacted: true },
 			...conv.messages.slice(keepFrom)
 		];
-		// Re-anchor instead of nulling (review finding): the ESTIMATE and the
-		// re-fire guard must speak the same units. The trigger compares against
-		// a baseline-calibrated estimate that INCLUDES the system/rules section
-		// (input_tokens is the whole request), so a raw chars/4 anchor sits
-		// systematically below it — whenever the system section exceeds the
-		// re-fire margin, compaction would re-run on EVERY turn. The old
-		// baseline's system share is derivable: input_tokens (system + messages)
-		// minus the messages' chars/4 at anchor time. The synthesized baseline
-		// lives until the next turn's reported input_tokens calibrates it
-		// again. Without a baseline (first compaction before any calibrated
-		// turn) the system share is unknown — the anchor is raw chars/4 and the
-		// guard can under-hold on system-heavy windows until that calibration.
+		// Re-anchor instead of nulling: the ESTIMATE and the re-fire guard must
+		// speak the same units. The trigger compares against a
+		// baseline-calibrated estimate that INCLUDES the system/rules section,
+		// so a raw chars/4 anchor would sit systematically below it and let
+		// compaction re-run on every turn. The old baseline's system share is
+		// derivable (input_tokens minus the messages' chars/4 at anchor time);
+		// the synthesized baseline lives until the next calibration.
 		const base = conv.contextBaseline;
 		const systemTokens =
 			base != null ? Math.max(0, base.tokens - Math.round(base.chars / CHARS_PER_TOKEN)) : 0;
-		// Post-compaction estimate, computed from THIS conversation — the user
-		// may have switched mid-stream. In-context chars only: the superseded
-		// prefix stays in the array but never enters the model context.
+		// Post-compaction estimate, computed from THIS conversation — the user may
+		// have switched mid-stream. In-context chars only.
 		const postChars = inContextChars(conv.messages);
 		const postTokens = Math.round(postChars / CHARS_PER_TOKEN);
 		conv.lastCompactTokens = postTokens + systemTokens;
@@ -1660,11 +1472,9 @@ class ChatStore {
 			base != null ? { tokens: systemTokens + postTokens, chars: postChars } : null;
 		conv.updatedAt = Date.now();
 		this.persistConversations();
-		// {n} = replaced count; {s}/{en} carry the English/German plural suffix
-		// (a locale key that needs neither simply ignores the replaces).
-		// Transient success note (kind 'ok'): renders in the success colour and
-		// auto-clears, so a completed compaction never reads as a persistent
-		// error in the status bar (review finding).
+		// {n} = replaced count; {s}/{en} carry the English/German plural suffix.
+		// Transient success note (kind 'ok'): a completed compaction never reads
+		// as a persistent error in the status bar.
 		ui.setStatus(
 			t('chat.compactedStatus')
 				.replace('{n}', String(replaced))
@@ -1672,14 +1482,12 @@ class ChatStore {
 				.replace('{en}', replaced === 1 ? '' : 'en'),
 			'ok'
 		);
-		// Compaction did not free enough space (overlong history, tiny
-		// window): say so — the re-fire guard holds off automatic compaction
-		// until the history grows again (review finding).
+		// Compaction did not free enough space: say so — the re-fire guard holds
+		// off automatic compaction until the history grows again.
 		if (window > 0 && conv.lastCompactTokens >= Math.floor(window * COMPACT_TRIGGER_RATIO)) {
 			this.error = t('chat.compactStillNear');
-			// Persistent: this compaction did NOT solve the context problem —
-			// the warning must survive the turn; the next send's clear retires
-			// it (review finding).
+			// Persistent: this compaction did NOT solve the context problem — the
+			// warning must survive the turn; the next send's clear retires it.
 			this.errorPersistent = true;
 		}
 		void this.refreshStatus();

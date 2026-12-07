@@ -2,8 +2,8 @@
  * Rules store (Phase 1e): which rule scopes are on, and the assembled-rules
  * report for the chat strip's chips.
  *
- * Rules are always loaded — they are not a Settings item (user request
- * 2026-12-06). All scopes default to enabled; the strip's rules menu holds
+ * Rules are always loaded — they are not a Settings item. All scopes default
+ * to enabled; the strip's rules menu holds
  * the only per-scope toggles. The report comes from Rust's `rules_report`,
  * which reads the exact sources the next turn will assemble, so the chips
  * never disagree with what the model receives.
@@ -50,14 +50,14 @@ class RulesStore {
 	report = $state<RulesReport | null>(null);
 
 	/** True when the latest refresh attempt failed: the chips then show a
-	 *  stale/missing cue instead of looking like "no rules active" (review
-	 *  finding — a first-load failure must not be indistinguishable from
-	 *  rules being off). */
+	 *  stale/missing cue instead of looking like "no rules active" — a
+	 *  first-load failure must not be indistinguishable from rules being
+	 *  off. */
 	reportFailed = $state(false);
 
 	/** Monotonic request counter: overlapping refreshes resolve latest-wins,
 	 *  so a slow report for an earlier input change cannot overwrite a newer
-	 *  one (review finding — chips must never contradict the next turn). */
+	 *  one. */
 	private refreshSeq = 0;
 
 	private persist(): void {
@@ -101,7 +101,7 @@ class RulesStore {
 			this.reportFailed = false;
 		} catch {
 			// Keep the last good report: a transient IPC failure must not wipe
-			// the chips (review finding). The next refresh replaces it. Flag
+			// the chips. The next refresh replaces it. Flag
 			// the failure so the UI can cue "state may be stale" instead of
 			// looking like rules are simply off.
 			if (seq === this.refreshSeq) this.reportFailed = true;
@@ -120,7 +120,7 @@ class RulesStore {
 
 	/** Scopes whose enabled source failed to read (corrupt, permissions,
 	 *  symlink): they contribute nothing and the chip must warn, so a broken
-	 *  rules file never looks like "rules simply off" (review finding). */
+	 *  rules file never looks like "rules simply off". */
 	get failedScopes(): RuleScopeReport[] {
 		return (this.report?.scopes ?? []).filter((s) => s.enabled && s.error !== null);
 	}

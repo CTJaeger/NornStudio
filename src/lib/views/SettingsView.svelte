@@ -10,7 +10,7 @@ import type { ModuleSettingSchema } from '../modules/types';
 import { t } from '../i18n';
 
 // The settings module is the shell's own entry point and always active,
-// so it is not offered as a toggleable module here (user request 2026-12-06).
+// so it is not offered as a toggleable module here.
 const modules = $derived(allModules().filter((m) => m.id !== 'core.settings'));
 
 function onSettingChange(moduleId: string, schema: ModuleSettingSchema, raw: string): void {

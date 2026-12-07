@@ -1,6 +1,6 @@
 //! Secret storage: OS keyring first, encrypted age-vault as fallback.
 //!
-//! Design (user request 2026-12-05, "encrypted vault"):
+//! Design:
 //! - Primary store is the OS keyring (macOS Keychain, Windows Credential
 //!   Manager, Linux Secret Service). It is an encrypted vault integrated with
 //!   the OS; no master password of ours is involved.
@@ -16,7 +16,7 @@
 //!   unfeatured build stores secrets in process memory only.
 //!   [`keyring_backend_available`] therefore probes with a real round trip.
 //! - Slow work (scrypt derivation, file IO) runs in `spawn_blocking` and the
-//!   state mutex is never held across it (review findings 9/10).
+//!   state mutex is never held across it.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -59,7 +59,7 @@ fn vault_state() -> &'static Mutex<VaultState> {
 }
 
 /// Locks the vault state, mapping poisoning to an error instead of panicking
-/// (review finding 9: no `.expect()` on command paths).
+///` on command paths).
 fn lock_state() -> Result<MutexGuard<'static, VaultState>, String> {
     vault_state()
         .lock()
@@ -99,7 +99,7 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
         age::encrypt_and_armor(&age::scrypt::Recipient::new(identity), plaintext.as_bytes())
             .map_err(|e| format!("cannot encrypt vault: {e}"))?;
 
-    // Atomic write (review finding 10): temp file in the same directory,
+    // Atomic write: temp file in the same directory,
     // owner-only permissions set *before* the content lands, then rename.
     // A crash mid-write can no longer leave a corrupt vault behind.
     let dir = path
@@ -184,7 +184,7 @@ pub fn key_status(app: tauri::AppHandle) -> Result<KeyStatus, String> {
 }
 
 /// Unlocks (or creates) the vault with the master password. Validation runs
-/// off the async runtime: scrypt derivation takes ~0.5–1 s (review finding 9).
+/// off the async runtime: scrypt derivation takes ~0.5–1 s.
 #[tauri::command]
 pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
     let path = vault_path(&app)?;
@@ -244,7 +244,7 @@ pub async fn key_save(
 ///
 /// Internal entry point shared by the chat commands, so secrets are always
 /// fetched inside Rust — there is deliberately **no** IPC command that
-/// returns a secret to the frontend (review finding 3).
+/// returns a secret to the frontend.
 pub async fn read_secret(
     app: &tauri::AppHandle,
     provider_id: &str,

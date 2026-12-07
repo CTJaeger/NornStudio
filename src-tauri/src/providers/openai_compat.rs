@@ -32,7 +32,7 @@ fn auth_header(api_key: Option<&str>) -> Option<String> {
 /// Substring-matching the whole URL (the previous approach) misrouted any
 /// lookalike host — e.g. a corporate gateway at
 /// `https://gw.corp.example/api.openai.com/v1` — into the `developer` role,
-/// which most non-OpenAI backends reject with a 400 (review finding). Host
+/// which most non-OpenAI backends reject with a 400. Host
 /// comparison is case-insensitive (DNS is); userinfo, ports and paths are
 /// ignored, and an unparseable URL is treated as "not OpenAI" (the safe
 /// default: `system` works on every backend, `developer` does not).
@@ -50,7 +50,7 @@ pub(crate) fn is_official_openai(base: &str) -> bool {
 /// generation included. Shared with the context-window table in
 /// commands/context.rs: two copies could drift, leaving role selection
 /// (developer vs system) and the compaction trigger disagreeing about
-/// which generation a model belongs to (review finding).
+/// which generation a model belongs to.
 pub(crate) fn is_o_series_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     let first = m.split(['-', '.', ':']).next().unwrap_or("");
@@ -59,7 +59,7 @@ pub(crate) fn is_o_series_model(model: &str) -> bool {
         && first[1..].bytes().all(|b| b.is_ascii_digit())
         // No leading zero: "o0" is not a generation, and neither are "o00"/
         // "o01"-style ids — the old `!= "0"` check only caught the literal
-        // "o0" (review finding). Excluding them falls back to `system`/
+        // "o0". Excluding them falls back to `system`/
         // unknown-window, the safe defaults.
         && !first[1..].starts_with('0')
 }
@@ -67,7 +67,7 @@ pub(crate) fn is_o_series_model(model: &str) -> bool {
 /// The OpenAI model names whose endpoint expects the `developer` role over
 /// `system`: the reasoning generation (o series, gpt-5 onward).
 ///
-/// The host alone is not enough (review finding): `system` is the legacy
+/// The host alone is not enough: `system` is the legacy
 /// role OpenAI accepts on *every* model for backwards compatibility, while
 /// `developer` is only guaranteed from the reasoning generation up — so a
 /// gpt-4o provider on api.openai.com must keep `system` or every rules-
@@ -97,7 +97,7 @@ pub async fn stream(
 ) -> Result<(), String> {
     let client = client()?;
     // Rules (Phase 1e) ride as a leading system-style message. The role name
-    // differs across the family (review findings): reasoning-era OpenAI
+    // differs across the family: reasoning-era OpenAI
     // models (o1/o3/gpt-5 generation) expect `developer`, while everything
     // else — Ollama, llama.cpp, LM Studio, proxies, and even older models on
     // api.openai.com — takes the traditional `system` spelling, which OpenAI
@@ -110,9 +110,9 @@ pub async fn stream(
             "system"
         };
     // Serialize the history once and prepend the rules entry, instead of
-    // cloning every message into an intermediate Vec (review finding: the
-    // clone doubled transient allocation on long conversations). Going
-    // through `ChatMessage::Serialize` keeps the wire shape from drifting.
+    // cloning every message into an intermediate Vec (the clone doubled
+    // transient allocation on long conversations). Going through
+    // `ChatMessage::Serialize` keeps the wire shape from drifting.
     let mut message_values = match serde_json::to_value(messages) {
         Ok(serde_json::Value::Array(arr)) => arr,
         Ok(_) => return Err("message history did not serialize to an array".to_string()),
@@ -158,7 +158,7 @@ pub async fn stream(
 
     use futures_util::StreamExt;
     // `[DONE]` ends the stream even if the server keeps the connection open;
-    // an idle timeout bounds servers that stall mid-stream (review finding 7).
+    // an idle timeout bounds servers that stall mid-stream.
     'events: loop {
         let next = tokio::time::timeout(super::STREAM_IDLE_TIMEOUT, stream.next()).await;
         let chunk = match next {
@@ -240,7 +240,7 @@ pub async fn list_models(
 mod tests {
     use super::{is_o_series_model, is_official_openai, is_reasoning_generation_model};
 
-    /// Regression (review finding): the developer-vs-system role decision
+    /// Regression: the developer-vs-system role decision
     /// must key on the URL *host*, not a substring of the whole URL — a
     /// lookalike gateway path must not be misrouted.
     #[test]
@@ -261,7 +261,7 @@ mod tests {
         assert!(!is_official_openai("not a url"));
     }
 
-    /// Regression (review finding): the `developer` role is only for the
+    /// Regression: the `developer` role is only for the
     /// reasoning generation; older models on api.openai.com keep `system`,
     /// which OpenAI accepts universally.
     #[test]
@@ -278,7 +278,7 @@ mod tests {
         assert!(!is_reasoning_generation_model("llama3.1"));
     }
 
-    /// The shared o-series grammar (review finding): ONE predicate for role
+    /// The shared o-series grammar: ONE predicate for role
     /// AND window — a future two-digit generation (o10) matches by
     /// construction instead of accidentally via the "o1" prefix.
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         assert!(is_o_series_model("O10"));
         assert!(is_o_series_model("o12:mini"));
         assert!(!is_o_series_model("o0"));
-        // Leading-zero ids are not generations either (review finding): the
+        // Leading-zero ids are not generations either: the
         // old `!= "0"` check let "o00"/"o01" through as o-series.
         assert!(!is_o_series_model("o00"));
         assert!(!is_o_series_model("o01"));

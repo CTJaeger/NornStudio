@@ -4,7 +4,7 @@
 //! payloads. Deliberately tiny: all three backends speak the same SSE
 //! framing but different JSON bodies, so only the framing is shared.
 //!
-//! Correctness notes (review 2026-12-05):
+//! Correctness notes:
 //! - The buffer is raw **bytes**, decoded per *complete* line. Decoding per
 //!   chunk would corrupt multi-byte UTF-8 characters split across chunk
 //!   boundaries (German umlauts, CJK) — a complete line never splits a rune.

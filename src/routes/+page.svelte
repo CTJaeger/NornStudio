@@ -20,7 +20,7 @@ let info = $state<AppInfo | null>(null);
 let sidebarComponent = $state<Component | null>(null);
 let mainComponent = $state<Component | null>(null);
 
-// Resizable sidebar (user request 2026-12-06): width persists across sessions.
+// Resizable sidebar: width persists across sessions.
 const SIDEBAR_WIDTH_KEY = 'ai-studio.sidebar-width';
 let sidebarWidth = $state(260);
 let dragging = $state(false);
@@ -56,7 +56,7 @@ $effect(() => {
 let mainToken = 0;
 $effect(() => {
 	const id = ui.mainView;
-	// Activation applies to main-surface modules too (review finding C4):
+	// Activation applies to main-surface modules too:
 	// a deactivated module must not render even if something sets mainView.
 	const mod = allModules().find((m) => m.id === id && m.surface === 'main' && isActive(m));
 	const token = ++mainToken;
@@ -217,7 +217,7 @@ const toolsModule = allModules().find((m) => m.id === 'core.tools');
 	<footer class="statusbar">
 		<span>{ui.workspacePath ?? t('shell.noFolder')}</span>
 		{#if ui.activities.length > 0}
-			<!-- "Working" signal (user request 2026-12-06): a long operation must
+			<!-- "Working" signal: a long operation must
 			     never look like a freeze. Names what is running (compaction,
 			     streaming, provider test); several can run at once. -->
 			<span class="status-activity">

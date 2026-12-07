@@ -10,10 +10,10 @@
 //!
 //! Security posture (ROADMAP Phase 1b review items):
 //! - Only three endpoint sources are probed: localhost default ports,
-//!   URLs the user registered explicitly (user-confirmed registration),
+//!   URLs the user registered explicitly,
 //!   and the well-known tool ports of ONE host the user typed into the
-//!   host-scan field (`scan_host`, 2026-12-07 user request — tools on
-//!   another machine are the normal case, not the exception). No subnet
+//!   host-scan field (`scan_host` — tools on another machine are the normal
+//!   case, not the exception). No subnet
 //!   sweep, no external calls — LAN-local by construction.
 //! - Every probe is a single short-timeout GET that carries no auth
 //!   headers and follows no redirects (a registered URL is contacted
@@ -25,7 +25,7 @@
 //!   tool's key travels through the normal provider keyring flow when the
 //!   tool is used as a provider.
 //!
-//! Response shapes were verified against live servers (2026-12-07):
+//! Response shapes were verified against live servers:
 //! ComfyUI `/system_stats` (0.46.3) and Imagination Studio's host-allow +
 //! access-key gates (403 "host not allowed", 401 `"access":"key"`). The
 //! Ollama / llama.cpp / LM Studio / A1111 shapes follow their documented
@@ -112,7 +112,7 @@ const MAX_BASE_LEN: usize = 256;
 const CONCURRENT_PROBES: usize = 6;
 /// Overall per-candidate deadline: the fingerprint chain is up to six GETs,
 /// and a firewall that accepts connections but never answers would
-/// otherwise hold a candidate for six full probe timeouts (review finding).
+/// otherwise hold a candidate for six full probe timeouts.
 const CANDIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The scan HTTP client: short timeouts covering the whole request INCLUDING
@@ -327,7 +327,7 @@ async fn probe_llamacpp(client: &reqwest::Client, base: &str) -> Option<Discover
     // Require a llama.cpp-specific marker before claiming the identity:
     // `/props` is a plausible path for other services too (8080 is a common
     // dev-server port), and a generic JSON envelope must not be reported as
-    // llama.cpp (review finding). Schema drift then falls through to the
+    // llama.cpp. Schema drift then falls through to the
     // generic /v1/models check instead of mislabeling.
     let has_marker = v.get("default_generation_settings").is_some()
         || v.get("n_ctx").is_some()
@@ -374,7 +374,7 @@ async fn probe_a1111(client: &reqwest::Client, base: &str) -> Option<DiscoveredT
     // Marker gate, same posture as llama.cpp: every real options answer
     // carries `sd_model_checkpoint` (null when no checkpoint is loaded) and
     // the generation settings; a generic envelope must not be reported as
-    // A1111 (review finding).
+    // A1111.
     let has_marker = v.get("sd_model_checkpoint").is_some() || v.get("samples_per_img").is_some();
     if !has_marker {
         return None;
@@ -407,8 +407,7 @@ async fn probe_imagination(client: &reqwest::Client, base: &str) -> Option<Disco
     let text = super::context::read_capped(resp).await.ok()?;
     let auth_required = if status == 200 {
         // An open studio still has to answer with a JSON OBJECT — a plain
-        // 200 page or scalar/array body on this path is not the studio
-        // (review finding; the sibling probes enforce the same).
+        // 200 page or scalar/array body on this path is not the studio.
         let v: Value = serde_json::from_str(&text).ok()?;
         if !v.is_object() {
             return None;
@@ -492,8 +491,7 @@ fn model_ids(v: &Value) -> Vec<String> {
 /// Reads `v[outer][][inner]` as a list of non-empty strings, deduped and
 /// capped at [`MAX_MODELS`]; malformed entries are skipped, never fatal.
 /// The dedupe matters downstream: the view renders the list as a keyed
-/// `{#each}`, and duplicate ids would break its reconciliation (review
-/// finding).
+/// `{#each}`, and duplicate ids would break its reconciliation.
 fn string_array_field(v: &Value, outer: &str, inner: &str) -> Vec<String> {
     v.get(outer)
         .and_then(Value::as_array)
@@ -648,7 +646,7 @@ mod tests {
     #[test]
     fn dedupes_model_ids() {
         // The view renders the list as a keyed {#each} — duplicate ids
-        // would break its reconciliation (review finding).
+        // would break its reconciliation.
         let v = json!({"data": [{"id": "m"}, {"id": "m"}, {"id": "n"}, {"id": ""}]});
         assert_eq!(model_ids(&v), ["m", "n"]);
     }

@@ -84,7 +84,7 @@ function loadRegistered(): RegisteredTool[] {
 				const e = entry as RegisteredTool;
 				// Same http(s)+no-whitespace posture as registerTool: a
 				// foreign or hand-edited entry that could never scan must not
-				// load as a permanent "Not found" row (review finding).
+				// load as a permanent "Not found" row.
 				if (!/^https?:\/\/\S+$/i.test(e.baseUrl)) continue;
 				out.push({
 					id: e.id,
@@ -153,7 +153,7 @@ export function toolDisplayName(toolId: string): string {
 
 /** Record ids use the same scheme as the chat store's conversation/provider
  *  ids (`crypto.randomUUID` works in this webview — the chat store already
- *  depends on it; review finding). */
+ *  depends on it). */
 function newToolId(): string {
 	return crypto.randomUUID();
 }
@@ -177,8 +177,7 @@ class ToolsStore {
 	/** True while a host scan runs (drives the host-scan button). */
 	scanningHost = $state(false);
 	/** A scan requested while one was running — re-run after it finishes so
-	 *  a registration during an in-flight scan is never silently dropped
-	 *  (review finding). */
+	 *  a registration during an in-flight scan is never silently dropped. */
 	private scanPending = false;
 
 	/** Runs one scan: localhost defaults + the registered bases. Re-entrant
@@ -209,7 +208,7 @@ class ToolsStore {
 			if (changed) {
 				// Cap during the session, not just on reload: auto-rescan
 				// plus churned registrations must not grow the map without
-				// bound (review finding).
+				// bound.
 				this.lastSeen = Object.fromEntries(
 					Object.entries(next)
 						.sort((a, b) => b[1] - a[1])
@@ -230,10 +229,9 @@ class ToolsStore {
 	}
 
 	/** Scans one user-supplied host (name, IP, `host:port` or a pasted URL)
-	 *  for AI tools — the "tools on another machine" case (2026-12-07 user
-	 *  request). The Rust command validates the input and probes the
-	 *  well-known tool ports; failures surface as a status message and the
-	 *  previous results stay untouched. */
+	 *  for AI tools — the "tools on another machine" case. The Rust command
+	 *  validates the input and probes the well-known tool ports; failures
+	 *  surface as a status message and the previous results stay untouched. */
 	async scanHost(raw: string): Promise<void> {
 		const trimmed = raw.trim();
 		if (trimmed.length === 0 || this.scanningHost) return;
@@ -267,8 +265,8 @@ class ToolsStore {
 
 	/** True when the tool is already wired as a chat provider — the row's
 	 *  "Use" button then shows its inert in-chat state instead of offering
-	 *  "Use" again (2026-12-07 user request: a tool that is ready must not
-	 *  look like it still needs doing). */
+	 *  "Use" again: a tool that is ready must not look like it still needs
+	 *  doing. */
 	isInChat(tool: DiscoveredTool): boolean {
 		const id = providerIdFor(tool.base_url);
 		return chat.providers.some((p) => p.id === id);
@@ -276,10 +274,10 @@ class ToolsStore {
 
 	/** Stamps the scanner's flavor onto providers that already exist for a
 	 *  found tool's URL. Providers created before the flavor stamp existed
-	 *  (2026-12-07 user report: every openai_compat provider showed the
-	 *  generic chip icon) pick up their dedicated icon at the next scan
-	 *  without the user re-clicking "Use" — which the inert in-chat state
-	 *  no longer offers. Touches existing records only; registers nothing. */
+	 *  (every openai_compat provider showed the generic chip icon) pick up
+	 *  their dedicated icon at the next scan without the user re-clicking
+	 *  "Use" — which the inert in-chat state no longer offers. Touches
+	 *  existing records only; registers nothing. */
 	private syncProviderFlavors(tools: DiscoveredTool[]): void {
 		for (const tool of tools) {
 			const id = providerIdFor(tool.base_url);
@@ -327,8 +325,7 @@ class ToolsStore {
 		// engines implement the WHATWG URL standard): lowercased scheme/host,
 		// default ports dropped, trailing slashes removed. Without this the
 		// scan's normalized base_url never matches the registered entry —
-		// the tool would show a stale "Not found" row next to its live one
-		// (review finding).
+		// the tool would show a stale "Not found" row next to its live one.
 		let canonical: string;
 		try {
 			canonical = new URL(trimmedUrl).href.replace(/\/+$/, '');
@@ -372,13 +369,13 @@ class ToolsStore {
 	async useTool(tool: DiscoveredTool): Promise<void> {
 		// A text tool without models would persist a provider with an empty
 		// model (blank picker entry, confusing send failures) — the view
-		// disables the button; this guard is the backstop (review finding).
+		// disables the button; this guard is the backstop.
 		if (tool.capability !== 'text' || tool.models.length === 0) return;
 		const id = providerIdFor(tool.base_url);
 		const existing = chat.providers.find((p) => p.id === id);
 		// Keep the user's model pick while the server still serves it — a
 		// re-use must not silently swap to whatever model the server lists
-		// first (review finding).
+		// first.
 		const model =
 			existing && tool.models.includes(existing.model) ? existing.model : tool.models[0];
 		const base = providerBase(tool);
@@ -386,8 +383,8 @@ class ToolsStore {
 			// Merge IN PLACE: addProvider() moves the record to the end of
 			// the list, and that reorder could silently change the default
 			// active provider (the chat store guards this with
-			// patchProvider — review finding). The record's instructions,
-			// cached window and probe-provenance flags survive untouched.
+			// patchProvider). The record's instructions, cached window and
+			// probe-provenance flags survive untouched.
 			chat.patchProvider(id, {
 				model,
 				base_url: base,
@@ -411,8 +408,8 @@ class ToolsStore {
 		// A local server exposes its context window / slot count via the
 		// probe (llama.cpp /props, Ollama /api/show); cache them onto the
 		// record right here, or the provider arrives window-unknown and
-		// auto-compaction stays inactive (user report 2026-12-07 — the
-		// probe rules live in chat.cacheProbe, shared with the test path).
+		// auto-compaction stays inactive (the probe rules live in
+		// chat.cacheProbe, shared with the test path).
 		const rec = chat.providers.find((p) => p.id === id);
 		if (rec && rec.kind === 'openai_compat') {
 			const probe = await probeServer(rec).catch(() => null);
@@ -442,7 +439,7 @@ function providerBase(tool: DiscoveredTool): string {
 
 /** djb2 hash — collision-breaker for the provider-id slug: two URLs differing
  *  only in punctuation must not collapse to one id and silently overwrite
- *  each other's provider record or keyring entry (review finding). */
+ *  each other's provider record or keyring entry. */
 function hashBaseUrl(baseUrl: string): string {
 	let h = 5381;
 	for (let i = 0; i < baseUrl.length; i++) {

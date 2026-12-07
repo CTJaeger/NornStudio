@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 /// frontend's `ProviderKind` strings exactly. serde's `snake_case` turns
 /// `OpenAiCompat` into `open_ai_compat` and `lowercase` into `openaicompat`;
 /// neither is what the frontend sends (`openai_compat`), so the variant is
-/// renamed explicitly (user reports 2026-12-06 — two wrong guesses before).
+/// renamed explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -122,7 +122,7 @@ pub fn cap_error_body(text: String) -> String {
 pub const MAX_429_RETRIES: u32 = 2;
 
 /// User-facing backend error: raw status plus capped body, and — for the case
-/// that bit the first subscription turn (2026-12-06) — a hint that Anthropic
+/// that bit the first subscription turn — a hint that Anthropic
 /// is rate-limiting the subscription rather than the app misbehaving.
 pub fn error_message(status: reqwest::StatusCode, text: &str) -> String {
     let mut msg = format!(

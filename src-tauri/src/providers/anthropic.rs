@@ -46,8 +46,7 @@ fn is_oauth_secret(key: &str) -> bool {
 /// The billing block as a block list (not a JSON Value): the caller appends
 /// it to the system blocks directly, so a future shape change here cannot
 /// silently drop the gate block through a failed `as_array()` unpack — that
-/// would re-introduce the endless 429 loop the block exists to prevent
-/// (review finding).
+/// would re-introduce the endless 429 loop the block exists to prevent.
 fn billing_system_blocks() -> Vec<serde_json::Value> {
     vec![serde_json::json!({
         "type": "text",
@@ -96,7 +95,7 @@ pub async fn stream(
     }
     // 429s are retried with backoff (honouring `retry-after` when present):
     // burst limits clear in seconds, and the user's first subscription turn
-    // hit one (user report 2026-12-06).
+    // hit one.
     let url = format!("{}/v1/messages", base(config));
     let mut attempt = 0u32;
     let response = loop {

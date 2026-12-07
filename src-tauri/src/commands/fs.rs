@@ -81,7 +81,7 @@ pub fn list_dir(path: String) -> Result<DirListing, String> {
         }
         let entry_path = entry.path();
         // metadata() follows symlinks: a link to a directory must report
-        // is_dir so the explorer can expand it (review finding C3).
+        // is_dir so the explorer can expand it.
         let meta = fs::metadata(&entry_path)
             .map_err(|e| format!("cannot stat {}: {e}", entry_path.display()))?;
         let is_symlink = entry
@@ -111,7 +111,7 @@ pub fn list_dir(path: String) -> Result<DirListing, String> {
 /// Fails on: invalid path, non-file target, oversized file, or invalid UTF-8
 /// (binary files are not offered to the editor in v0). The read itself is
 /// bounded with `take`, so a file growing during the read cannot exceed the
-/// cap (review finding S3).
+/// cap.
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
     let file = validate_path(&path)?;
@@ -174,14 +174,13 @@ pub fn read_image_file(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(buf))
 }
 
-/// Atomic text write for the editor save (review finding: an earlier inline
-/// copy had drifted — missing the flush and the permission preservation).
+/// Atomic text write for the editor save.
 ///
 /// Collision-safe: a uniquely-named temp file in the same directory
 /// (O_EXCL semantics via `tempfile`) receives the content, inherits the
 /// original file's permission bits when one exists, and is then renamed over
 /// the target — so a crash mid-write cannot truncate the original, and
-/// saving `foo.aitmp`-named files cannot collide (review findings S1/S2).
+/// saving `foo.aitmp`-named files cannot collide.
 /// The caller owns path validation and any size cap.
 fn write_file_atomic(file: &Path, content: &str) -> Result<(), String> {
     let dir = file

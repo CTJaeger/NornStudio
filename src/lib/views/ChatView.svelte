@@ -24,7 +24,7 @@ import { providerIcon } from '../icons';
 /** Strato avatar for a message: the person icon for users; assistants get
  *  the icon of the provider that produced THIS answer (stamped at send
  *  time) — not the conversation's current provider, so switching providers
- *  mid-chat does not repaint older bubbles (user report 2026-12-06). The
+ *  mid-chat does not repaint older bubbles. The
  *  provider's tool flavor picks a dedicated icon (llama.cpp head, Ollama)
  *  when it has one; the protocol kind is the fallback. */
 function avatarName(msg: { role: string; provider?: string }): string {
@@ -45,10 +45,8 @@ let input = $state('');
 let taEl = $state<HTMLTextAreaElement | null>(null);
 
 /* The composer grows with the typed content up to 10 lines, then scrolls
-   internally so long drafts stay readable (user request 2026-12-07).
-   Runs on `input` — which also covers programmatic clears (send), since
-   the effect re-runs whenever the bound value changes. The cap is
-   measured from the computed line box + padding, not a magic number. */
+   internally. Runs on `input` — which also covers programmatic clears
+   (send); the cap is measured from the computed line box + padding. */
 $effect(() => {
 	const el = taEl;
 	if (el === null) return;
@@ -64,8 +62,7 @@ let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
 let showRulesMenu = $state(false);
 /** The rules chip + menu wrapper: outside-click dismissal compares against
- *  it (review finding — the menu needs a way to close besides re-clicking
- *  the chip). */
+ *  it (the menu needs a way to close besides re-clicking the chip). */
 let rulesWrap: HTMLElement | undefined = $state();
 
 /** Closes the rules menu on a click outside the chip/menu, or on Escape. */
@@ -86,7 +83,7 @@ const RULE_SCOPES: (keyof RulesEnabled)[] = ['global', 'project', 'provider'];
 
 onMount(() => {
 	chat.init();
-	// Rules-menu dismissal (review finding): a click outside the chip/menu or
+	// Rules-menu dismissal: a click outside the chip/menu or
 	// Escape closes it. Window listeners rather than <svelte:window> — the
 	// menu lives inside the status strip, where svelte:window is not allowed.
 	window.addEventListener('click', onWindowClick);
@@ -98,9 +95,8 @@ onMount(() => {
 });
 
 // Keep the newest message in view while streaming — but only when the
-// stream belongs to the conversation on screen (a compaction turn lasts
-// tens of seconds; switching chats must not scroll someone else's list,
-// review finding).
+// stream belongs to the conversation on screen: switching chats must not
+// scroll someone else's list.
 $effect(() => {
 	const text = chat.streaming?.text;
 	if (text !== undefined && messagesEl && chat.streaming?.conversationId === chat.activeId)
@@ -111,13 +107,13 @@ $effect(() => {
  *  the whole `chat.activeProvider` getter chain, so unrelated churn (a
  *  conversation switch) re-runs it even when the rules inputs did not
  *  change; the key guard skips the redundant IPC + disk re-read in that
- *  case (review finding). A genuine input change always produces a new key. */
+ *  case. A genuine input change always produces a new key. */
 let lastRefreshKey: string | null = null;
 
 /** Refreshes the rules report for the strip chips. Instructions are only
  *  forwarded while the provider scope is on: Rust discards them otherwise,
  *  and an uncapped instructions field must not ride across the IPC bridge on
- *  every refresh (review finding). */
+ *  every refresh. */
 function refreshRules(): void {
 	const instructions = rules.enabled.provider
 		? (chat.activeProvider?.instructions ?? null)
@@ -139,7 +135,7 @@ $effect(() => {
 /** Opens the global rules file in the built-in editor; creates it empty on
  *  first use. The path comes from Rust directly (not the report), so a
  *  corrupt/oversized file or a failed report never dead-ends the action
- *  (review finding); failures surface in the status message — including the
+ * ; failures surface in the status message — including the
  *  file path — instead of silently doing nothing.
  *
  *  Known boundary: a *binary*-corrupt rules file cannot be opened in a text
@@ -163,7 +159,7 @@ function send(): void {
 	// The store's busy getter covers BOTH phases of a send (the pre-stream
 	// claim and the running stream): clearing the input while a send is in
 	// flight but not yet streaming would silently lose the message when the
-	// store's guard rejects the second send (review finding).
+	// store's guard rejects the second send.
 	if (!text.trim() || chat.busy) return;
 	input = '';
 	void chat.send(text);
@@ -228,10 +224,9 @@ function openImage(path: string): void {
 			{#each chat.active?.messages ?? [] as msg, i (i)}
 				{@const streamingSlot = chat.streaming !== null && i === chat.streaming.assistantIndex && !msg.content && !msg.failed}
 				<!-- Local image references become thumbnail chips on EVERY
-				     message, not just model replies: pasting a path into
-				     your own message is how images enter a conversation
-				     (2026-12-07 user report — the chip was missing on
-				     user bubbles). User text still renders plain. -->
+				     message, not just model replies: pasting a path into your
+				     own message is how images enter a conversation. User text
+				     still renders plain. -->
 				{@const images = extractLocalImages(msg.content)}
 				{#if !streamingSlot}
 				<div
@@ -244,18 +239,16 @@ function openImage(path: string): void {
 					<div class="role">
 				<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
 				<!-- Auto-compaction artifact: a model-written summary that
-				     replaced older messages (user request 2026-12-06 —
-				     compaction is visible, never silent). -->
+				     replaced older messages. -->
 				{#if msg.compacted}
 					<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
-				<!-- Which model produced this answer (user request
-				     2026-12-06); older messages without a stamp show none. -->
+				<!-- Which model produced this answer; older messages without a
+				     stamp show none. -->
 				{:else if msg.role === 'assistant' && msg.model}
 					<span class="who" title={msg.model}>{msg.model}</span>
 				{/if}
-				<!-- Superseded messages keep their bubble (user decision
-				     2026-12-07) with a small marker: readable, but out of the
-				     model context. -->
+				<!-- Superseded messages keep their bubble with a small marker:
+				     readable, but out of the model context. -->
 				{#if msg.superseded}
 					<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
 				{/if}
@@ -292,15 +285,14 @@ function openImage(path: string): void {
 
 			<!-- The streaming bubble belongs to ITS conversation only: while a
 			     (compaction) turn runs in the background, another chat's view
-			     must not show its text (review finding 2026-12-06). The Stop
+			     must not show its text. The Stop
 			     button stays global — there is only ever one UI stream. -->
 			{#if chat.streaming && chat.streaming.conversationId === chat.activeId}
 				<div class="msg assistant">
 					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: chat.streaming.providerId })} size={18} /></div>
 					<div class="body">
 						<!-- Auto-compaction runs as a real model turn; it must be
-						     visible while it streams (user decision 2026-12-06:
-						     automatic + visible). -->
+						     visible while it streams. -->
 						{#if chat.streaming.mode === 'compact'}
 							<p class="compacting">{t('chat.status.compacting')}</p>
 						{/if}
@@ -320,15 +312,14 @@ function openImage(path: string): void {
 				aria-label={t('chat.placeholder')}
 				bind:this={taEl}
 			></textarea>
-			<!-- Control row INSIDE the box, modeled on the VSCode chat composer
-			     (user request 2026-12-07): rules / provider / model /
+			<!-- Control row INSIDE the box: rules / provider / model /
 			     auto-compact on the left, send or stop round on the right. -->
 			<div class="composer-bar">
-				<!-- Rules chip (Phase 1e): which scopes feed the system section.
-				     The menu holds the only per-scope controls — rules are always
-				     loaded and stay out of Settings (user request 2026-12-06).
-				     Toggling a scope flips `rules.enabled`, which re-runs the
-				     refresh $effect above, so no manual refresh is needed here. -->
+				<!-- Rules chip: which scopes feed the system section. The menu
+				     holds the only per-scope controls — rules are always loaded
+				     and stay out of Settings. Toggling a scope flips
+				     `rules.enabled`, which re-runs the refresh $effect above,
+				     so no manual refresh is needed here. -->
 				{#if chat.activeProvider}
 					<div class="rules-wrap" bind:this={rulesWrap}>
 						<button
@@ -361,8 +352,8 @@ function openImage(path: string): void {
 									</label>
 									{#if scopeError}
 										<!-- A failed source must be visible: the scope is
-										     enabled but contributes nothing (review finding —
-										     silently skipping would hide a broken rules file). -->
+										     enabled but contributes nothing; silently skipping
+										     would hide a broken rules file. -->
 										<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
 									{/if}
 								{/each}
@@ -381,8 +372,7 @@ function openImage(path: string): void {
 						{/if}
 					</div>
 				{/if}
-				<!-- Provider picker, styled as part of the bar (user request
-				     2026-12-06: same row look as the strip it came from). -->
+				<!-- Provider picker, styled as part of the bar. -->
 				{#if chat.providers.length}
 					<span class="select-wrap status-select">
 						<select
@@ -398,9 +388,8 @@ function openImage(path: string): void {
 							{/each}
 						</select>
 					</span>
-					<!-- Model switch for providers that serve several (Claude
-					     ships Opus/Sonnet/Fable/Haiku; user request 2026-12-06).
-					     Hidden while the provider offers only its one model. -->
+					<!-- Model switch for providers that serve several; hidden while
+					     the provider offers only its one model. -->
 					{#if chat.activeProvider}
 						<span class="select-wrap status-select">
 							<select
@@ -418,10 +407,9 @@ function openImage(path: string): void {
 						</span>
 					{/if}
 				{/if}
-				<!-- Auto-compaction opt-out (Phase 1 close-out): chat state, not
-				     app settings — same reason rules are not in Settings (user
-				     request 2026-12-06). The threshold warnings stay in the
-				     status strip, next to the numbers they describe. -->
+				<!-- Auto-compaction opt-out: chat state, not app settings — same
+				     reason rules are not in Settings. The threshold warnings
+				     stay in the status strip, next to the numbers they describe. -->
 				{#if chat.active}
 					<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
 						<input
@@ -435,7 +423,7 @@ function openImage(path: string): void {
 				<span class="spacer"></span>
 				<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
 				     the running stream): a hung status IPC would otherwise leave
-				     the composer with no cancel affordance (review finding). -->
+				     the composer with no cancel affordance. -->
 				{#if chat.busy}
 					<button
 						class="danger icon round"
@@ -447,8 +435,7 @@ function openImage(path: string): void {
 					</button>
 				{:else}
 					<!-- Icon-only send (the Strato set has a send glyph); the label
-					     stays for screen readers and the tooltip (user request
-					     2026-12-07: "the send button is still default"). -->
+					     stays for screen readers and the tooltip. -->
 					<button
 						class="icon round bare"
 						onclick={send}
@@ -462,12 +449,11 @@ function openImage(path: string): void {
 			</div>
 		</footer>
 
-		<!-- Status strip below the chat (user request 2026-12-05): model,
+		<!-- Status strip below the chat: model,
 		     slots + governor cap, context estimate / compaction hint. -->
 		<div class="status">
 			<!-- Model identification lives in the provider/model dropdowns
-			     below (user request 2026-12-06: no second "Model:" span);
-			     the model select lists the active provider's models, local
+			     below; the model select lists the active provider's models, local
 			     ones included. -->
 			{#if chat.status}
 				<span>
@@ -484,16 +470,15 @@ function openImage(path: string): void {
 				{t('chat.status.tokens')}: {chat.estimatedTokens.toLocaleString()}
 				<!-- Window + percentage next to the estimate: the point of
 				     context awareness is seeing the fill level BEFORE the
-				     provider starts refusing (user request 2026-12-06). Null
-				     window = nothing reliable known; no guess is shown. -->
+				     provider starts refusing. Null window = nothing reliable known;
+				     no guess is shown. -->
 				{#if chat.contextWindow !== null}
 					/ {chat.contextWindow.toLocaleString()}
 					({Math.round((chat.estimatedTokens / chat.contextWindow) * 100)}%)
 				{:else if chat.activeProvider}
 					<!-- Unknown window must be visible: without one there is no
-					     auto-compaction at all (review finding — the removed
-					     fixed 64k hint left this state unmarked). Set an
-					     override on the provider record or probe the server. -->
+					     auto-compaction at all. Set an override on the provider
+					     record or probe the server. -->
 					<span class="compact" title={t('chat.status.windowUnknownHint')}>
 						⚠ {t('chat.status.windowUnknown')}
 					</span>
@@ -502,15 +487,14 @@ function openImage(path: string): void {
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
 			</span>
-			<!-- Threshold warnings (Phase 1 close-out): they stay in the strip,
-			     next to the numbers they describe — the toggle itself now sits
-			     in the composer bar (user request 2026-12-07). -->
+			<!-- Threshold warnings stay in the strip, next to the numbers they
+			     describe — the toggle itself sits in the composer bar. -->
 			{#if chat.active}
 				{#if chat.compactThresholdReached}
 					<!-- Auto-compaction off: the threshold warning stands (it
 					     explains what the toggle would do). Auto on: only
 					     promise the compaction when it will actually run —
-					     the re-fire guard can suppress it (review finding). -->
+					     the re-fire guard can suppress it. -->
 					{#if chat.active.autoCompact === false}
 						<span class="compact">⚠ {t('chat.status.compact')}</span>
 					{:else if chat.compactPending}
@@ -585,9 +569,8 @@ function openImage(path: string): void {
 		padding: 0;
 		flex-shrink: 0;
 	}
-	/* Ghost icon button: the glyph alone, no box (user request 2026-12-07:
-	   "remove the background color at the send button icon"). Accent tint
-	   keeps it reading as the action; a hover tint marks the hit area. */
+	/* Ghost icon button: the glyph alone, no box. Accent tint keeps it reading
+	   as the action; a hover tint marks the hit area. */
 	button.bare {
 		background: transparent;
 		border-color: transparent;
@@ -599,11 +582,10 @@ function openImage(path: string): void {
 	.spacer {
 		flex: 1;
 	}
-	/* The conversation reads as a centered column at ~95% of the page width
-	   (user request 2026-12-07: the chat surface stays wide, 80% felt too
-	   narrow); the horizontal padding IS the centering — bubbles stay
-	   left/right aligned inside it. The composer box and status strip sit
-	   in a narrower 80% column (separate elements, separate insets). */
+	/* The conversation reads as a centered column at ~95% of the page width;
+	   the horizontal padding IS the centering — bubbles stay left/right
+	   aligned inside it. The composer box and status strip sit in a narrower
+	   80% column (separate elements, separate insets). */
 	.messages {
 		flex: 1;
 		overflow-y: auto;
@@ -700,11 +682,10 @@ function openImage(path: string): void {
 		gap: 10px;
 		align-items: center;
 	}
-	/* One rounded box around input AND controls (user request 2026-12-07,
-	   modeled on the VSCode chat composer): textarea on top, control row
-	   beneath it inside the same border; the round send/stop sits at its
-	   right end. No divider to the flow above — the border is the only
-	   edge. Same centered column inset as messages and status. */
+	/* One rounded box around input AND controls: textarea on top, control row
+	   beneath it inside the same border; the round send/stop sits at its right
+	   end. No divider to the flow above — the border is the only edge. Same
+	   centered column inset as messages and status. */
 	.composer {
 		display: flex;
 		flex-direction: column;
@@ -712,8 +693,8 @@ function openImage(path: string): void {
 		border-radius: 12px;
 		background: var(--bg-main);
 		/* The input box is narrower than the flow (80% vs the conversation's
-		   95%, user request 2026-12-07) — a centered reading column for
-		   typing, wide as the transcript around it. */
+		   95%) — a centered reading column for typing, wide as the transcript
+		   around it. */
 		margin-inline: max(12px, 10%);
 		margin-bottom: 2px;
 	}
@@ -728,7 +709,7 @@ function openImage(path: string): void {
 		font-size: 13px;
 		font-family: inherit;
 		/* Fixed line box so the auto-grow maths (10-line cap) is exact, and
-		   scrolling once the cap is reached (user request 2026-12-07). */
+		   scrolling once the cap is reached. */
 		line-height: 1.5;
 		overflow-y: auto;
 		min-height: 53px;
@@ -776,15 +757,14 @@ function openImage(path: string): void {
 		color: var(--fg-warning, #b26a00);
 	}
 	/* Auto-compaction bubble: a model-written summary standing in for older
-	   messages. Centered and muted so it reads as apparatus, not conversation
-	   (user request 2026-12-06: compaction visible, never silent). */
+	   messages. Centered and muted so it reads as apparatus, not conversation. */
 	.msg.compacted {
 		align-self: center;
 		max-width: 70%;
 		/* The summary bubble is stored as role 'user' (it stands in for the
 		   conversation), so it would inherit .msg.user's row-reverse — the
 		   icon and label would render on the wrong side of the centered
-		   bubble (review finding). */
+		   bubble. */
 		flex-direction: row;
 	}
 	.msg.compacted .body {
@@ -793,9 +773,8 @@ function openImage(path: string): void {
 		color: var(--fg-muted);
 		font-size: 12px;
 	}
-	/* Superseded messages: replaced by the summary but kept for the user
-	   (decision 2026-12-07 — compacted history stays fully visible). Dimmed
-	   so the transcript reads as history the model no longer sees. */
+	/* Superseded messages: replaced by the summary but kept fully visible.
+	   Dimmed so the transcript reads as history the model no longer sees. */
 	.msg.superseded {
 		opacity: 0.55;
 	}
@@ -805,8 +784,7 @@ function openImage(path: string): void {
 		gap: 4px;
 		cursor: pointer;
 		white-space: nowrap;
-		/* Same strip typography as the rest of the bar (user report
-		   2026-12-07: the label rendered at body size next to 11px chips). */
+		/* Same strip typography as the rest of the bar. */
 		font-size: 11px;
 		color: var(--fg-muted);
 	}

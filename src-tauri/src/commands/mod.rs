@@ -1,8 +1,5 @@
-//! IPC command modules.
-//!
-//! Every Tauri command exposed to the frontend lives in a dedicated submodule
-//! (global rule: "Keep Tauri IPC commands modular"). Each submodule documents
-//! its own input-validation and failure behaviour.
+//! IPC command modules — every Tauri command exposed to the frontend lives
+//! in a dedicated submodule.
 
 pub mod app;
 pub mod chat;

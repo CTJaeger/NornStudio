@@ -95,7 +95,7 @@ export interface ProviderConfig {
 	/** Frontend-only provenance: true when `context_window` / `slots_total`
 	 *  came from a server probe. A re-test replaces probe-cached values (the
 	 *  server may have changed its `-c`/`-np`), but never a manual override
-	 *  (review finding). Rust ignores the unknown fields. */
+	 * . Rust ignores the unknown fields. */
 	context_window_probed?: boolean;
 	slots_probed?: boolean;
 	/** Frontend-only provenance: the scanner tool flavor ("Use in chat"
@@ -117,11 +117,11 @@ export interface ProbeInfo {
 	/** True when the window is what the server actually serves (llama.cpp
 	 *  n_ctx, Ollama runtime num_ctx). False = a declared model maximum
 	 *  (Ollama *.context_length fallback): reportable, but never cached —
-	 *  Ollama's default runtime is much smaller (review finding). */
+	 *  Ollama's default runtime is much smaller. */
 	context_window_runtime: boolean;
 	/** True when a probe endpoint answered with a parseable body the probe
 	 *  did not recognize (schema drift) — report it as such instead of
-	 *  "found nothing" (review finding). */
+	 *  "found nothing". */
 	unrecognized_response: boolean;
 	skipped: boolean;
 }

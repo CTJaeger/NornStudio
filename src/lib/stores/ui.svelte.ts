@@ -53,32 +53,31 @@ class UiStore {
 	statusMessage = $state<string | null>(null);
 	/** Styling for statusMessage: 'error' (the default) renders in the error
 	 *  colour and stays until replaced; 'ok' is a transient success note that
-	 *  renders in the success colour and auto-clears (review finding: a success
-	 *  must not render as an error, and must not linger in the status bar). */
+	 *  renders in the success colour and auto-clears — a success must not
+	 *  render as an error, and must not linger in the status bar. */
 	statusKind = $state<'error' | 'ok'>('error');
 	/** Auto-clear timer for a transient 'ok' status message. */
 	private statusTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Active long-running operations, each with a stable id and the label the
 	 *  status bar shows. Non-empty = the app is working; the bar names them so a
-	 *  long operation never looks like a freeze (user request 2026-12-06). The
+	 *  long operation never looks like a freeze. The
 	 *  array is reassigned (not mutated) so Svelte observes every change. */
 	activities = $state<{ id: string; label: string }[]>([]);
 	/** In-flight file reads, keyed by path (duplicate-open guard). */
 	private opening = new Map<string, Promise<void>>();
-	/** Monotonic request counter so the latest open click wins (C2). */
+	/** Monotonic request counter so the latest open click wins. */
 	private openSeq = 0;
 	/** Image currently shown in the viewer, if any. */
 	image = $state<ImageDoc | null>(null);
 	/** The main view shown before the viewer took over — its close button
-	 *  returns here (user report 2026-12-07: a chat thumbnail opened the
-	 *  viewer with no way back except the activity bar). */
+	 *  returns here (without it the only way back was the activity bar). */
 	imageReturnTo: string | null = null;
 
 	/**
 	 * Sets the footer status message. `kind` picks the styling: errors (the
 	 * default) render in the error colour and stay until replaced; 'ok' is a
 	 * transient success note that auto-clears after a few seconds so it never
-	 * lingers across turns or screen changes (review finding). Passing null
+	 * lingers across turns or screen changes. Passing null
 	 * clears the message.
 	 */
 	setStatus(msg: string | null, kind: 'error' | 'ok' = 'error'): void {
@@ -102,8 +101,7 @@ class UiStore {
 	 * it (label null). The id matches the set/clear pair, so an operation only
 	 * removes its own entry; several can run at once and are shown together.
 	 * Callers must clear in a `finally` so no path leaves a stuck "working"
-	 * signal (user request 2026-12-06: a long operation must never look like a
-	 * freeze).
+	 * signal — a long operation must never look like a freeze.
 	 */
 	setActivity(id: string, label: string | null): void {
 		if (label === null) {
@@ -113,10 +111,8 @@ class UiStore {
 		}
 	}
 
-	/**
-	 * Opens an image in the built-in viewer as a blob URL (review-driven
-	 * feature: view images in-app, no external application).
-	 */
+	/** Opens an image in the built-in viewer as a blob URL (view images
+	 *  in-app, no external application). */
 	async openImage(path: string): Promise<void> {
 		try {
 			const buf = await readImageFile(path);
@@ -149,7 +145,7 @@ class UiStore {
 	/**
 	 * Opens (or focuses) a file tab and switches the main area to the editor.
 	 *
-	 * Race guards (review finding C2): an in-flight map prevents a double
+	 * Race guards: an in-flight map prevents a double
 	 * click from starting two reads of the same path and appending duplicate
 	 * tabs; a request sequence makes the *latest* click win, so a slow read
 	 * for an earlier click cannot steal focus back.

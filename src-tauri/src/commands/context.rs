@@ -3,8 +3,8 @@
 //!
 //! The window drives the auto-compaction trigger (frontend): at ~80% of the
 //! window the conversation is summarized automatically, *before* the context
-//! is full and requests start failing (user request 2026-12-06 — the local
-//! LLM context point applies to every provider, not just local ones).
+//! is full and requests start failing — the local-LLM context point applies
+//! to every provider, not just local ones.
 //!
 //! Window size resolution order ( [`resolve_context_window`] ):
 //! 1. the provider record's `context_window` (user override, or a value a
@@ -15,7 +15,7 @@
 //!
 //! [`probe_server`] asks the backend itself: llama.cpp's `GET /props`
 //! (`default_generation_settings.n_ctx`, `total_slots` — the live response
-//! shape, verified 2026-12-07) and Ollama's `POST /api/show` (context
+//! shape) and Ollama's `POST /api/show` (context
 //! length). Both are unauthenticated local endpoints; probes are
 //! short-timeouted, size-capped and sanity-bounded, and never carry the API
 //! key.
@@ -32,8 +32,8 @@ pub struct ProbeInfo {
     pub slots_total: Option<u32>,
     /// The model the window belongs to, when the probe was model-scoped
     /// (Ollama `/api/show`). The frontend caches it alongside the window so
-    /// `resolve_context_window` can refuse it for a different model (review
-    /// finding). None = unscoped (llama.cpp `n_ctx` is server-wide).
+    /// `resolve_context_window` can refuse it for a different model. None =
+    /// unscoped (llama.cpp `n_ctx` is server-wide).
     #[serde(default)]
     pub context_window_model: Option<String>,
     /// True when `context_window` is the value the server actually serves
@@ -41,16 +41,15 @@ pub struct ProbeInfo {
     /// model maximum (Ollama `*.context_length` fallback): reportable, but
     /// the frontend must NOT cache it — Ollama's default runtime is much
     /// smaller, so caching it would place the compaction trigger past the
-    /// real overflow point (review finding).
+    /// real overflow point.
     pub context_window_runtime: bool,
     /// True when a probe endpoint answered with a parseable body the probe
     /// did not recognize (schema drift). Distinct from "endpoint does not
     /// exist": the UI must not tell the user the server exposed nothing
-    /// (review finding).
     pub unrecognized_response: bool,
     /// True when the probe did not run at all (cloud provider kind, or the
     /// official OpenAI host): the UI must not report "probe found nothing"
-    /// for a probe it never made (review finding).
+    /// for a probe it never made.
     pub skipped: bool,
 }
 
@@ -73,8 +72,8 @@ const GEMINI_LEGACY_WINDOW: u32 = 32_768;
 const OPENAI_GPT5_WINDOW: u32 = 400_000;
 const OPENAI_O_SERIES_WINDOW: u32 = 200_000;
 // The documented small-window exceptions in the o series (o1-mini,
-// o1-preview, o3-mini): 128k, not 200k (review finding — overestimating
-// would delay the trigger past the real overflow point).
+// o1-preview, o3-mini): 128k, not 200k — overestimating would delay the
+// trigger past the real overflow point.
 const OPENAI_O_SMALL_WINDOW: u32 = 128_000;
 const OPENAI_GPT41_WINDOW: u32 = 1_000_000;
 const OPENAI_GPT4_WINDOW: u32 = 128_000;
@@ -84,9 +83,9 @@ const OPENAI_GPT35_WINDOW: u32 = 16_385;
 /// in which case the protocol default applies (Anthropic/Gemini default to
 /// their official APIs; OpenAI-compatible defaults to a local server, which
 /// is NOT official). A custom base means a proxy or self-hosted endpoint: it
-/// must not inherit the official endpoint's table knowledge (review finding
-/// — such a proxy typically serves a much smaller context, and the 80%
-/// trigger would fire far past the real overflow point).
+/// must not inherit the official endpoint's table knowledge: such a proxy
+/// typically serves a much smaller context, and the 80% trigger would fire
+/// far past the real overflow point.
 fn is_official_endpoint(kind: ProviderKind, base_url: Option<&str>) -> bool {
     let Some(base) = base_url else {
         return kind != ProviderKind::OpenAiCompat;
@@ -94,7 +93,7 @@ fn is_official_endpoint(kind: ProviderKind, base_url: Option<&str>) -> bool {
     // The OpenAI case delegates to `is_official_openai`: ONE copy of the "is
     // this api.openai.com" rule — two copies could drift, leaving
     // `probe_skipped` and `known_context_window` disagreeing about a base
-    // (review finding). Same parse posture: userinfo, ports and paths are
+    // Same parse posture: userinfo, ports and paths are
     // ignored; an unparseable URL is "not official" (the safe default).
     if kind == ProviderKind::OpenAiCompat {
         return is_official_openai(base);
@@ -118,7 +117,7 @@ pub fn known_context_window(
     model: &str,
     base_url: Option<&str>,
 ) -> Option<u32> {
-    // Table knowledge for the official endpoints only (review finding):
+    // Table knowledge for the official endpoints only:
     // every kind is gated on its official host, not just OpenAI.
     if !is_official_endpoint(kind, base_url) {
         return None;
@@ -130,9 +129,8 @@ pub fn known_context_window(
         ProviderKind::Gemini => {
             // The API's own model IDs carry a `models/` prefix; list_models
             // strips it, but a hand-entered ID keeps it — strip before the
-            // family checks so both forms classify the same (review finding:
-            // `models/gemini-1.0-pro` would otherwise get the 1M window
-            // instead of the legacy one).
+            // family checks so both forms classify the same: `models/gemini-1.0-pro`
+            // would otherwise get the 1M window instead of the legacy one.
             let m = model.trim().to_ascii_lowercase();
             let m = m.strip_prefix("models/").unwrap_or(&m);
             if m.starts_with("gemini-1.0") || m == "gemini-pro" || m.starts_with("gemini-pro-") {
@@ -151,9 +149,8 @@ fn openai_family_window(model: &str) -> Option<u32> {
     // Reasoning generations: the shared o-series grammar (is_o_series_model
     // in providers/openai_compat — ONE copy, so this table and the
     // developer-vs-system role decision cannot disagree about a generation;
-    // review finding), with the documented small-window exceptions checked
-    // first — o3-mini is 128k like o1-mini/o1-preview, NOT the o-series 200k
-    // (review finding: the 160k trigger would fire past the real overflow).
+    // with the documented small-window exceptions checked first — o3-mini is
+    // 128k like o1-mini/o1-preview, NOT the o-series 200k.
     if m.starts_with("o1-mini") || m.starts_with("o1-preview") || m.starts_with("o3-mini") {
         return Some(OPENAI_O_SMALL_WINDOW);
     }
@@ -168,8 +165,7 @@ fn openai_family_window(model: &str) -> Option<u32> {
         } else if rest.starts_with("4.1-mini") || rest.starts_with("4.1-nano") {
             // gpt-4.1-mini / gpt-4.1-nano are 128k models, NOT the 1M of the
             // full gpt-4.1 — checked before the family window, same exception
-            // shape as o1-mini above (review finding: overestimating delays
-            // the compaction trigger past the real overflow point).
+            // shape as o1-mini above.
             Some(OPENAI_GPT4_WINDOW)
         } else if rest.starts_with("4.1") {
             Some(OPENAI_GPT41_WINDOW)
@@ -201,17 +197,17 @@ pub fn resolve_context_window(config: ProviderConfig, model: String) -> Option<u
     // Overrides carry the same sanity bounds as probed values: a zero (or
     // absurd) override would make the compaction trigger fire on every turn
     // (or never), and a mistyped huge number would silently disable
-    // auto-compaction forever (review findings). Out-of-range overrides fall
+    // auto-compaction forever. Out-of-range overrides fall
     // back to the table — the frontend form also validates the range.
     //
-    // A model-stamped window is refused for a different model (review
-    // finding): Ollama's /api/show answers for ONE model and conversations
-    // can override the model per conversation — a window probed for
-    // `qwen3:32b` (40k) must not budget a `llama3.1:8b` (8k) history, or
-    // the trigger fires past the real overflow point. An unstamped value
-    // (manual override, llama.cpp's server-wide n_ctx) applies to every
-    // model. A refused window falls through to the table — None for local
-    // servers, i.e. the explicit "window unknown" posture.
+    // A model-stamped window is refused for a different model: Ollama's
+    // /api/show answers for ONE model and conversations can override the
+    // model per conversation — a window probed for `qwen3:32b` (40k) must
+    // not budget a `llama3.1:8b` (8k) history, or the trigger fires past
+    // the real overflow point. An unstamped value (manual override,
+    // llama.cpp's server-wide n_ctx) applies to every model. A refused
+    // window falls through to the table — None for local servers, i.e. the
+    // explicit "window unknown" posture.
     let stamp_matches = match config.context_window_model.as_deref().map(str::trim) {
         None | Some("") => true,
         Some(stamped) => stamped.eq_ignore_ascii_case(model.trim()),
@@ -234,7 +230,7 @@ pub fn resolve_context_window(config: ProviderConfig, model: String) -> Option<u
 /// Whether the probe must be skipped entirely: cloud provider kinds have no
 /// such endpoints, and the official OpenAI host does not serve /props or
 /// /api/show either — probing it would waste two unauthenticated cloud
-/// round-trips on every connection test (review finding).
+/// round-trips on every connection test.
 fn probe_skipped(config: &ProviderConfig) -> bool {
     config.kind != ProviderKind::OpenAiCompat
         || crate::providers::openai_compat::is_official_openai(
@@ -257,7 +253,7 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
     // Client-level timeouts cover the whole request *including* the body
     // read: a per-request timeout around send() alone only bounds the
     // response headers, so a slow-drip endpoint could hang the probe (and
-    // the provider-test spinner) forever (review finding).
+    // the provider-test spinner) forever.
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
@@ -266,16 +262,14 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
 
     // 1. llama.cpp server: GET /props. The REAL response nests the context
     //    under `default_generation_settings.n_ctx` and reports the slot count
-    //    as `total_slots` (verified against the live server 2026-12-07 — the
-    //    top-level `n_ctx`/`n_parallel` this probe was first written against
-    //    do not exist, so it never yielded a window). Both forms are read;
+    //    as `total_slots`. Both forms are read;
     //    the per-request window is n_ctx / slots (see llama_ctx_window).
     //    Anything unexpected here — connection error, broken/oversized/
     //    non-UTF-8 body — means "no info from llama.cpp" and falls through
-    //    to the Ollama branch instead of aborting the whole probe (review
-    //    finding). A 200 with a parseable but UNRECOGNIZED shape is
+    //    to the Ollama branch instead of aborting the whole probe. A 200 with
+    //    a parseable but UNRECOGNIZED shape is
     //    remembered (`props_responded`): schema drift must not be reported
-    //    as "the server exposed nothing" (review finding).
+    //    as "the server exposed nothing".
     let mut props_responded = false;
     let url = format!("{root}/props");
     if let Ok(resp) = client.get(&url).send().await
@@ -283,15 +277,15 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
     {
         // The server ANSWERED: remember it before reading the body. An
         // oversized or unparseable body then still reports "responded,
-        // unrecognized" instead of the false "found nothing" (review
-        // finding — the 64 KiB cap rejects before parsing).
+        // unrecognized" instead of the false "found nothing" — the 64 KiB cap
+        // rejects before parsing).
         props_responded = true;
         if let Ok(text) = read_capped(resp).await
             && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
         {
             let (context_window, slots_total) = llama_props_window(&value);
             let info = ProbeInfo {
-                // Per-request window, not the server total (review finding).
+                // Per-request window, not the server total.
                 context_window,
                 slots_total,
                 // The context is the server-wide total: the window is NOT
@@ -314,15 +308,14 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
     //    under BOTH `name` and `model`: the request field has differed across
     //    Ollama releases and neither could be live-verified from here, while an
     //    unknown JSON field is simply ignored — so whichever the server expects
-    //    lands and the other is dropped (review finding; /props is the only
-    //    probe schema marked live-verified).
+    //    lands and the other is dropped.
     let url = format!("{root}/api/show");
     // Best-effort like every other branch: a transport-level failure means
     // "no info from Ollama either", not a failed probe. A hard Err here
     // surfaces as NO probe result line at all (the UI swallows the rejection),
     // which is worse than an honest "found nothing" — and it broke the
-    // documented contract that only client-init failure is fatal (review
-    // finding). The llama.cpp branch above already falls through the same way.
+    // documented contract that only client-init failure is fatal. The
+    // llama.cpp branch above already falls through the same way.
     let resp = match client
         .post(&url)
         .json(&serde_json::json!({ "name": config.model, "model": config.model }))
@@ -340,15 +333,15 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
     if !resp.status().is_success() {
         // Neither endpoint yielded info: either the server is not one of the
         // two, or it answered with a shape the probe does not recognize —
-        // the flag tells those apart for the UI (review finding).
+        // the flag tells those apart for the UI.
         return Ok(ProbeInfo {
             unrecognized_response: props_responded,
             ..Default::default()
         });
     }
     // Best-effort like the llama.cpp branch: a broken/oversized/non-UTF-8
-    // body means "no info from Ollama either", not a failed probe (review
-    // finding — consistent with the function's best-effort contract).
+    // body means "no info from Ollama either", not a failed probe —
+    // consistent with the function's best-effort contract.
     let Ok(text) = read_capped(resp).await else {
         return Ok(ProbeInfo {
             unrecognized_response: props_responded,
@@ -370,17 +363,16 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
         slots_total: None,
         // The answer is for the ONE model asked about: stamp it so
         // resolve_context_window refuses the cached window for a different
-        // model (conversations can override the model per conversation —
-        // review finding).
+        // model (conversations can override the model per conversation).
         context_window_model: Some(config.model.trim().to_string()),
         // Declared-only answers (no runtime num_ctx) are reportable but the
-        // frontend must not cache them (review finding).
+        // frontend must not cache them.
         context_window_runtime: runtime,
         // A 200 response we parsed but extracted no window from carries a shape
         // the probe does not recognize (schema drift, or a non-Ollama server on
         // this port) — report it as such instead of the false "found nothing"
-        // (review finding; matches the /props fall-through, whose "neither
-        // form" case is flagged unrecognized too). A real window means the
+        // — the /props fall-through's "neither form" case is flagged
+        // unrecognized too. A real window means the
         // shape WAS recognized.
         unrecognized_response: window.is_none(),
         skipped: false,
@@ -391,7 +383,7 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
 /// `/v1` (and slashes) removed — llama.cpp serves `/props` at the root,
 /// Ollama `/api/show` likewise. The unset-base default comes from
 /// `default_base_url` so the probe can never drift to a different port than
-/// the real requests use (review finding).
+/// the real requests use.
 fn server_root(config: &ProviderConfig) -> String {
     let base = config
         .base_url
@@ -424,7 +416,7 @@ pub(crate) async fn read_capped(resp: reqwest::Response) -> Result<String, Strin
 fn sane_window(v: Option<u64>) -> Option<u32> {
     // Compare as u64 BEFORE the cast: `n as u32` wraps values above
     // u32::MAX back into the valid range (2^32 + 2048 would pass as 2048),
-    // which would defeat the bounds the guard exists for (review finding).
+    // which would defeat the bounds the guard exists for.
     v.filter(|n| *n >= MIN_CONTEXT_WINDOW as u64 && *n <= MAX_CONTEXT_WINDOW as u64)
         .map(|n| n as u32)
 }
@@ -440,7 +432,7 @@ fn sane_slots(v: Option<u64>) -> Option<u32> {
 /// gets `n_ctx / n_parallel` tokens. Caching the total as the per-request
 /// window would let auto-compaction fire many turns past the real per-slot
 /// overflow point (a `-c 262144 -np 4` server reported as 262144 triggers at
-/// 210k — four slots' worth of overflow; review finding). Both inputs are
+/// 210k — four slots' worth of overflow). Both inputs are
 /// sanity-bounded first and the quotient is bounded again, so a hostile
 /// server still cannot install a window outside MIN..MAX.
 fn llama_ctx_window(n_ctx: Option<u64>, n_parallel: Option<u32>) -> Option<u32> {
@@ -459,7 +451,7 @@ fn llama_ctx_window(n_ctx: Option<u64>, n_parallel: Option<u32>) -> Option<u32> 
 }
 
 /// Extracts the per-request context window and slot count from a llama.cpp
-/// `/props` response. The live response (verified 2026-12-07) nests the
+/// `/props` response. The live response nests the
 /// context under `default_generation_settings.n_ctx` and reports slots as
 /// `total_slots`; the flat `n_ctx`/`n_parallel` keys are kept as a fallback
 /// for other builds. Returns (window, slots) — both None when the response
@@ -490,7 +482,7 @@ fn llama_props_window(value: &serde_json::Value) -> (Option<u32>, Option<u32>) {
 /// Returns the context window AND whether it is the value the server
 /// actually SERVES (runtime). A `num_ctx` value (top-level or Modelfile
 /// parameter) is runtime; a `context_length` value is ALWAYS declared — the
-/// field NAME, not its position, decides the trust (review finding).
+/// field NAME, not its position, decides the trust.
 ///
 /// Known limitation, surfaced instead of silently cached: a declared
 /// `context_length` is the model's *maximum*, not necessarily the server's
@@ -498,7 +490,7 @@ fn llama_props_window(value: &serde_json::Value) -> (Option<u32>, Option<u32>) {
 /// declared window can overestimate what the server actually serves.
 /// Declared-only values are reported to the user (with an explicit hint) but
 /// the frontend never caches them as the window; users who raise the runtime
-/// without a Modelfile should set the provider override (review finding).
+/// without a Modelfile should set the provider override.
 fn ollama_context_window(value: &serde_json::Value) -> Option<(u32, bool)> {
     // Top-level `num_ctx`: the context the server was configured to SERVE —
     // runtime, cacheable.
@@ -508,7 +500,7 @@ fn ollama_context_window(value: &serde_json::Value) -> Option<(u32, bool)> {
     // Modelfile parameters: "… num_ctx 8192 …" (the PARAMETER keyword, when
     // present, is just another token before it). A RUNTIME value — checked
     // before any declared `context_length` so a configured context is never
-    // shadowed by the model's maximum (review finding).
+    // shadowed by the model's maximum.
     if let Some(params) = value.get("parameters").and_then(serde_json::Value::as_str) {
         let tokens: Vec<&str> = params.split_whitespace().collect();
         for (i, tok) in tokens.iter().enumerate() {
@@ -522,8 +514,8 @@ fn ollama_context_window(value: &serde_json::Value) -> Option<(u32, bool)> {
     }
     // Declared `context_length` (top-level): the model's maximum, the same
     // trust as the `model_info` variant below — NOT runtime, so reported but
-    // never cached (review finding: trusting a declared maximum as runtime
-    // could fire the compaction trigger past the real overflow point). Field
+    // never cached — trusting a declared maximum as runtime could fire the
+    // compaction trigger past the real overflow point. Field
     // NAME decides trust, not position: `num_ctx` is runtime everywhere,
     // `context_length` is declared everywhere.
     if let Some(n) = sane_window(
@@ -552,11 +544,9 @@ fn ollama_context_window(value: &serde_json::Value) -> Option<(u32, bool)> {
 mod tests {
     use super::*;
 
-    /// The /props key extraction reads the LIVE response shape (verified
-    /// against the running llama.cpp server 2026-12-07: context nested under
-    /// `default_generation_settings`, slots as `total_slots`) with the flat
-    /// keys as fallback (review finding — the probe never yielded a window
-    /// against the real server).
+    /// The /props key extraction reads the LIVE response shape (context nested
+    /// under `default_generation_settings`, slots as `total_slots`) with the
+    /// flat keys as fallback for other builds.
     #[test]
     fn llama_props_reads_the_real_response_shape() {
         let nested: serde_json::Value = serde_json::json!({
@@ -580,7 +570,7 @@ mod tests {
         assert_eq!(llama_props_window(&unknown), (None, None));
     }
 
-    /// Per-slot window from llama.cpp /props (review finding): the server
+    /// Per-slot window from llama.cpp /props: the server
     /// shares the total `-c` context across its parallel decode slots.
     #[test]
     fn llama_ctx_window_is_per_parallel_slot() {
@@ -596,15 +586,15 @@ mod tests {
         assert_eq!(llama_ctx_window(Some(2_048), Some(4)), None);
     }
 
-    /// The shared o-series grammar (review finding): the window table and
+    /// The shared o-series grammar: the window table and
     /// the developer-vs-system role decision use ONE predicate, so a future
     /// generation (o10) cannot be classified differently by the two.
     #[test]
     fn o_series_window_matches_the_shared_grammar() {
         assert_eq!(openai_family_window("o3"), Some(OPENAI_O_SERIES_WINDOW));
         // o3-mini is a documented 128k exception like o1-mini/o1-preview —
-        // NOT the o-series 200k (review finding: the 160k trigger would
-        // fire past the real 128k overflow point).
+        // NOT the o-series 200k; the 160k trigger would fire past the real 128k
+        // overflow point.
         assert_eq!(openai_family_window("o3-mini"), Some(OPENAI_O_SMALL_WINDOW));
         // The documented exception keeps its own window.
         assert_eq!(openai_family_window("o1-mini"), Some(OPENAI_O_SMALL_WINDOW));
@@ -616,12 +606,12 @@ mod tests {
         assert_eq!(openai_family_window("o10"), Some(OPENAI_O_SERIES_WINDOW));
         assert_eq!(openai_family_window("gpt-4o"), Some(OPENAI_GPT4_WINDOW));
         assert_eq!(openai_family_window("llama3.1"), None);
-        // Leading-zero ids are not o-series (review finding) — unknown window.
+        // Leading-zero ids are not o-series — unknown window.
         assert_eq!(openai_family_window("o00"), None);
     }
 
-    /// gpt-4.1-mini/nano are 128k, not the 1M of the full gpt-4.1 (review
-    /// finding — the same exception shape as o1-mini).
+    /// gpt-4.1-mini/nano are 128k, not the 1M of the full gpt-4.1 — the same
+    /// exception shape as o1-mini.
     #[test]
     fn gpt_41_small_variants_keep_the_128k_window() {
         assert_eq!(openai_family_window("gpt-4.1"), Some(OPENAI_GPT41_WINDOW));
@@ -636,8 +626,8 @@ mod tests {
         assert_eq!(openai_family_window("gpt-4o"), Some(OPENAI_GPT4_WINDOW));
     }
 
-    /// Hand-entered Gemini IDs keep the API's `models/` prefix (review
-    /// finding) — they must classify like the stripped form.
+    /// Hand-entered Gemini IDs keep the API's `models/` prefix — they must
+    /// classify like the stripped form.
     #[test]
     fn gemini_models_prefix_is_stripped_before_the_family_checks() {
         assert_eq!(
@@ -723,8 +713,8 @@ mod tests {
     }
 
     /// A custom base_url means proxy/self-hosted: no table knowledge for
-    /// ANY kind (review finding — the official windows would fire the
-    /// compaction trigger far past a proxy's real overflow point).
+    /// ANY kind — the official windows would fire the compaction trigger far
+    /// past a proxy's real overflow point.
     #[test]
     fn proxies_get_no_table_knowledge() {
         assert_eq!(
@@ -802,7 +792,7 @@ mod tests {
     }
 
     /// A model-stamped cached window (Ollama probe) is refused for a
-    /// different model (review finding): conversations override the model
+    /// different model: conversations override the model
     /// per conversation, and a window probed for one model must not budget
     /// another's history. An unstamped value (manual override, llama.cpp's
     /// server-wide n_ctx) applies to every model.
@@ -874,16 +864,16 @@ mod tests {
     fn ollama_show_shapes_are_understood() {
         // The second element is "runtime" (the value the server actually
         // serves) vs "declared" (the model maximum — reportable, never
-        // cached as the window; review finding).
+        // cached as the window).
         let top: serde_json::Value = serde_json::json!({ "num_ctx": 8192 });
         assert_eq!(ollama_context_window(&top), Some((8192, true)));
         // A top-level context_length is DECLARED (the model maximum), the same
-        // trust as the model_info variant — NOT runtime (review finding).
+        // trust as the model_info variant — NOT runtime.
         let top_declared: serde_json::Value = serde_json::json!({ "context_length": 200000 });
         assert_eq!(ollama_context_window(&top_declared), Some((200000, false)));
         // A configured runtime num_ctx wins over a declared context_length even
         // though the declared one would sort first — runtime sources are
-        // checked before declared ones (review finding).
+        // checked before declared ones.
         let runtime_wins: serde_json::Value = serde_json::json!({
             "context_length": 200000,
             "parameters": "PARAMETER num_ctx 8192"
