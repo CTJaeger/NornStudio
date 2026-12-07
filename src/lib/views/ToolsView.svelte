@@ -139,7 +139,17 @@ function offlineBadge(reg: RegisteredTool): string {
 					{/if}
 				</div>
 				{#if tool.capability === 'text'}
-					<button class="use" onclick={() => tools.useTool(tool)}>{t('tools.use')}</button>
+					<!-- A text tool without models would create a provider
+					     with an empty model — the row already shows why the
+					     button is disabled (review finding). -->
+					<button
+						class="use"
+						disabled={tool.models.length === 0}
+						title={tool.models.length === 0 ? t('tools.noModels') : undefined}
+						onclick={() => tools.useTool(tool)}
+					>
+						{t('tools.use')}
+					</button>
 				{/if}
 			</div>
 		{/each}

@@ -15,7 +15,7 @@
  */
 import { browser } from '$app/env';
 import { scanTools, type DiscoveredTool } from '../ipc';
-import { chat, type Provider } from './chat.svelte';
+import { chat } from './chat.svelte';
 import { ui } from './ui.svelte';
 import { t } from '../i18n';
 
@@ -77,6 +77,10 @@ function loadRegistered(): RegisteredTool[] {
 				typeof (entry as RegisteredTool).baseUrl === 'string'
 			) {
 				const e = entry as RegisteredTool;
+				// Same http(s)+no-whitespace posture as registerTool: a
+				// foreign or hand-edited entry that could never scan must not
+				// load as a permanent "Not found" row (review finding).
+				if (!/^https?:\/\/\S+$/i.test(e.baseUrl)) continue;
 				out.push({
 					id: e.id,
 					name: e.name,
@@ -136,10 +140,11 @@ export function toolDisplayName(toolId: string): string {
 	}
 }
 
-/** Not cryptographically random, but unique-enough for a local record id
- *  without depending on a secure context (Tauri's webview protocol varies). */
+/** Record ids use the same scheme as the chat store's conversation/provider
+ *  ids (`crypto.randomUUID` works in this webview — the chat store already
+ *  depends on it; review finding). */
 function newToolId(): string {
-	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+	return crypto.randomUUID();
 }
 
 class ToolsStore {
@@ -275,34 +280,44 @@ class ToolsStore {
 	 *  tool is updated in place (name, instructions, cached window survive);
 	 *  its API key stays in the keyring under the same provider id. */
 	useTool(tool: DiscoveredTool): void {
-		if (tool.capability !== 'text') return;
+		// A text tool without models would persist a provider with an empty
+		// model (blank picker entry, confusing send failures) — the view
+		// disables the button; this guard is the backstop (review finding).
+		if (tool.capability !== 'text' || tool.models.length === 0) return;
 		const id = providerIdFor(tool.base_url);
 		const existing = chat.providers.find((p) => p.id === id);
 		// Keep the user's model pick while the server still serves it — a
 		// re-use must not silently swap to whatever model the server lists
 		// first (review finding).
-		const keptModel =
-			existing && tool.models.includes(existing.model) ? existing.model : undefined;
-		const provider: Provider = {
-			id,
-			name: existing?.name ?? toolDisplayName(tool.tool),
-			kind: 'openai_compat',
-			model: keptModel ?? tool.models[0] ?? existing?.model ?? '',
-			base_url: providerBase(tool),
-			slots_total: existing?.slots_total ?? null,
-			extra_models: tool.models.slice(1),
-			api_models: tool.models.length > 0 ? tool.models : existing?.api_models,
-			instructions: existing?.instructions,
-			context_window: existing?.context_window ?? null,
-			context_window_model: existing?.context_window_model ?? null,
-			// Provenance survives the re-use: without the flags a
-			// probe-cached window would look like a manual override, and the
-			// next connection test would refuse to refresh it (review finding).
-			context_window_probed: existing?.context_window_probed,
-			slots_probed: existing?.slots_probed
-		};
-		chat.addProvider(provider);
-		ui.setStatus(t('tools.useDone').replace('{name}', provider.name), 'ok');
+		const model =
+			existing && tool.models.includes(existing.model) ? existing.model : tool.models[0];
+		const base = providerBase(tool);
+		if (existing) {
+			// Merge IN PLACE: addProvider() moves the record to the end of
+			// the list, and that reorder could silently change the default
+			// active provider (the chat store guards this with
+			// patchProvider — review finding). The record's instructions,
+			// cached window and probe-provenance flags survive untouched.
+			chat.patchProvider(id, {
+				model,
+				base_url: base,
+				extra_models: tool.models.slice(1),
+				api_models: tool.models
+			});
+		} else {
+			chat.addProvider({
+				id,
+				name: toolDisplayName(tool.tool),
+				kind: 'openai_compat',
+				model,
+				base_url: base,
+				slots_total: null,
+				extra_models: tool.models.slice(1),
+				api_models: tool.models
+			});
+		}
+		const name = existing?.name ?? toolDisplayName(tool.tool);
+		ui.setStatus(t('tools.useDone').replace('{name}', name), 'ok');
 	}
 
 	private persistRegistered(): void {

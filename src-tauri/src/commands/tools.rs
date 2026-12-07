@@ -221,7 +221,16 @@ async fn probe_ollama(client: &reqwest::Client, base: &str) -> Option<Discovered
 /// identified at this point, so this is not amplification.
 async fn probe_llamacpp(client: &reqwest::Client, base: &str) -> Option<DiscoveredTool> {
     let v = get_json(client, &format!("{base}/props")).await?;
-    if !v.is_object() {
+    // Require a llama.cpp-specific marker before claiming the identity:
+    // `/props` is a plausible path for other services too (8080 is a common
+    // dev-server port), and a generic JSON envelope must not be reported as
+    // llama.cpp (review finding). Schema drift then falls through to the
+    // generic /v1/models check instead of mislabeling.
+    let has_marker = v.get("default_generation_settings").is_some()
+        || v.get("n_ctx").is_some()
+        || v.get("total_slots").is_some()
+        || v.get("n_parallel").is_some();
+    if !has_marker {
         return None;
     }
     let models = get_json(client, &format!("{base}/v1/models"))
@@ -259,7 +268,12 @@ async fn probe_comfyui(client: &reqwest::Client, base: &str) -> Option<Discovere
 /// `sd_model_checkpoint` names the loaded checkpoint when one is set.
 async fn probe_a1111(client: &reqwest::Client, base: &str) -> Option<DiscoveredTool> {
     let v = get_json(client, &format!("{base}/sdapi/v1/options")).await?;
-    if !v.is_object() {
+    // Marker gate, same posture as llama.cpp: every real options answer
+    // carries `sd_model_checkpoint` (null when no checkpoint is loaded) and
+    // the generation settings; a generic envelope must not be reported as
+    // A1111 (review finding).
+    let has_marker = v.get("sd_model_checkpoint").is_some() || v.get("samples_per_img").is_some();
+    if !has_marker {
         return None;
     }
     Some(DiscoveredTool {
@@ -289,9 +303,13 @@ async fn probe_imagination(client: &reqwest::Client, base: &str) -> Option<Disco
     }
     let text = super::context::read_capped(resp).await.ok()?;
     let auth_required = if status == 200 {
-        // An open studio still has to answer with a JSON object — a plain
-        // 200 page on this path is not the studio.
-        serde_json::from_str::<Value>(&text).ok()?;
+        // An open studio still has to answer with a JSON OBJECT — a plain
+        // 200 page or scalar/array body on this path is not the studio
+        // (review finding; the sibling probes enforce the same).
+        let v: Value = serde_json::from_str(&text).ok()?;
+        if !v.is_object() {
+            return None;
+        }
         false
     } else {
         studio_needs_key(&text)?
@@ -368,15 +386,20 @@ fn model_ids(v: &Value) -> Vec<String> {
     string_array_field(v, "data", "id")
 }
 
-/// Reads `v[outer][][inner]` as a list of non-empty strings, capped at
-/// [`MAX_MODELS`]; malformed entries are skipped, never fatal.
+/// Reads `v[outer][][inner]` as a list of non-empty strings, deduped and
+/// capped at [`MAX_MODELS`]; malformed entries are skipped, never fatal.
+/// The dedupe matters downstream: the view renders the list as a keyed
+/// `{#each}`, and duplicate ids would break its reconciliation (review
+/// finding).
 fn string_array_field(v: &Value, outer: &str, inner: &str) -> Vec<String> {
     v.get(outer)
         .and_then(Value::as_array)
         .map(|arr| {
+            let mut seen = std::collections::HashSet::new();
             arr.iter()
                 .filter_map(|item| item.get(inner).and_then(Value::as_str))
                 .filter(|s| !s.is_empty())
+                .filter(|s| seen.insert(*s))
                 .take(MAX_MODELS)
                 .map(String::from)
                 .collect()
@@ -517,6 +540,14 @@ mod tests {
         let v =
             json!({"data": (0..100).map(|i| json!({"id": format!("m{i}")})).collect::<Vec<_>>()});
         assert_eq!(model_ids(&v).len(), MAX_MODELS);
+    }
+
+    #[test]
+    fn dedupes_model_ids() {
+        // The view renders the list as a keyed {#each} — duplicate ids
+        // would break its reconciliation (review finding).
+        let v = json!({"data": [{"id": "m"}, {"id": "m"}, {"id": "n"}, {"id": ""}]});
+        assert_eq!(model_ids(&v), ["m", "n"]);
     }
 
     #[test]
