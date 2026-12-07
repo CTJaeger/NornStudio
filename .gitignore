@@ -9,8 +9,12 @@ node_modules
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Generated design assets (icons, favicons, samples) — not versioned
-assets/
+# Generated design assets — only the final Strato icon set is versioned;
+# design studies (favicon samples, alternative icon sets, preview page) stay local
+assets/*
+!assets/icons/
+assets/icons/*
+!assets/icons/strato/
 
 # Build output (cargo)
 src-tauri/target/
