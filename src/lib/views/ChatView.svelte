@@ -300,25 +300,146 @@ function openImage(path: string): void {
 				onkeydown={onKeydown}
 				aria-label={t('chat.placeholder')}
 			></textarea>
-			<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
-			     the running stream): a hung status IPC would otherwise leave
-			     the composer with no cancel affordance (review finding). -->
-			{#if chat.busy}
-				<button class="danger" onclick={() => void chat.stop()}>{t('chat.stop')}</button>
-			{:else}
-				<!-- Icon-only send (the Strato set has a send glyph); the label
-				     stays for screen readers and the tooltip (user request
-				     2026-12-07: "the send button is still default"). -->
-				<button
-					class="primary icon"
-					onclick={send}
-					disabled={!input.trim()}
-					title={t('chat.send')}
-					aria-label={t('chat.send')}
-				>
-					<Icon name="send" size={15} />
-				</button>
-			{/if}
+			<!-- Control row INSIDE the box, modeled on the VSCode chat composer
+			     (user request 2026-12-07): rules / provider / model /
+			     auto-compact on the left, send or stop round on the right. -->
+			<div class="composer-bar">
+				<!-- Rules chip (Phase 1e): which scopes feed the system section.
+				     The menu holds the only per-scope controls — rules are always
+				     loaded and stay out of Settings (user request 2026-12-06).
+				     Toggling a scope flips `rules.enabled`, which re-runs the
+				     refresh $effect above, so no manual refresh is needed here. -->
+				{#if chat.activeProvider}
+					<div class="rules-wrap" bind:this={rulesWrap}>
+						<button
+							class="rules-chip"
+							class:warn={rules.anyTruncated || rules.reportFailed || rules.failedScopes.length > 0}
+							onclick={() => (showRulesMenu = !showRulesMenu)}
+							title={rules.reportFailed
+								? t('chat.rules.stale')
+								: rules.failedScopes.length > 0
+									? t('chat.rules.scopeError')
+									: t('chat.rules.title')}
+						>
+							{t('chat.rules')}
+							{#if rules.activeScopes.length}
+								: {rules.activeScopes.map((s) => t(`chat.rules.scope.${s.scope}`)).join(' · ')}
+							{/if}
+							{#if rules.anyTruncated || rules.failedScopes.length > 0}⚠{/if}
+						</button>
+						{#if showRulesMenu}
+							<div class="rules-menu" role="menu">
+								{#each RULE_SCOPES as scope (scope)}
+									{@const scopeError = rules.errorFor(scope)}
+									<label class="rules-toggle">
+										<input
+											type="checkbox"
+											checked={rules.enabled[scope]}
+											onchange={(e) => rules.setScope(scope, e.currentTarget.checked)}
+										/>
+										<span>{t(`chat.rules.scope.${scope}`)}</span>
+									</label>
+									{#if scopeError}
+										<!-- A failed source must be visible: the scope is
+										     enabled but contributes nothing (review finding —
+										     silently skipping would hide a broken rules file). -->
+										<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
+									{/if}
+								{/each}
+								{#if rules.anyTruncated}
+									<p class="rules-warn">⚠ {t('chat.rules.truncated')}</p>
+								{/if}
+								<div class="rules-actions">
+									<button onclick={() => void openGlobalRules()}>{t('chat.rules.openGlobal')}</button>
+									{#if rules.enabled.global || rules.enabled.project || rules.enabled.provider}
+										<button onclick={() => rules.disableAll()}>{t('chat.rules.disableAll')}</button>
+									{:else}
+										<button onclick={() => rules.enableAll()}>{t('chat.rules.enableAll')}</button>
+									{/if}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
+				<!-- Provider picker, styled as part of the bar (user request
+				     2026-12-06: same row look as the strip it came from). -->
+				{#if chat.providers.length}
+					<span class="select-wrap status-select">
+						<select
+							aria-label={t('chat.provider')}
+							value={chat.activeProvider?.id ?? ''}
+							onchange={(e) => {
+								const v = (e.currentTarget as HTMLSelectElement).value;
+								if (v) chat.setActiveProvider(v);
+							}}
+						>
+							{#each chat.providers as p (p.id)}
+								<option value={p.id}>{p.name}</option>
+							{/each}
+						</select>
+					</span>
+					<!-- Model switch for providers that serve several (Claude
+					     ships Opus/Sonnet/Fable/Haiku; user request 2026-12-06).
+					     Hidden while the provider offers only its one model. -->
+					{#if chat.activeProvider}
+						<span class="select-wrap status-select">
+							<select
+								aria-label={t('chat.model')}
+								value={chat.activeModel ?? ''}
+								onchange={(e) => {
+									const v = (e.currentTarget as HTMLSelectElement).value;
+									if (v) chat.setActiveModel(v);
+								}}
+							>
+								{#each providerModelsList(chat.activeProvider) as m (m)}
+									<option value={m}>{m}</option>
+								{/each}
+							</select>
+						</span>
+					{/if}
+				{/if}
+				<!-- Auto-compaction opt-out (Phase 1 close-out): chat state, not
+				     app settings — same reason rules are not in Settings (user
+				     request 2026-12-06). The threshold warnings stay in the
+				     status strip, next to the numbers they describe. -->
+				{#if chat.active}
+					<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
+						<input
+							type="checkbox"
+							checked={chat.active.autoCompact !== false}
+							onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
+						/>
+						{t('chat.status.autoCompact')}
+					</label>
+				{/if}
+				<span class="spacer"></span>
+				<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
+				     the running stream): a hung status IPC would otherwise leave
+				     the composer with no cancel affordance (review finding). -->
+				{#if chat.busy}
+					<button
+						class="danger icon round"
+						onclick={() => void chat.stop()}
+						title={t('chat.stop')}
+						aria-label={t('chat.stop')}
+					>
+						<Icon name="stop" size={13} />
+					</button>
+				{:else}
+					<!-- Icon-only send (the Strato set has a send glyph); the label
+					     stays for screen readers and the tooltip (user request
+					     2026-12-07: "the send button is still default"). -->
+					<button
+						class="icon round bare"
+						onclick={send}
+						disabled={!input.trim()}
+						title={t('chat.send')}
+						aria-label={t('chat.send')}
+					>
+						<Icon name="send" size={16} />
+					</button>
+				{/if}
+			</div>
 		</footer>
 
 		<!-- Status strip below the chat (user request 2026-12-05): model,
@@ -361,117 +482,10 @@ function openImage(path: string): void {
 					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
 				{/if}
 			</span>
-			<!-- Two clusters (user request 2026-12-07: "organize the details
-			     row"): telemetry left, controls right — the spacer pushes the
-			     second group to the end of the strip. -->
-			<span class="spacer"></span>
-			<!-- Rules chip (Phase 1e): which scopes feed the system section.
-			     The menu holds the only per-scope controls — rules are always
-			     loaded and stay out of Settings (user request 2026-12-06).
-			     Toggling a scope flips `rules.enabled`, which re-runs the
-			     refresh $effect above, so no manual refresh is needed here. -->
-			{#if chat.activeProvider}
-				<div class="rules-wrap" bind:this={rulesWrap}>
-					<button
-						class="rules-chip"
-						class:warn={rules.anyTruncated || rules.reportFailed || rules.failedScopes.length > 0}
-						onclick={() => (showRulesMenu = !showRulesMenu)}
-						title={rules.reportFailed
-							? t('chat.rules.stale')
-							: rules.failedScopes.length > 0
-								? t('chat.rules.scopeError')
-								: t('chat.rules.title')}
-					>
-						{t('chat.rules')}
-						{#if rules.activeScopes.length}
-							: {rules.activeScopes.map((s) => t(`chat.rules.scope.${s.scope}`)).join(' · ')}
-						{/if}
-						{#if rules.anyTruncated || rules.failedScopes.length > 0}⚠{/if}
-					</button>
-					{#if showRulesMenu}
-						<div class="rules-menu" role="menu">
-							{#each RULE_SCOPES as scope (scope)}
-								{@const scopeError = rules.errorFor(scope)}
-								<label class="rules-toggle">
-									<input
-										type="checkbox"
-										checked={rules.enabled[scope]}
-										onchange={(e) => rules.setScope(scope, e.currentTarget.checked)}
-									/>
-									<span>{t(`chat.rules.scope.${scope}`)}</span>
-								</label>
-								{#if scopeError}
-									<!-- A failed source must be visible: the scope is
-									     enabled but contributes nothing (review finding —
-									     silently skipping would hide a broken rules file). -->
-									<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
-								{/if}
-							{/each}
-							{#if rules.anyTruncated}
-								<p class="rules-warn">⚠ {t('chat.rules.truncated')}</p>
-							{/if}
-							<div class="rules-actions">
-								<button onclick={() => void openGlobalRules()}>{t('chat.rules.openGlobal')}</button>
-								{#if rules.enabled.global || rules.enabled.project || rules.enabled.provider}
-									<button onclick={() => rules.disableAll()}>{t('chat.rules.disableAll')}</button>
-								{:else}
-									<button onclick={() => rules.enableAll()}>{t('chat.rules.enableAll')}</button>
-								{/if}
-							</div>
-						</div>
-					{/if}
-				</div>
-			{/if}
-			<!-- Provider picker, styled as part of the strip (user request
-			     2026-12-06: after the context details, same row look). -->
-			{#if chat.providers.length}
-				<span class="select-wrap status-select">
-					<select
-						aria-label={t('chat.provider')}
-						value={chat.activeProvider?.id ?? ''}
-						onchange={(e) => {
-							const v = (e.currentTarget as HTMLSelectElement).value;
-							if (v) chat.setActiveProvider(v);
-						}}
-					>
-						{#each chat.providers as p (p.id)}
-							<option value={p.id}>{p.name}</option>
-						{/each}
-					</select>
-				</span>
-				<!-- Model switch for providers that serve several (Claude
-				     ships Opus/Sonnet/Fable/Haiku; user request 2026-12-06).
-				     Hidden while the provider offers only its one model. -->
-				{#if chat.activeProvider}
-					<span class="select-wrap status-select">
-						<select
-							aria-label={t('chat.model')}
-							value={chat.activeModel ?? ''}
-							onchange={(e) => {
-								const v = (e.currentTarget as HTMLSelectElement).value;
-								if (v) chat.setActiveModel(v);
-							}}
-						>
-							{#each providerModelsList(chat.activeProvider) as m (m)}
-								<option value={m}>{m}</option>
-							{/each}
-						</select>
-					</span>
-				{/if}
-			{/if}
-			<!-- Auto-compaction controls (Phase 1 close-out): the threshold
-			     warning plus the per-conversation opt-out. The toggle sits in
-			     the strip because it is chat state, not app settings — same
-			     reason rules are not in Settings (user request 2026-12-06). -->
+			<!-- Threshold warnings (Phase 1 close-out): they stay in the strip,
+			     next to the numbers they describe — the toggle itself now sits
+			     in the composer bar (user request 2026-12-07). -->
 			{#if chat.active}
-				<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
-					<input
-						type="checkbox"
-						checked={chat.active.autoCompact !== false}
-						onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
-					/>
-					{t('chat.status.autoCompact')}
-				</label>
 				{#if chat.compactThresholdReached}
 					<!-- Auto-compaction off: the threshold warning stands (it
 					     explains what the toggle would do). Auto on: only
@@ -542,6 +556,25 @@ function openImage(path: string): void {
 		align-items: center;
 		justify-content: center;
 		padding: 9px;
+	}
+	/* Round send/stop at the bar's right end. */
+	button.round {
+		border-radius: 999px;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		flex-shrink: 0;
+	}
+	/* Ghost icon button: the glyph alone, no box (user request 2026-12-07:
+	   "remove the background color at the send button icon"). Accent tint
+	   keeps it reading as the action; a hover tint marks the hit area. */
+	button.bare {
+		background: transparent;
+		border-color: transparent;
+		color: var(--accent);
+	}
+	button.bare:hover:not(:disabled) {
+		background: var(--bg-hover);
 	}
 	.spacer {
 		flex: 1;
@@ -646,35 +679,48 @@ function openImage(path: string): void {
 		gap: 10px;
 		align-items: center;
 	}
+	/* One rounded box around input AND controls (user request 2026-12-07,
+	   modeled on the VSCode chat composer): textarea on top, control row
+	   beneath it inside the same border; the round send/stop sits at its
+	   right end. No divider to the flow above — the border is the only
+	   edge. Same centered column inset as messages and status. */
 	.composer {
 		display: flex;
-		gap: 8px;
-		align-items: flex-end;
-		/* No divider between flow and input (user request 2026-12-07) — the
-		   panel background alone separates them. Same horizontal inset as
-		   the message column. */
-		padding: 10px max(12px, 10%);
-		background: var(--bg-panel);
+		flex-direction: column;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		background: var(--bg-main);
+		margin-inline: max(12px, 10%);
+		margin-bottom: 2px;
 	}
 	.composer textarea {
-		flex: 1;
+		width: 100%;
 		resize: none;
-		background: var(--bg-main);
+		background: transparent;
 		color: var(--fg);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 8px 10px;
+		border: none;
+		outline: none;
+		padding: 10px 12px 4px;
 		font-size: 13px;
 		font-family: inherit;
+	}
+	.composer-bar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		padding: 2px 10px 9px;
 	}
 	.status {
 		display: flex;
 		gap: 14px;
 		align-items: center;
-		padding: 4px max(12px, 10%) 8px;
+		/* Telemetry row under the composer box: no panel background anymore
+		   (the box is the visual anchor), same column inset. */
+		padding: 0 0 6px;
+		margin-inline: max(12px, 10%);
 		font-size: 11px;
 		color: var(--fg-muted);
-		background: var(--bg-panel);
 		flex-wrap: wrap;
 	}
 	/* Provider picker reads as part of the strip, not a form control: strip
