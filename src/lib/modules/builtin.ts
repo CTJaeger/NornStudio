@@ -14,6 +14,7 @@ export const ICON_EXPLORER = `<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2.2 2.2h7.
 export const ICON_CHAT = `<path d="M21 14.6a2.4 2.4 0 0 1-2.4 2.4H8.2L4 21V5.4A2.4 2.4 0 0 1 6.4 3h12.2A2.4 2.4 0 0 1 21 5.4Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M8.6 9.8h.01M12 9.8h.01M15.4 9.8h.01"/>`;
 export const ICON_EDITOR = `<path d="M14.2 3.2H6.6a2.2 2.2 0 0 0-2.2 2.2v13.2a2.2 2.2 0 0 0 2.2 2.2h10.8a2.2 2.2 0 0 0 2.2-2.2V8.8Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M14.2 3.2V8.8h5.6M8.4 13h7.2M8.4 16.4h4.8"/>`;
 export const ICON_IMAGE = `<path d="M4 5.4h16v13.2H4Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M4 15.6l4.4-4.4 3.6 3.6 2.8-2.8 5.2 5.2"/><circle cx="9.2" cy="9.2" r="1.4"/>`;
+export const ICON_TOOLS = `<path d="M4.6 4h14.8a1.6 1.6 0 0 1 1.6 1.6v3.2a1.6 1.6 0 0 1-1.6 1.6H4.6A1.6 1.6 0 0 1 3 8.8V5.6A1.6 1.6 0 0 1 4.6 4Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M4.6 13.6h14.8a1.6 1.6 0 0 1 1.6 1.6v3.2a1.6 1.6 0 0 1-1.6 1.6H4.6a1.6 1.6 0 0 1-1.6-1.6v-3.2a1.6 1.6 0 0 1 1.6-1.6Z"/><path d="M6.8 7.2h.01M6.8 16.8h.01M10.6 7.2h3.6M10.6 16.8h3.6"/>`;
 export const ICON_SETTINGS = `<path d="M10.34 5.82L10.47 2.83L13.53 2.83L13.66 5.82A6.4 6.4 0 0 1 15.2 6.46L15.2 6.46L17.4 4.43L19.57 6.6L17.54 8.8A6.4 6.4 0 0 1 18.18 10.34L18.18 10.34L21.17 10.47L21.17 13.53L18.18 13.66A6.4 6.4 0 0 1 17.54 15.2L17.54 15.2L19.57 17.4L17.4 19.57L15.2 17.54A6.4 6.4 0 0 1 13.66 18.18L13.66 18.18L13.53 21.17L10.47 21.17L10.34 18.18A6.4 6.4 0 0 1 8.8 17.54L8.8 17.54L6.6 19.57L4.43 17.4L6.46 15.2A6.4 6.4 0 0 1 5.82 13.66L5.82 13.66L2.83 13.53L2.83 10.47L5.82 10.34A6.4 6.4 0 0 1 6.46 8.8L6.46 8.8L4.43 6.6L6.6 4.43L8.8 6.46Z"/><circle cx="12" cy="12" r="2.8" fill="#6c93ff" fill-opacity="0.32"/>`;
 
 registerModule({
@@ -76,4 +77,33 @@ registerModule({
 	defaultActive: true,
 	settingsSchema: [],
 	load: async () => ({ component: (await import('../views/SettingsView.svelte')).default })
+});
+
+registerModule({
+	id: 'core.tools',
+	name: 'Local AI Tools',
+	version: '0.1.0',
+	description:
+		'Discovers local AI servers (Ollama, llama.cpp, LM Studio, ComfyUI, Stable Diffusion WebUI, Imagination Studio) and registered endpoints; text tools become chat providers.',
+	surface: 'main',
+	icon: ICON_TOOLS,
+	defaultActive: true,
+	settingsSchema: [
+		{
+			key: 'scanOnOpen',
+			label: 'Scan when opened',
+			type: 'boolean',
+			default: true,
+			description:
+				'Probe the localhost defaults and registered endpoints when the Tools view opens.'
+		},
+		{
+			key: 'autoRescan',
+			label: 'Auto-rescan while open',
+			type: 'boolean',
+			default: false,
+			description: 'Re-probe every minute while the Tools view stays open.'
+		}
+	],
+	load: async () => ({ component: (await import('../views/ToolsView.svelte')).default })
 });

@@ -11,3 +11,4 @@ pub mod fs;
 pub mod keys;
 pub mod rules;
 pub mod subscription;
+pub mod tools;

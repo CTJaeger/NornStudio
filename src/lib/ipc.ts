@@ -316,3 +316,43 @@ export function rulesReport(
 		enabled
 	});
 }
+
+// ---------------------------------------------------------------------------
+// Phase 1b: local AI tools discovery (commands/tools.rs)
+// ---------------------------------------------------------------------------
+
+/** One discovered local AI server (mirrors Rust `DiscoveredTool`). */
+export interface DiscoveredTool {
+	/** Normalized server root — the dedupe key across scans. */
+	base_url: string;
+	/** Machine-readable id: `ollama` | `llamacpp` | `lmstudio` | `openai` |
+	 *  `comfyui` | `a1111` | `imagination`. The view maps it to a name. */
+	tool: string;
+	/** `text` = chat models (can become a provider via "Use"); `image` =
+	 *  generation tool (capability for the skills/agent layer). */
+	capability: 'text' | 'image';
+	/** Served model ids (empty for generation tools), capped by the scanner. */
+	models: string[];
+	/** One-line server info (version, context window, device); null = none. */
+	detail: string | null;
+	/** The server answered but wants authentication (Imagination Studio's
+	 *  access key). Discovery never sends a key itself. */
+	auth_required: boolean;
+}
+
+/** One scan run (mirrors Rust `ScanReport`). */
+export interface ScanReport {
+	tools: DiscoveredTool[];
+	/** Epoch milliseconds when the scan completed. */
+	scanned_at: number;
+	/** Candidate endpoints probed — a scan that found nothing is
+	 *  distinguishable from one that never ran. */
+	probed: number;
+}
+
+/** Scans the localhost default ports and the given user-registered bases for
+ *  local AI servers. Best-effort per endpoint; only client-init failure is
+ *  fatal. Probes carry no credentials and follow no redirects. */
+export function scanTools(extraBases: string[]): Promise<ScanReport> {
+	return invoke<ScanReport>('scan_tools', { extraBases });
+}

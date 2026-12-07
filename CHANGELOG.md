@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- **Local AI Tools Discovery (Phase 1b)** — new `core.tools` module with a
+  fixed activity-bar entry:
+  - A Rust scanner probes the localhost default ports (Ollama 11434,
+    LM Studio 1234, llama.cpp 8080, ComfyUI 8188, AUTOMATIC1111/Forge
+    7860, Imagination Studio 7870) and the user-registered endpoints, and
+    identifies each server by its distinctive answer: Ollama `/api/tags`,
+    llama.cpp `/props` (model list via `/v1/models`), ComfyUI
+    `/system_stats`, A1111/Forge `/sdapi/v1/options`, Imagination Studio
+    `/api/state` — including its host-allow-list and access-key replies —
+    with any OpenAI-compatible `/v1/models` as the fallback. The ComfyUI
+    and Imagination Studio response shapes were verified against live
+    servers.
+  - The tools panel lists one row per discovered server: Connected badge,
+    base URL, a detail line (ComfyUI version/device/VRAM, llama.cpp
+    context + slots, A1111 checkpoint), the models it serves as chips,
+    and an access-key badge. **"Use in chat"** turns a text tool into an
+    openai_compat provider — the model list carries into the chat picker,
+    re-using a tool updates the same record, and its key travels through
+    the provider keyring flow. Generation tools are reported as
+    capabilities for the skills/agent layer (Phase 3).
+  - **"+ Register tool"** adds custom endpoints (name, base URL, API
+    flavor) that every scan probes; the registration list and last-seen
+    stamps persist locally, and offline registered tools keep their
+    "last seen …" row.
+  - Re-scan on demand (button) plus module settings **"Scan when
+    opened"** (default on) and **"Auto-rescan while open"** (every
+    minute); scans show in the status-bar activity signal.
+  - Privacy & security posture: probes touch only the localhost defaults
+    and user-registered URLs — never a subnet sweep, no external calls;
+    each probe is a single short-timeout GET (2 s connect / 4 s total)
+    with no auth headers, no redirect following, a 64 KiB body cap,
+    capped model lists and bounded concurrency; API keys are never sent
+    during discovery.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

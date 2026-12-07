@@ -10,7 +10,7 @@
 import { onMount, type Component } from 'svelte';
 // Side-effect import registers the built-in modules; the icon constants are
 // the single source for the fixed chat/settings entries below.
-import { ICON_CHAT, ICON_SETTINGS } from '../lib/modules/builtin';
+import { ICON_CHAT, ICON_SETTINGS, ICON_TOOLS } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
@@ -77,6 +77,9 @@ $effect(() => {
 });
 
 const sidebars = $derived(sidebarModules());
+// Local AI Tools (Phase 1b): main-surface module with a fixed activity-bar
+// entry (like Chat), hidden when the module is deactivated in Settings.
+const toolsModule = allModules().find((m) => m.id === 'core.tools');
 </script>
 
 <div
@@ -129,6 +132,27 @@ const sidebars = $derived(sidebarModules());
 				{@html ICON_CHAT}
 			</svg>
 		</button>
+		{#if toolsModule && isActive(toolsModule)}
+			<button
+				class:active={ui.mainView === 'core.tools'}
+				title={toolsModule.name}
+				onclick={() => (ui.mainView = ui.mainView === 'core.tools' ? null : 'core.tools')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_TOOLS}
+				</svg>
+			</button>
+		{/if}
 		<button
 			class:active={ui.mainView === 'core.settings'}
 			title={t('shell.settings')}

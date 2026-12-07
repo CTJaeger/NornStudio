@@ -404,7 +404,8 @@ fn server_root(config: &ProviderConfig) -> String {
 
 /// Reads a probe response capped at 64 KiB (a local server should answer
 /// these in well under a kilobyte; the cap bounds a broken/hostile endpoint).
-async fn read_capped(resp: reqwest::Response) -> Result<String, String> {
+/// Shared with the tools scanner (Phase 1b) — same cap, same rationale.
+pub(crate) async fn read_capped(resp: reqwest::Response) -> Result<String, String> {
     use futures_util::StreamExt;
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();

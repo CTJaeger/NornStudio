@@ -1,0 +1,350 @@
+/**
+ * Tools store (Phase 1b): local AI tools discovery state — the latest scan
+ * report, the user-registered endpoints, and last-seen stamps.
+ *
+ * Scanning itself lives in Rust (commands/tools.rs): localhost default ports
+ * plus exactly the registered bases below, short timeouts, no credentials,
+ * no redirects. The store keeps the registration list and the last-seen map
+ * in localStorage (metadata only — a tool's API key travels through the
+ * provider keyring flow when the tool is used as a provider, never here).
+ *
+ * "Use" turns a discovered TEXT tool into a provider record on the chat
+ * store (openai_compat, base URL pointed at the tool), so local models
+ * become selectable in chat immediately; generation tools stay capabilities
+ * for the skills/agent layer (Phase 3).
+ */
+import { browser } from '$app/env';
+import { scanTools, type DiscoveredTool } from '../ipc';
+import { chat, type Provider } from './chat.svelte';
+import { ui } from './ui.svelte';
+import { t } from '../i18n';
+
+const REGISTERED_KEY = 'ai-studio.tools.registered';
+const LAST_SEEN_KEY = 'ai-studio.tools.lastseen';
+/** Upper bound on the registration list (mirrors the Rust scan cap). */
+const MAX_REGISTERED = 32;
+/** Upper bound on persisted last-seen stamps (oldest dropped on overflow). */
+const MAX_LAST_SEEN = 64;
+
+/** API flavor a user declares when registering an endpoint; `auto` lets the
+ *  scanner's fingerprint decide. */
+export type ToolFlavor =
+	| 'auto'
+	| 'ollama'
+	| 'openai'
+	| 'lmstudio'
+	| 'llamacpp'
+	| 'comfyui'
+	| 'a1111'
+	| 'imagination';
+
+const FLAVORS: readonly ToolFlavor[] = [
+	'auto',
+	'ollama',
+	'openai',
+	'lmstudio',
+	'llamacpp',
+	'comfyui',
+	'a1111',
+	'imagination'
+];
+
+/** A user-registered endpoint, probed on every scan. */
+export interface RegisteredTool {
+	id: string;
+	name: string;
+	baseUrl: string;
+	flavor: ToolFlavor;
+}
+
+/** Loads the registration list, validating every field (stale/foreign data
+ *  is dropped per-entry instead of crashing — same posture as the chat and
+ *  rules stores). */
+function loadRegistered(): RegisteredTool[] {
+	if (!browser) return [];
+	try {
+		const raw = localStorage.getItem(REGISTERED_KEY);
+		if (!raw) return [];
+		const parsed: unknown = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		const out: RegisteredTool[] = [];
+		for (const entry of parsed.slice(0, MAX_REGISTERED)) {
+			if (
+				typeof entry === 'object' &&
+				entry !== null &&
+				typeof (entry as RegisteredTool).id === 'string' &&
+				typeof (entry as RegisteredTool).name === 'string' &&
+				typeof (entry as RegisteredTool).baseUrl === 'string'
+			) {
+				const e = entry as RegisteredTool;
+				out.push({
+					id: e.id,
+					name: e.name,
+					baseUrl: e.baseUrl,
+					flavor: FLAVORS.includes(e.flavor) ? e.flavor : 'auto'
+				});
+			}
+		}
+		return out;
+	} catch {
+		return [];
+	}
+}
+
+/** Loads the last-seen map (baseUrl → epoch ms), keeping only the newest
+ *  MAX_LAST_SEEN entries. */
+function loadLastSeen(): Record<string, number> {
+	if (!browser) return {};
+	try {
+		const raw = localStorage.getItem(LAST_SEEN_KEY);
+		if (!raw) return {};
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+		const entries = Object.entries(parsed as Record<string, unknown>)
+			.filter(
+				(entry): entry is [string, number] =>
+					typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] > 0
+			)
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, MAX_LAST_SEEN);
+		return Object.fromEntries(entries);
+	} catch {
+		return {};
+	}
+}
+
+/** Display name for a tool id — proper nouns stay literal, the generic
+ *  label goes through i18n. */
+export function toolDisplayName(toolId: string): string {
+	switch (toolId) {
+		case 'openai':
+			return t('tools.tool.openai');
+		case 'ollama':
+			return 'Ollama';
+		case 'llamacpp':
+			return 'llama.cpp';
+		case 'lmstudio':
+			return 'LM Studio';
+		case 'comfyui':
+			return 'ComfyUI';
+		case 'a1111':
+			return 'Stable Diffusion WebUI';
+		case 'imagination':
+			return 'Imagination Studio';
+		default:
+			return toolId;
+	}
+}
+
+/** Not cryptographically random, but unique-enough for a local record id
+ *  without depending on a secure context (Tauri's webview protocol varies). */
+function newToolId(): string {
+	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+class ToolsStore {
+	/** Latest scan result (empty until the first scan). */
+	tools = $state<DiscoveredTool[]>([]);
+	/** User-registered endpoints, persisted. */
+	registered = $state<RegisteredTool[]>(loadRegistered());
+	/** baseUrl → epoch ms of the last scan that found it, persisted. */
+	lastSeen = $state<Record<string, number>>(loadLastSeen());
+	/** True while a scan runs (drives the Rescan button + activity status). */
+	scanning = $state(false);
+	lastScanAt = $state<number | null>(null);
+	lastProbed = $state<number | null>(null);
+	/** A scan requested while one was running — re-run after it finishes so
+	 *  a registration during an in-flight scan is never silently dropped
+	 *  (review finding). */
+	private scanPending = false;
+
+	/** Runs one scan: localhost defaults + the registered bases. Re-entrant
+	 *  calls set the pending flag instead of being lost. */
+	async scan(): Promise<void> {
+		if (this.scanning) {
+			this.scanPending = true;
+			return;
+		}
+		this.scanning = true;
+		ui.setActivity('tools', t('tools.scanning'));
+		try {
+			const report = await scanTools(this.registered.map((r) => r.baseUrl));
+			this.tools = report.tools;
+			this.lastScanAt = report.scanned_at;
+			this.lastProbed = report.probed;
+			// Refresh the last-seen stamp for everything found (reassigned,
+			// not mutated — the runes reactivity contract).
+			const next = { ...this.lastSeen };
+			let changed = false;
+			for (const tool of report.tools) {
+				if (next[tool.base_url] !== report.scanned_at) {
+					next[tool.base_url] = report.scanned_at;
+					changed = true;
+				}
+			}
+			if (changed) {
+				// Cap during the session, not just on reload: auto-rescan
+				// plus churned registrations must not grow the map without
+				// bound (review finding).
+				this.lastSeen = Object.fromEntries(
+					Object.entries(next)
+						.sort((a, b) => b[1] - a[1])
+						.slice(0, MAX_LAST_SEEN)
+				);
+				this.persistLastSeen();
+			}
+		} catch (err) {
+			ui.setStatus(String(err));
+		} finally {
+			this.scanning = false;
+			ui.setActivity('tools', null);
+			if (this.scanPending) {
+				this.scanPending = false;
+				void this.scan();
+			}
+		}
+	}
+
+	/** Registered endpoints the latest scan did NOT find — the offline rows
+	 *  (a tool that was seen before shows its last-seen stamp). */
+	get offlineRegistered(): RegisteredTool[] {
+		const found = new Set(this.tools.map((tool) => tool.base_url));
+		return this.registered.filter((r) => !found.has(r.baseUrl));
+	}
+
+	/** Validates and registers an endpoint. Returns true on success (the
+	 *  view clears its form); failures surface as a status message. A scan
+	 *  runs immediately so the row appears (or stays "not found") at once. */
+	registerTool(name: string, baseUrl: string, flavor: ToolFlavor): boolean {
+		const trimmedName = name.trim();
+		const trimmedUrl = baseUrl.trim();
+		if (trimmedName.length === 0 || trimmedName.length > 64) {
+			ui.setStatus(t('tools.invalidName'));
+			return false;
+		}
+		// http(s) only, no whitespace anywhere — the Rust scanner re-validates
+		// with the same posture; this is the fast user-facing check.
+		if (!/^https?:\/\/\S+$/i.test(trimmedUrl) || trimmedUrl.length > 256) {
+			ui.setStatus(t('tools.invalidUrl'));
+			return false;
+		}
+		// Canonicalize exactly like the Rust scanner's normalize_base (both
+		// engines implement the WHATWG URL standard): lowercased scheme/host,
+		// default ports dropped, trailing slashes removed. Without this the
+		// scan's normalized base_url never matches the registered entry —
+		// the tool would show a stale "Not found" row next to its live one
+		// (review finding).
+		let canonical: string;
+		try {
+			canonical = new URL(trimmedUrl).href.replace(/\/+$/, '');
+		} catch {
+			ui.setStatus(t('tools.invalidUrl'));
+			return false;
+		}
+		if (this.registered.length >= MAX_REGISTERED) {
+			ui.setStatus(t('tools.tooMany'));
+			return false;
+		}
+		const dup = this.registered.some(
+			(r) => r.baseUrl.toLowerCase() === canonical.toLowerCase()
+		);
+		if (dup) {
+			ui.setStatus(t('tools.duplicate'));
+			return false;
+		}
+		this.registered = [
+			...this.registered,
+			{ id: newToolId(), name: trimmedName, baseUrl: canonical, flavor }
+		];
+		this.persistRegistered();
+		ui.setStatus(t('tools.registeredNow').replace('{name}', trimmedName), 'ok');
+		void this.scan();
+		return true;
+	}
+
+	removeTool(id: string): void {
+		const tool = this.registered.find((r) => r.id === id);
+		this.registered = this.registered.filter((r) => r.id !== id);
+		this.persistRegistered();
+		if (tool) ui.setStatus(t('tools.removed').replace('{name}', tool.name), 'ok');
+	}
+
+	/** Turns a discovered TEXT tool into a provider record: openai_compat,
+	 *  base URL pointed at the tool, model list carried over so the chat
+	 *  picker offers what the server serves. An existing record for the same
+	 *  tool is updated in place (name, instructions, cached window survive);
+	 *  its API key stays in the keyring under the same provider id. */
+	useTool(tool: DiscoveredTool): void {
+		if (tool.capability !== 'text') return;
+		const id = providerIdFor(tool.base_url);
+		const existing = chat.providers.find((p) => p.id === id);
+		// Keep the user's model pick while the server still serves it — a
+		// re-use must not silently swap to whatever model the server lists
+		// first (review finding).
+		const keptModel =
+			existing && tool.models.includes(existing.model) ? existing.model : undefined;
+		const provider: Provider = {
+			id,
+			name: existing?.name ?? toolDisplayName(tool.tool),
+			kind: 'openai_compat',
+			model: keptModel ?? tool.models[0] ?? existing?.model ?? '',
+			base_url: providerBase(tool),
+			slots_total: existing?.slots_total ?? null,
+			extra_models: tool.models.slice(1),
+			api_models: tool.models.length > 0 ? tool.models : existing?.api_models,
+			instructions: existing?.instructions,
+			context_window: existing?.context_window ?? null,
+			context_window_model: existing?.context_window_model ?? null,
+			// Provenance survives the re-use: without the flags a
+			// probe-cached window would look like a manual override, and the
+			// next connection test would refuse to refresh it (review finding).
+			context_window_probed: existing?.context_window_probed,
+			slots_probed: existing?.slots_probed
+		};
+		chat.addProvider(provider);
+		ui.setStatus(t('tools.useDone').replace('{name}', provider.name), 'ok');
+	}
+
+	private persistRegistered(): void {
+		if (browser) localStorage.setItem(REGISTERED_KEY, JSON.stringify(this.registered));
+	}
+
+	private persistLastSeen(): void {
+		if (browser) localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(this.lastSeen));
+	}
+}
+
+/** The OpenAI-compatible base for a tool: every openai_compat provider posts
+ *  to `{base}/chat/completions`, and the wire standard — and every tool we
+ *  fingerprint (OpenAI itself, Ollama, llama.cpp, LM Studio) — mounts the API
+ *  under `/v1`, so a missing `/v1` is appended; a URL that already carries it
+ *  (or a subpath mount like `http://proxy/api/v1`) is used exactly as typed. */
+function providerBase(tool: DiscoveredTool): string {
+	return tool.base_url.endsWith('/v1') ? tool.base_url : `${tool.base_url}/v1`;
+}
+
+/** djb2 hash — collision-breaker for the provider-id slug: two URLs differing
+ *  only in punctuation must not collapse to one id and silently overwrite
+ *  each other's provider record or keyring entry (review finding). */
+function hashBaseUrl(baseUrl: string): string {
+	let h = 5381;
+	for (let i = 0; i < baseUrl.length; i++) {
+		h = (h * 33 + baseUrl.charCodeAt(i)) >>> 0;
+	}
+	return h.toString(36);
+}
+
+/** Deterministic provider id for a tool: re-using a tool updates the same
+ *  record instead of duplicating it, and the keyring entry (keyed by the
+ *  provider id) survives. The hash suffix keeps different URLs on different
+ *  ids. */
+function providerIdFor(baseUrl: string): string {
+	const slug = baseUrl
+		.replace(/[^a-zA-Z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.toLowerCase()
+		.slice(0, 24);
+	return `tool-${slug}-${hashBaseUrl(baseUrl)}`;
+}
+
+export const tools = new ToolsStore();

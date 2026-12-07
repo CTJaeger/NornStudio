@@ -7,7 +7,8 @@
 **Status:** Phase 1 (provider bus, chat, key vault, slot governor) shipped in
 0.2.0 (2026-12-06); smoke test against gx10 llama.cpp + Claude subscription in
 progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06); context awareness +
-auto-compaction shipped in 0.5.0 (2026-12-07). Phase 1b–1d, 2 and 3 pending.
+auto-compaction shipped in 0.5.0 (2026-12-07); local AI tools discovery shipped
+in 0.6.0 (2026-12-07). Phase 1c–1d, 2 and 3 pending.
 
 ---
 
@@ -138,24 +139,36 @@ Auto-discover AI tools running on the local machine or LAN and offer them to the
 environment with one click, so local capabilities (text, image, audio) are found
 and used naturally instead of hand-configured.
 
-- [ ] **Discovery scanner** (Rust): probe known endpoints for well-known tools —
-      Ollama (`/api/tags`), LM Studio (`/v1/models`), llama.cpp server
-      (`/v1/models`), ComfyUI (`/system_stats`), AUTOMATIC1111/Forge (`/sdapi/v1/options`),
-      Imagination Studio (`/api/state`) — plus a user-defined probe list
-- [ ] **Local AI Tools panel** (mirrors the familiar tools-picker UX): one row per
-      detected tool with live **Connected** status, the models it serves, an
-      **Open/Use** action, and a **+ Register Tool** button for custom endpoints
-      (name, base URL, API flavor)
-- [ ] Detected tools feed the provider bus directly: a discovered Ollama/llama.cpp/
-      LM Studio endpoint becomes a usable text provider; image/audio tools (ComfyUI,
-      A1111, Imagination Studio) register as *capability* providers for the
-      skills/agent layer (Phase 1b/3)
-- [ ] Re-scan on demand + optional background rescan (new tool appears without restart);
-      results cached with last-seen timestamps
-- [ ] Privacy: scanning is LAN-local only (no external telemetry); registered
-      endpoints/keys go through the OS keyring like all other providers
-- [ ] Security review of the scanner: probe timeouts, no request amplification,
-      user-confirmed registration of arbitrary URLs
+- [x] **Discovery scanner** (Rust): probe known endpoints for well-known tools —
+      Ollama (`/api/tags`), llama.cpp server (`/props`, models via `/v1/models`),
+      LM Studio / any OpenAI-compatible server (`/v1/models`), ComfyUI
+      (`/system_stats`), AUTOMATIC1111/Forge (`/sdapi/v1/options`), Imagination
+      Studio (`/api/state`, incl. its host-allow + access-key gates) — plus the
+      user-registered probe list (0.6.0, 2026-12-07; the ComfyUI and
+      Imagination Studio response shapes were verified against live servers)
+- [x] **Local AI Tools panel** (mirrors the familiar tools-picker UX): one row per
+      detected tool with live **Connected** status, the models it serves, a
+      **Use** action, and a **+ Register Tool** form for custom endpoints
+      (name, base URL, API flavor) (0.6.0, 2026-12-07)
+- [x] Detected tools feed the provider bus directly: a discovered Ollama/llama.cpp/
+      LM Studio endpoint becomes a usable text provider via "Use in chat"
+      (openai_compat record, model list carried over, key through the provider
+      keyring flow); image/audio tools (ComfyUI, A1111, Imagination Studio) are
+      discovered and reported as capabilities — consumption by the
+      skills/agent layer lands in Phase 3 (0.6.0, 2026-12-07)
+- [x] Re-scan on demand + optional background rescan (new tool appears without restart);
+      results cached with last-seen timestamps (Rescan button, module settings
+      "scan when opened" / "auto-rescan every minute while open", persisted
+      last-seen stamps) (0.6.0, 2026-12-07)
+- [x] Privacy: scanning is LAN-local only (no external telemetry) — localhost
+      default ports plus user-registered URLs, never a subnet sweep; probes
+      carry no credentials and follow no redirects; registered tools' keys go
+      through the OS keyring like all other providers (0.6.0, 2026-12-07)
+- [x] Security review of the scanner: probe timeouts (2 s connect / 4 s per
+      probe, 8 s overall per candidate), no request amplification (one GET
+      per endpoint, one follow-up models fetch for identified servers,
+      bounded concurrency, no redirects, no credentials), user-confirmed
+      registration of arbitrary URLs (0.6.0, 2026-12-07)
 
 ## Phase 1c — Skills Module (model-agnostic context)
 
