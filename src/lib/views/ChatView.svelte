@@ -18,17 +18,19 @@ import { renderMarkdown, extractLocalImages } from '../markdown';
 import { rulesGlobalEnsure, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
 import Icon from '../components/Icon.svelte';
-import { providerIconName } from '../icons';
+import { providerIcon } from '../icons';
 
 /** Strato avatar for a message: the person icon for users; assistants get
  *  the icon of the provider that produced THIS answer (stamped at send
  *  time) — not the conversation's current provider, so switching providers
- *  mid-chat does not repaint older bubbles (user report 2026-12-06). */
+ *  mid-chat does not repaint older bubbles (user report 2026-12-06). The
+ *  provider's tool flavor picks a dedicated icon (llama.cpp head, Ollama)
+ *  when it has one; the protocol kind is the fallback. */
 function avatarName(msg: { role: string; provider?: string }): string {
 	if (msg.role === 'user') return 'user';
 	const id = msg.provider ?? chat.active?.providerId;
-	const kind = chat.providers.find((p) => p.id === id)?.kind;
-	return kind ? providerIconName(kind) : 'model';
+	const p = chat.providers.find((x) => x.id === id);
+	return p ? providerIcon(p) : 'model';
 }
 
 let showProviders = $state(false);
@@ -200,6 +202,12 @@ function openImage(path: string): void {
 		<div class="messages" bind:this={messagesEl}>
 			{#each chat.active?.messages ?? [] as msg, i (i)}
 				{@const streamingSlot = chat.streaming !== null && i === chat.streaming.assistantIndex && !msg.content && !msg.failed}
+				<!-- Local image references become thumbnail chips on EVERY
+				     message, not just model replies: pasting a path into
+				     your own message is how images enter a conversation
+				     (2026-12-07 user report — the chip was missing on
+				     user bubbles). User text still renders plain. -->
+				{@const images = extractLocalImages(msg.content)}
 				{#if !streamingSlot}
 				<div
 					class="msg"
@@ -224,18 +232,17 @@ function openImage(path: string): void {
 						{#if msg.role === 'assistant' || msg.compacted}
 							{@const html = renderMarkdown(msg.content)}
 							{@html html}
-							{@const images = extractLocalImages(msg.content)}
-							{#if images.length}
-								<div class="thumbs">
-									{#each images as img}
-										<button class="thumb" onclick={() => openImage(img.path)} title={img.path}>
-											<Icon name="image" size={12} /> {img.label}
-										</button>
-									{/each}
-								</div>
-							{/if}
 						{:else}
 							<span class="plain">{msg.content}</span>
+						{/if}
+						{#if images.length}
+							<div class="thumbs">
+								{#each images as img}
+									<button class="thumb" onclick={() => openImage(img.path)} title={img.path}>
+										<Icon name="image" size={12} /> {img.label}
+									</button>
+								{/each}
+							</div>
 						{/if}
 						{#if msg.failed}
 							<p class="failed">

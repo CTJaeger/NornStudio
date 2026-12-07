@@ -98,6 +98,10 @@ export interface ProviderConfig {
 	 *  (review finding). Rust ignores the unknown fields. */
 	context_window_probed?: boolean;
 	slots_probed?: boolean;
+	/** Frontend-only provenance: the scanner tool flavor ("Use in chat"
+	 *  stamps it, e.g. `llamacpp`, `ollama`) — picks a dedicated provider
+	 *  icon instead of the generic kind icon. Rust ignores unknown fields. */
+	tool_flavor?: string | null;
 }
 
 /** What a local-server probe learned (mirrors Rust `ProbeInfo`; nulls =

@@ -195,6 +195,7 @@ class ToolsStore {
 			this.tools = report.tools;
 			this.lastScanAt = report.scanned_at;
 			this.lastProbed = report.probed;
+			this.syncProviderFlavors(report.tools);
 			// Refresh the last-seen stamp for everything found (reassigned,
 			// not mutated — the runes reactivity contract).
 			const next = { ...this.lastSeen };
@@ -241,6 +242,7 @@ class ToolsStore {
 			const report = await scanHostCommand(trimmed);
 			this.hostResults = report.tools;
 			this.hostScannedFor = trimmed;
+			this.syncProviderFlavors(report.tools);
 		} catch (err) {
 			ui.setStatus(String(err));
 		} finally {
@@ -270,6 +272,20 @@ class ToolsStore {
 	isInChat(tool: DiscoveredTool): boolean {
 		const id = providerIdFor(tool.base_url);
 		return chat.providers.some((p) => p.id === id);
+	}
+
+	/** Stamps the scanner's flavor onto providers that already exist for a
+	 *  found tool's URL. Providers created before the flavor stamp existed
+	 *  (2026-12-07 user report: every openai_compat provider showed the
+	 *  generic chip icon) pick up their dedicated icon at the next scan
+	 *  without the user re-clicking "Use" — which the inert in-chat state
+	 *  no longer offers. Touches existing records only; registers nothing. */
+	private syncProviderFlavors(tools: DiscoveredTool[]): void {
+		for (const tool of tools) {
+			const id = providerIdFor(tool.base_url);
+			const p = chat.providers.find((x) => x.id === id);
+			if (p && p.tool_flavor !== tool.tool) chat.patchProvider(id, { tool_flavor: tool.tool });
+		}
 	}
 
 	/** Validates and registers an endpoint. Returns true on success (the
@@ -357,7 +373,8 @@ class ToolsStore {
 				model,
 				base_url: base,
 				extra_models: tool.models.slice(1),
-				api_models: tool.models
+				api_models: tool.models,
+				tool_flavor: tool.tool
 			});
 		} else {
 			chat.addProvider({
@@ -368,7 +385,8 @@ class ToolsStore {
 				base_url: base,
 				slots_total: null,
 				extra_models: tool.models.slice(1),
-				api_models: tool.models
+				api_models: tool.models,
+				tool_flavor: tool.tool
 			});
 		}
 		// A local server exposes its context window / slot count via the

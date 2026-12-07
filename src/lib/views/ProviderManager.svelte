@@ -19,7 +19,7 @@ import {
 import { probeServer, type ProviderKind } from '../ipc';
 import { ui } from '../stores/ui.svelte';
 import Icon from '../components/Icon.svelte';
-import { providerIconName } from '../icons';
+import { providerIcon } from '../icons';
 
 let { onclose }: { onclose: () => void } = $props();
 
@@ -433,7 +433,7 @@ function submitUnlock(): void {
 			{#each chat.providers as p (p.id)}
 				<li>
 					<div class="row-main">
-						<Icon name={providerIconName(p.kind)} size={16} />
+						<Icon name={providerIcon(p)} size={16} />
 						<strong>{p.name}</strong>
 						<span class="badge">{t(`chat.kind.${p.kind}`)}</span>
 						<span class="model">{p.model}</span>

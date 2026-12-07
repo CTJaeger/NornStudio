@@ -121,6 +121,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chat message avatars and the provider list now show a **per-tool icon**
+  (a new llama.cpp head for llama.cpp providers, Ollama, LM Studio) instead
+  of the generic protocol chip: "Use in chat" stamps the tool flavor on the
+  provider record, and a scan re-stamps existing tool providers by URL.
+- Local image references (`![alt](/path.png)` or a bare path) now render as
+  thumbnail chips on **user messages too**, not only model replies — the
+  chips open in the built-in viewer either way.
 - The status strip rework: the context estimate now shows against the
   resolved window with a fill percentage; the estimate itself is calibrated
   from the backend-reported `input_tokens` instead of a bare chars/4 count.
