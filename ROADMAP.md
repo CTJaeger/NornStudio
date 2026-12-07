@@ -10,8 +10,8 @@ progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06); context awareness +
 auto-compaction shipped in 0.5.0 (2026-12-07); local AI tools discovery shipped
 in 0.6.0 (2026-12-07); workspace file tools + the chat UX set (image previews,
 recent folders, message queue, live tree refresh, open-at-end) shipped in
-0.7.0 (2026-12-07). The skills library (Phase 1c) is complete (2026-12-07,
-unreleased); Phase 1d, 2 and 3 pending.
+0.7.0 (2026-12-07); the skills library (Phase 1c) with explicit `/name`
+delivery shipped in 0.8.0 (2026-12-07). Phase 1d, 1f, 2 and 3 pending.
 
 ---
 
@@ -278,6 +278,30 @@ expects from their agent tools.
       project scope becomes most useful once Phase 2 workspaces exist, but
       ships with plain folders first
 
+## Phase 1f — Command Tooling (shell on the provider bus)
+
+Chat can read/write files inside the workspace (0.7.0) but cannot run any
+command — the model cannot curl an endpoint, run a build, or check git state.
+A `run_command` tool closes that gap: curl and other shell commands used
+directly from chat, under explicit user control.
+
+- [ ] **`run_command` tool on the provider bus** (Rust, `commands/exec.rs` or
+      a provider-bus tool module): argv-form execution (no shell-string
+      interpolation by default), stdout/stderr captured and re-entering the
+      turn as a tool result; rides the 0.7.0 tool loop (openai_compat +
+      anthropic), gemini wire format stays tools-less for now
+- [ ] **Explicit user approval**: the bubble shows the exact argv + cwd before
+      execution; allow/deny per command, with an opt-in "always allow this
+      command" per session — never a silent blanket allow
+- [ ] **Safety posture**: output size cap + timeout, cwd confined to the
+      workspace root by default (wider roots need explicit approval), child
+      environment filtered of secrets, no interactive/PTY commands
+- [ ] **curl and friends work out of the box** — the case that motivates the
+      phase; network egress from executed commands follows the same guard
+      policy as the Phase 1d web tool
+- [ ] Security review pass before it ships (global rule §5); this closes the
+      Phase 3 "run command" tool-loop item
+
 ## Phase 2 — GitHub Integration
 
 - [ ] GitHub auth (PAT or `gh` CLI credential reuse; keyring-stored)
@@ -293,8 +317,9 @@ expects from their agent tools.
 - [ ] Tool-use loop per provider (read file, write file, run command, search)
       *(0.7.0 shipped the file half: `read_file`/`write_file`/`list_dir`
       confined to the workspace root, tool loop on openai_compat + anthropic
-      with a live tool log in the bubble; run-command and search still open,
-      and the gemini wire format ignores tools for now)*
+      with a live tool log in the bubble; run-command lands with the Phase 1f
+      command tool, search still open, and the gemini wire format ignores
+      tools for now)*
 - [ ] Workspace-scoped agent actions with explicit user approval per action class
 - [ ] **Specialist review agents** as built-in workflows: Security, Performance, Correctness,
       Vulnerability scan — any provider can execute them against a diff or file
