@@ -105,13 +105,27 @@ onMount(() => {
 	};
 });
 
-// Keep the newest message in view while streaming — but only when the
-// stream belongs to the conversation on screen: switching chats must not
-// scroll someone else's list.
+// A conversation opens at its END; while its stream runs — or while the
+// reader already sits at the bottom — the view stays pinned there. Scrolling
+// up to read older messages releases the pin (scrolling up during someone
+// else's stream never moves another conversation's list).
+let pinnedConvId: string | null = null;
 $effect(() => {
-	const text = chat.streaming?.text;
-	if (text !== undefined && messagesEl && chat.streaming?.conversationId === chat.activeId)
+	const conv = chat.active;
+	const id = conv?.id ?? null;
+	const messageCount = conv?.messages.length ?? 0;
+	const streamLen = chat.streaming?.text.length ?? 0;
+	const switched = id !== pinnedConvId;
+	if (switched) pinnedConvId = id;
+	if (!id || !messagesEl) return;
+	const atBottom =
+		messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
+	const streamingHere = chat.streaming?.conversationId === id;
+	if (switched || atBottom || streamingHere) {
 		messagesEl.scrollTop = messagesEl.scrollHeight;
+	}
+	void messageCount;
+	void streamLen;
 });
 
 /** Inputs of the last refresh. The refresh effect below transitively tracks
