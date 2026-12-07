@@ -8,6 +8,7 @@ pub mod file_tools;
 pub mod fs;
 pub mod keys;
 pub mod rules;
+pub mod skills;
 pub mod subscription;
 pub mod tools;
 pub mod watch;

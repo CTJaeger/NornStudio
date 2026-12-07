@@ -381,3 +381,86 @@ export function scanTools(extraBases: string[]): Promise<ScanReport> {
 export function scanHost(host: string): Promise<ScanReport> {
 	return invoke<ScanReport>('scan_host', { host });
 }
+
+// ---------------------------------------------------------------------------
+// Phase 1c: skills library (commands/skills.rs)
+// ---------------------------------------------------------------------------
+
+export type SkillSourceKind = 'dir' | 'file';
+
+/** One discovered skill (mirrors Rust `SkillEntry`) — metadata only; the
+ *  body is fetched on demand via `skillsRead` for the preview pane. */
+export interface SkillEntry {
+	/** Canonical file path — the identity key for enable/disable. */
+	path: string;
+	name: string;
+	description: string;
+	group: string;
+	tags: string[];
+	enabled: boolean;
+	/** Registered source this skill was discovered under. */
+	source: string;
+}
+
+/** One source row of the library (mirrors Rust `SkillSourceInfo`). */
+export interface SkillSourceInfo {
+	path: string;
+	kind: SkillSourceKind;
+	/** Skills discovered under this source. */
+	skill_count: number;
+	/** The registered path no longer resolves — offer removal. */
+	stale: boolean;
+}
+
+/** One scan run (mirrors Rust `SkillsReport`). */
+export interface SkillsReport {
+	skills: SkillEntry[];
+	sources: SkillSourceInfo[];
+	/** Best-effort scan problems; non-fatal, the report carries what was
+	 *  found regardless. */
+	issues: string[];
+	/** Epoch milliseconds when the scan completed. */
+	scanned_at: number;
+}
+
+/** A skill body for the preview pane (mirrors Rust `SkillBody`). */
+export interface SkillBody {
+	/** Frontmatter stripped; empty for a file that is all frontmatter. */
+	body: string;
+	/** True when the file exceeded the per-skill cap and was cut. */
+	truncated: boolean;
+}
+
+/** One enable/disable change of a batch toggle. */
+export interface SkillEnableChange {
+	path: string;
+	enabled: boolean;
+}
+
+/** Scans all registered sources and syncs the registry (skills whose files
+ *  were deleted are pruned from the disable list). */
+export function skillsScan(): Promise<SkillsReport> {
+	return invoke<SkillsReport>('skills_scan');
+}
+
+/** Registers a source (a directory to walk, or a single Markdown file) and
+ *  rescans; duplicate registrations are ignored. */
+export function skillsAddSource(path: string, kind: SkillSourceKind): Promise<SkillsReport> {
+	return invoke<SkillsReport>('skills_add_source', { path, kind });
+}
+
+/** Unregisters a source and rescans. */
+export function skillsRemoveSource(path: string): Promise<SkillsReport> {
+	return invoke<SkillsReport>('skills_remove_source', { path });
+}
+
+/** Applies enable/disable changes (a batch — a group toggle is one call)
+ *  and rescans, so the returned report reflects the new state. */
+export function skillsSetEnabled(changes: SkillEnableChange[]): Promise<SkillsReport> {
+	return invoke<SkillsReport>('skills_set_enabled', { changes });
+}
+
+/** Reads one skill's body (frontmatter stripped, capped) for the preview. */
+export function skillsRead(path: string): Promise<SkillBody> {
+	return invoke<SkillBody>('skills_read', { path });
+}

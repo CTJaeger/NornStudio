@@ -133,27 +133,36 @@ struct LoadedRule {
     truncated: bool,
 }
 
-/// Caps decoded rule text at [`MAX_RULE_SOURCE_BYTES`], backing off to the
-/// nearest UTF-8 char boundary. Returns `(capped text, was truncated)`.
+/// Caps `text` at `max_bytes`, backing off to the nearest UTF-8 char
+/// boundary. Returns `(capped text, was truncated)`.
 ///
-/// Shared by the file-read and provider-instruction paths so the two caps
-/// can never diverge.
-fn cap_rule_text(text: &str) -> (String, bool) {
-    if text.len() as u64 <= MAX_RULE_SOURCE_BYTES {
+/// Shared by the rules and skills size caps so the two subtle boundary
+/// paths can never drift (the skills module caps its injected chunks and
+/// provider-instruction-style texts with the same posture).
+pub(crate) fn cap_text(text: &str, max_bytes: u64) -> (String, bool) {
+    if text.len() as u64 <= max_bytes {
         return (text.to_string(), false);
     }
-    let head = &text.as_bytes()[..MAX_RULE_SOURCE_BYTES as usize];
+    let head = &text.as_bytes()[..max_bytes as usize];
     let end = match std::str::from_utf8(head) {
         Ok(_) => head.len(),
         Err(e) => {
             // The cut landed mid multi-byte character: `valid_up_to` is the
             // char boundary, so the lossy decode is a no-op on the valid
             // prefix (a valid file must not break every turn).
-            log::warn!("rules: rule text cut at a char boundary by the size cap");
+            log::warn!("text cut at a char boundary by the size cap");
             e.valid_up_to()
         }
     };
     (String::from_utf8_lossy(&head[..end]).into_owned(), true)
+}
+
+/// Caps decoded rule text at [`MAX_RULE_SOURCE_BYTES`].
+///
+/// Shared by the file-read and provider-instruction paths so the two caps
+/// can never diverge.
+fn cap_rule_text(text: &str) -> (String, bool) {
+    cap_text(text, MAX_RULE_SOURCE_BYTES)
 }
 
 /// True when `tail` — the invalid bytes at the end of the cap region — is a
@@ -165,7 +174,10 @@ fn cap_rule_text(text: &str) -> (String, bool) {
 /// corruption whenever the bad byte fell in the last three bytes of the cap
 /// region as a size cut; its rationale was also wrong —
 /// Unicode scalar values span up to **4** bytes, not 3.
-fn is_incomplete_tail(tail: &[u8]) -> bool {
+///
+/// Shared with `skills.rs` (same cap posture, same cut-vs-corruption
+/// distinction).
+pub(crate) fn is_incomplete_tail(tail: &[u8]) -> bool {
     let Some(&lead) = tail.first() else {
         return false;
     };

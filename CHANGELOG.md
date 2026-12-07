@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Skills library (Phase 1c)** — a new main-area module (`core.skills`,
+  activity-bar entry) for reusable instruction documents. Register **sources**
+  (directories to scan, or single Markdown files); a skill is a Markdown file
+  with `name`/`description` frontmatter (optional `group`/`tags`) or a folder
+  containing `SKILL.md`. The library view has a group navigation rail with
+  active/total counts and whole-group toggles, a searchable skill list
+  (sort by group/name), and a Markdown preview pane. Per-skill enable/disable
+  is persisted; disabled skills never reach the model. Enabled skills are
+  injected into every chat turn as a system section — identical for all
+  providers — after the rules section. Rescans (manual + automatic at app
+  start) prune skills whose files were deleted, without touching entries
+  under temporarily unreachable sources. Sources and registry live in the
+  app config dir; scan/assembly are size-capped with the same posture as the
+  rules and file tools.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added

@@ -10,7 +10,8 @@ progress. Phase 1e (rules) shipped in 0.4.0 (2026-12-06); context awareness +
 auto-compaction shipped in 0.5.0 (2026-12-07); local AI tools discovery shipped
 in 0.6.0 (2026-12-07); workspace file tools + the chat UX set (image previews,
 recent folders, message queue, live tree refresh, open-at-end) shipped in
-0.7.0 (2026-12-07). Phase 1c–1d, 2 and 3 pending.
+0.7.0 (2026-12-07). The skills library (Phase 1c) is complete (2026-12-07,
+unreleased); Phase 1d, 2 and 3 pending.
 
 ---
 
@@ -178,31 +179,39 @@ and used naturally instead of hand-configured.
 A module that lets users load **external Skills** — reusable instruction/capability
 packages — and use them with **whatever model is active**, cloud or local.
 
-- [ ] Skill format: Markdown file with YAML frontmatter (`name`, `description`,
+- [x] Skill format: Markdown file with YAML frontmatter (`name`, `description`,
       optional `group`/`tags`); a skill may also be a directory containing `SKILL.md`
-- [ ] Skill sources: user adds **directories** (scanned for skill files) or **single
+      (verified 2026-12-07: flat frontmatter parser — no YAML dependency; loose files
+      need a `name` to count as a skill, `SKILL.md` falls back to the directory name)
+- [x] Skill sources: user adds **directories** (scanned for skill files) or **single
       files**; sources managed in the module's settings (schema-driven list)
-- [ ] **Library layout (main-area view):** skill library with a group navigation rail
+      (deviation: the settings schema has no list type — sources are managed in the
+      library view itself via add-directory/add-file, persisted in the Rust registry)
+- [x] **Library layout (main-area view):** skill library with a group navigation rail
       (left) and the skill list (right) — built for overview, not a flat dump
-- [ ] **Topic groups:** skills are grouped by topic; group comes from the frontmatter
+- [x] **Topic groups:** skills are grouped by topic; group comes from the frontmatter
       `group` field, falling back to the containing folder name (so `skills/writing/*.md`
       groups as "writing"); an "Ungrouped" bucket catches the rest. Groups are
       collapsible, show active/total counts, and can be **toggled as a whole**
       (enable/disable all skills in a group) in addition to per-skill toggles
-- [ ] Library extras: search/filter by name+description, per-skill preview pane,
+- [x] Library extras: search/filter by name+description, per-skill preview pane,
       sort by group/name
-- [ ] Registry: per-skill **activate/deactivate toggle** (persisted); disabled skills
-      never reach a model
-- [ ] **Deletion sync:** on rescan (manual button + automatic on app start; FS-watcher
+- [x] Registry: per-skill **activate/deactivate toggle** (persisted); disabled skills
+      never reach a model (batch toggles; default-on per the rules precedent)
+- [x] **Deletion sync:** on rescan (manual button + automatic on app start; FS-watcher
       via `notify` crate later), skills whose source file no longer exists are removed
-      from the registry automatically — no stale entries
-- [ ] Model-agnostic delivery: enabled skills are exposed to the provider bus and
+      from the registry automatically — no stale entries (pruning skips entries under
+      uncleanly-scanned sources, so a transient failure never re-enables them)
+- [x] Model-agnostic delivery: enabled skills are exposed to the provider bus and
       injected into the active model's context (system-prompt section or skill tool
       call) — identical behavior for Claude/OpenAI/Gemini/Ollama/local
-- [ ] UI: module `core.skills` — main-area library view (group rail + list + preview),
+      (shipped as the system-prompt section, appended after the rules section)
+- [x] UI: module `core.skills` — main-area library view (group rail + list + preview),
       add-directory / add-file buttons, rescan; activity-bar entry opens it
-- [ ] Rust: `commands/skills.rs` (scan, frontmatter parse, source management) with the
-      same path-validation + size-cap posture as `commands/fs.rs`
+- [x] Rust: `commands/skills.rs` (scan, frontmatter parse, source management) with the
+      same path-validation + size-cap posture as `commands/fs.rs` (plus the rules.rs
+      read posture: bounded reads, O_NONBLOCK, symlink-escape guard, atomic registry
+      writes under a command mutex)
 
 ## Phase 1d — Web Access (default on)
 

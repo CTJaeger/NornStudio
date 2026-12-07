@@ -9,11 +9,11 @@
  */
 import { onMount, type Component } from 'svelte';
 // Side-effect import registers the built-in modules; the icon constants are
-// the single source for the fixed chat/settings entries below.
-import { ICON_CHAT, ICON_SETTINGS, ICON_TOOLS } from '../lib/modules/builtin';
+// the single source for the fixed chat/tools/skills/settings entries below.
+import { ICON_CHAT, ICON_SETTINGS, ICON_SKILLS, ICON_TOOLS } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
-import { appInfo, type AppInfo } from '../lib/ipc';
+import { appInfo, skillsScan, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
 
 let info = $state<AppInfo | null>(null);
@@ -29,6 +29,16 @@ onMount(async () => {
 	info = await appInfo();
 	const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
 	if (saved >= 180 && saved <= 720) sidebarWidth = saved;
+	// Phase 1c: the startup rescan prunes registry entries whose skill
+	// files were deleted (deletion sync). Fire-and-forget: a slow or broken
+	// source must not hold up the shell, and the library view re-scans on
+	// demand anyway. Skipped when the module is deactivated — the view
+	// cannot be opened, so the scan would be invisible work.
+	if (skillsModule && isActive(skillsModule)) {
+		void skillsScan().catch((err: unknown) => {
+			console.warn('[skills] startup scan failed:', err);
+		});
+	}
 });
 
 // The native webview context menu offers "Reload", which reloads the WHOLE
@@ -89,6 +99,8 @@ const sidebars = $derived(sidebarModules());
 // Local AI Tools (Phase 1b): main-surface module with a fixed activity-bar
 // entry (like Chat), hidden when the module is deactivated in Settings.
 const toolsModule = allModules().find((m) => m.id === 'core.tools');
+// Skills library (Phase 1c): same fixed-entry pattern as the tools.
+const skillsModule = allModules().find((m) => m.id === 'core.skills');
 </script>
 
 <div
@@ -159,6 +171,27 @@ const toolsModule = allModules().find((m) => m.id === 'core.tools');
 				>
 					<!-- Strato-set inner markup (assets/icons/strato). -->
 					{@html ICON_TOOLS}
+				</svg>
+			</button>
+		{/if}
+		{#if skillsModule && isActive(skillsModule)}
+			<button
+				class:active={ui.mainView === 'core.skills'}
+				title={skillsModule.name}
+				onclick={() => (ui.mainView = ui.mainView === 'core.skills' ? null : 'core.skills')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_SKILLS}
 				</svg>
 			</button>
 		{/if}

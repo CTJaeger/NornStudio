@@ -17,6 +17,7 @@ use tauri::{Emitter, State};
 use crate::commands::file_tools;
 use crate::commands::keys;
 use crate::commands::rules::{self, ChatRulesRequest};
+use crate::commands::skills;
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many
@@ -91,6 +92,10 @@ fn short_detail(text: &str) -> String {
 /// are only ever read from the configured scopes (global config dir, the
 /// opened workspace root), never from arbitrary frontend-supplied paths.
 ///
+/// Skills (Phase 1c) are assembled the same way from their own registry
+/// (config dir) and appended after the rules section; they are independent
+/// of the workspace and of the rule scopes.
+///
 /// `workspace_root` enables the workspace file tools (read/write/list inside
 /// the opened folder) and the tool loop that feeds results back; Gemini has
 /// no tool wire shape yet, so it always answers in plain text.
@@ -154,7 +159,7 @@ pub async fn chat_stream(
             // (spawn_blocking runs to completion); it only ties up a pool
             // thread, never the turn. A failure becomes a `failed` event like
             // any other stream error.
-            let system = match rules {
+            let rules_text = match rules {
                 Some(req) => {
                     let app_for_load = app_for_task.clone();
                     let root = req.project_root;
@@ -172,6 +177,35 @@ pub async fn chat_stream(
                     (!report.text.is_empty()).then_some(report.text)
                 }
                 None => None,
+            };
+            // Skills (Phase 1c): enabled skill documents join the system
+            // section, assembled inside the cancellable task like the rules.
+            // Strictly best-effort: a corrupt registry or a broken source
+            // degrades to "no skills" (warn + empty), never a failed turn —
+            // skills are an add-on, the conversation must not depend on them.
+            let skills_text = match tokio::task::spawn_blocking({
+                let app_for_skills = app_for_task.clone();
+                move || skills::assemble_for_chat(&app_for_skills)
+            })
+            .await
+            {
+                Ok(Ok(text)) => text,
+                Ok(Err(e)) => {
+                    log::warn!("skills: skipping skill injection: {e}");
+                    String::new()
+                }
+                Err(e) => {
+                    log::warn!("skills: skill assembly task failed: {e}");
+                    String::new()
+                }
+            };
+            // Rules first, skills after — one system section for every
+            // provider, delivered through each one's normal system placement.
+            let system = match (rules_text, skills_text.is_empty()) {
+                (Some(rules), true) => Some(rules),
+                (None, false) => Some(skills_text),
+                (Some(rules), false) => Some(format!("{rules}\n\n{skills_text}")),
+                (None, true) => None,
             };
             // Tool loop: with a workspace open, the model may request file
             // tools; each round's results are fed back until it answers in

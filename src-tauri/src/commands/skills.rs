@@ -1,0 +1,1464 @@
+//! Phase 1c — Skills: user-managed Markdown instruction documents injected
+//! into chat.
+//!
+//! A *skill* is a Markdown file with a flat YAML frontmatter block
+//! (`name`, `description`, optional `group`/`tags`), or a directory whose
+//! `SKILL.md` carries the same frontmatter (name falls back to the directory
+//! name). The user registers *sources* — directories (walked for skill
+//! files) or single Markdown files — stored in a registry under the app
+//! config dir (`skills/registry.json`) together with the per-skill disable
+//! list. Skills are enabled by default (the rules precedent: on by default,
+//! the user opts out); disabled skills never reach the model.
+//!
+//! Delivery is model-agnostic: `assemble_for_chat` builds one system-section
+//! text that `chat_stream` appends after the rules section, so every provider
+//! (Anthropic system blocks, OpenAI-compat system message, Gemini
+//! systemInstruction) receives identical skill content through its normal
+//! system placement.
+//!
+//! Security posture (same as `commands/fs.rs` and `commands/rules.rs`,
+//! global rule §5C): frontend-supplied source paths are validated (absolute,
+//! canonicalised, type-checked), every read is size-capped with `Read::take`
+//! (bounded against files growing mid-read) and opened with `O_NONBLOCK` +
+//! fstat so a FIFO swapped into a source cannot block the scan, discovered
+//! files are canonicalised again and must resolve under the canonical source
+//! root (a symlink pointing outside the source is skipped, not read), the
+//! walk is depth- and file-capped, and scan problems are surfaced in the
+//! report as best-effort issues instead of failing the whole scan — or the
+//! turn (skill assembly degrades to "no skills" on any error).
+//!
+//! The frontmatter parser is deliberately NOT a YAML implementation: skill
+//! frontmatter is flat `key: value` scalars plus a tags list, a format this
+//! app defines, and pulling a YAML crate in for it would grow the dependency
+//! tree (and the audit surface) for a subset we control. Nested structures
+//! are ignored; a missing or unclosed fence means "no frontmatter".
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::Manager;
+
+use crate::commands::rules::{cap_text, is_incomplete_tail};
+
+/// Hard cap for a single skill file (32 KiB). Skills are instruction
+/// documents, not literature; oversized files are truncated with a flag
+/// rather than rejected silently.
+pub const MAX_SKILL_BYTES: u64 = 32 * 1024;
+
+/// Total cap for the assembled skills section injected into a turn (64 KiB).
+/// Once the budget is spent, further skills are omitted (the report still
+/// lists them with their enabled state).
+pub const MAX_SKILLS_TOTAL_BYTES: u64 = 64 * 1024;
+
+/// Walk bounds per directory source: at most this many candidate files, at
+/// most this many directory levels below the source root.
+const MAX_SCAN_FILES: usize = 200;
+const MAX_SCAN_DEPTH: u32 = 4;
+
+/// Directories never walked: dotfiles are config noise, the rest are build
+/// and VCS trees that would dominate any skill scan.
+const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "target", "dist", "build", ".venv"];
+
+/// Group bucket for skills with no frontmatter group and no topic folder.
+/// The frontend maps this literal to a translated label.
+pub const UNGROUPED: &str = "Ungrouped";
+
+/// Lead-in of the injected skills section.
+const SKILLS_SECTION_INTRO: &str = "# Skills\n\nThe user has installed the following skill documents. When the request matches a skill, follow that skill's instructions exactly.\n";
+
+// ---------------------------------------------------------------------------
+// Registry (persisted)
+// ---------------------------------------------------------------------------
+
+/// One registered skill source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Dir,
+    File,
+}
+
+/// A registered source: canonical path plus its kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSource {
+    pub path: String,
+    pub kind: SourceKind,
+}
+
+/// The persisted registry (`<config>/skills/registry.json`).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct SkillsRegistry {
+    #[serde(default)]
+    sources: Vec<SkillSource>,
+    /// Disabled skill paths. Skills are enabled by default (rules
+    /// precedent), so the registry stores the exceptions only.
+    #[serde(default)]
+    disabled: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Report types (frontend contract)
+// ---------------------------------------------------------------------------
+
+/// One discovered skill: metadata only. The body is fetched on demand
+/// (`skills_read`) and re-read for injection, so a scan report stays small
+/// no matter how many skills are registered.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillEntry {
+    /// Canonical file path — the identity key for enable/disable.
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub group: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    /// Registered source this skill was discovered under.
+    pub source: String,
+}
+
+/// One source row of the library.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillSourceInfo {
+    pub path: String,
+    pub kind: SourceKind,
+    /// Skills discovered under this source (after filters and dedupe).
+    pub skill_count: usize,
+    /// The registered path no longer resolves — the view offers removal.
+    pub stale: bool,
+}
+
+/// One scan run.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillsReport {
+    pub skills: Vec<SkillEntry>,
+    pub sources: Vec<SkillSourceInfo>,
+    /// Best-effort scan problems (unreadable source, capped walk, skipped
+    /// file). Non-fatal: the report carries what was found regardless.
+    pub issues: Vec<String>,
+    /// Epoch milliseconds when the scan completed.
+    pub scanned_at: u64,
+}
+
+/// A skill body for the preview pane.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillBody {
+    /// Body with the frontmatter stripped (trimmed); empty for a file that
+    /// is all frontmatter.
+    pub body: String,
+    /// True when the file exceeded [`MAX_SKILL_BYTES`] and was cut.
+    pub truncated: bool,
+}
+
+/// One enable/disable change of [`skills_set_enabled`]. A batch keeps a
+/// group toggle to a single scan instead of one per skill.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillEnableChange {
+    pub path: String,
+    pub enabled: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Frontmatter (flat key: value — not a YAML implementation, see module docs)
+// ---------------------------------------------------------------------------
+
+/// Parsed skill frontmatter.
+#[derive(Debug, Default, PartialEq)]
+struct Frontmatter {
+    name: Option<String>,
+    description: Option<String>,
+    group: Option<String>,
+    tags: Vec<String>,
+}
+
+/// Strips a leading `---`-fenced frontmatter block and parses the flat
+/// `key: value` pairs inside. Returns `(frontmatter, rest)` where `rest` is
+/// the text after the closing fence.
+///
+/// A missing opening fence, an unclosed fence, or a BOM-prefixed file that
+/// still opens correctly all behave as specified: only a complete block at
+/// the very start of the file counts.
+fn parse_frontmatter(text: &str) -> (Frontmatter, &str) {
+    // A BOM would hide the opening fence from a naive starts_with check.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return (Frontmatter::default(), text);
+    };
+    if first.trim_end() != "---" {
+        return (Frontmatter::default(), text);
+    }
+    let mut fm = Frontmatter::default();
+    // Byte offset just past the closing fence; the body starts there.
+    let mut cursor = first.len();
+    for line in lines {
+        let trimmed = line.trim_end();
+        if trimmed == "---" {
+            return (fm, &text[cursor + line.len()..]);
+        }
+        parse_fm_line(trimmed.trim(), &mut fm);
+        cursor += line.len();
+    }
+    // Unclosed fence: not a frontmatter block — the whole text is the body.
+    (Frontmatter::default(), text)
+}
+
+/// Parses one `key: value` line into the frontmatter. Unknown keys are
+/// ignored; empty values are treated as absent.
+fn parse_fm_line(line: &str, fm: &mut Frontmatter) {
+    let Some((key, value)) = line.split_once(':') else {
+        return;
+    };
+    let value = unquote(value.trim());
+    match key.trim() {
+        "name" if !value.is_empty() => fm.name = Some(value),
+        "description" if !value.is_empty() => fm.description = Some(value),
+        "group" if !value.is_empty() => fm.group = Some(value),
+        "tags" => fm.tags = parse_tags(&value),
+        _ => {}
+    }
+}
+
+/// Strips one matching pair of surrounding quotes (`"` or `'`).
+fn unquote(value: &str) -> String {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        value[1..value.len() - 1].to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// Tags accept `a, b` or `[a, b]`; entries may be quoted. Duplicates are
+/// dropped (order preserved): the frontend keys tag chips by content, and a
+/// duplicate would crash the list render.
+fn parse_tags(value: &str) -> Vec<String> {
+    let inner = value.trim();
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(inner);
+    let mut tags: Vec<String> = Vec::new();
+    for tag in inner.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let tag = unquote(tag);
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+// ---------------------------------------------------------------------------
+// Bounded reads
+// ---------------------------------------------------------------------------
+
+/// Reads a skill file capped at [`MAX_SKILL_BYTES`]. Returns
+/// `(text, was_truncated)`; `Ok(None)` for anything that is not a regular
+/// file (FIFO, device — skipped, not read).
+///
+/// The open is `O_NONBLOCK` (Unix) so a FIFO swapped into a source during
+/// the stat-then-open window cannot block the read — the same posture as
+/// `rules.rs`, which matters here because assembly runs on every chat turn.
+fn load_skill_file(path: &Path) -> Result<Option<(String, bool)>, String> {
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK differs by platform (Linux 0x800, BSD/macOS 0x4); std
+        // exposes no portable constant, and libc is not a direct dependency.
+        #[cfg(target_os = "linux")]
+        const O_NONBLOCK: i32 = 0x800;
+        #[cfg(all(unix, not(target_os = "linux")))]
+        const O_NONBLOCK: i32 = 0x4;
+        open_opts.custom_flags(O_NONBLOCK);
+    }
+    let mut handle = open_opts
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    // fstat through the *open descriptor*: race-free, unlike a stat before
+    // the open. Anything that is not a regular file is skipped.
+    if !handle
+        .metadata()
+        .map_err(|e| format!("cannot stat opened {}: {e}", path.display()))?
+        .is_file()
+    {
+        return Ok(None);
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    handle
+        .by_ref()
+        .take(MAX_SKILL_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let over_cap = buf.len() as u64 > MAX_SKILL_BYTES;
+    let head = &buf[..MAX_SKILL_BYTES.min(buf.len() as u64) as usize];
+    let text = match std::str::from_utf8(head) {
+        Ok(s) => s.to_string(),
+        // An oversized file cut mid multi-byte character: the tail is a
+        // strict prefix of one sequence — a size cut, keep the valid prefix
+        // (same cut-vs-corruption distinction as rules.rs).
+        Err(e) if over_cap && is_incomplete_tail(&head[e.valid_up_to()..]) => {
+            log::warn!(
+                "skills: {} cut at a char boundary by the size cap",
+                path.display()
+            );
+            String::from_utf8_lossy(&head[..e.valid_up_to()]).into_owned()
+        }
+        Err(_) => {
+            return Err(format!(
+                "not valid UTF-8 (binary or corrupt): {}",
+                path.display()
+            ));
+        }
+    };
+    Ok(Some((text, over_cap)))
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Scan
+// ---------------------------------------------------------------------------
+
+/// Records a best-effort scan problem, capping the reported list so a
+/// pathological source cannot flood the report (and the IPC payload).
+fn note_issue(issues: &mut Vec<String>, msg: String) {
+    const MAX_ISSUES: usize = 20;
+    if issues.len() < MAX_ISSUES {
+        issues.push(msg);
+    } else if issues.len() == MAX_ISSUES {
+        issues.push("…further issues suppressed".to_string());
+    }
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+        .unwrap_or(false)
+}
+
+/// Walk budget shared by one source's recursion.
+#[derive(Default)]
+struct WalkBudget {
+    files: usize,
+    capped: bool,
+}
+
+/// Collects candidate skill files under `root` (recursive, depth- and
+/// file-capped, hidden/heavy directories skipped). Symlinked directories are
+/// not followed (`DirEntry::file_type` reports the link, not its target);
+/// symlinked *files* are collected here and re-checked by the caller's
+/// canonicalisation guard.
+fn walk_for_skills(
+    root: &Path,
+    depth: u32,
+    candidates: &mut Vec<PathBuf>,
+    issues: &mut Vec<String>,
+    budget: &mut WalkBudget,
+) {
+    if depth >= MAX_SCAN_DEPTH {
+        return;
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) => {
+            note_issue(issues, format!("cannot read {}: {e}", root.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        if budget.capped {
+            return;
+        }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // Dotfiles are config noise — skipped as FILES too, not just as
+        // directories, so a `.notes.md` cannot sneak in as a skill.
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        if file_type.is_dir() {
+            if SKIP_DIRS.contains(&name.as_ref()) {
+                continue;
+            }
+            walk_for_skills(&path, depth + 1, candidates, issues, budget);
+        } else if is_markdown(&path) {
+            if budget.files >= MAX_SCAN_FILES {
+                budget.capped = true;
+                return;
+            }
+            budget.files += 1;
+            candidates.push(path);
+        }
+    }
+}
+
+/// Resolves a skill's group: frontmatter `group` wins; otherwise the topic
+/// folder — the parent of the skill directory for a `SKILL.md` skill, the
+/// containing folder for a loose file — when that is not the source root
+/// itself; otherwise [`UNGROUPED`].
+fn resolve_group(fm: &Frontmatter, file: &Path, source_root: &Path, is_dir_skill: bool) -> String {
+    if let Some(group) = fm.group.as_deref().map(str::trim)
+        && !group.is_empty()
+    {
+        return group.to_string();
+    }
+    let topic = if is_dir_skill {
+        // The skill IS the file's directory; its topic is where that
+        // directory lives — unless the directory (or its parent) is the
+        // source root, which has no topic of its own.
+        let skill_dir = file.parent();
+        match skill_dir {
+            Some(d) if d != source_root => match d.parent() {
+                Some(t) if t != source_root => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
+    } else {
+        let parent = file.parent();
+        match parent {
+            Some(d) if d != source_root => Some(d),
+            _ => None,
+        }
+    };
+    topic
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| UNGROUPED.to_string())
+}
+
+/// One scan run over all sources.
+struct ScanOutcome {
+    skills: Vec<SkillEntry>,
+    sources: Vec<SkillSourceInfo>,
+    /// Best-effort problems, capped by [`note_issue`].
+    issues: Vec<String>,
+    /// Paths of sources that did NOT scan cleanly (stale, or any issue).
+    /// Pruning must not drop disabled entries under these — a transient
+    /// failure (unmounted volume, permissions) is not a deletion.
+    unclean: Vec<String>,
+    /// Raw loaded text (frontmatter included) of every ENABLED skill file,
+    /// in scan order. `assemble_for_chat` reuses these instead of re-reading
+    /// each file a second time per turn — the scan already read it for the
+    /// frontmatter.
+    bodies: Vec<(String, String)>,
+}
+
+/// Folds one source's issues into the capped global list and records the
+/// source as unclean when it produced any.
+fn finish_source(
+    source_path: &str,
+    source_issues: Vec<String>,
+    issues: &mut Vec<String>,
+    unclean: &mut Vec<String>,
+) {
+    if source_issues.is_empty() {
+        return;
+    }
+    unclean.push(source_path.to_string());
+    for issue in source_issues {
+        note_issue(issues, issue);
+    }
+}
+
+/// Scans every registered source. Pure of Tauri state beyond the registry
+/// input, so the walk/grouping/dedupe logic is unit-testable.
+///
+/// Skills are sorted by (group, name) for a deterministic order.
+fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
+    let mut skills: Vec<SkillEntry> = Vec::new();
+    let mut source_infos = Vec::with_capacity(registry.sources.len());
+    let mut issues = Vec::new();
+    let mut unclean: Vec<String> = Vec::new();
+    let mut bodies: Vec<(String, String)> = Vec::new();
+    // Dedupe across sources (overlapping registrations): first source wins.
+    let mut seen: HashSet<String> = HashSet::new();
+    let disabled: HashSet<&str> = registry.disabled.iter().map(String::as_str).collect();
+
+    for source in &registry.sources {
+        // Issues are collected per source: a source that produced any (or is
+        // stale) is recorded as unclean, and the local list is folded into
+        // the capped global one at the end of its block.
+        let mut source_issues: Vec<String> = Vec::new();
+        let root = Path::new(&source.path);
+        let stale = match source.kind {
+            SourceKind::Dir => !root.is_dir(),
+            SourceKind::File => !root.is_file(),
+        };
+        if stale {
+            source_infos.push(SkillSourceInfo {
+                path: source.path.clone(),
+                kind: source.kind,
+                skill_count: 0,
+                stale: true,
+            });
+            source_issues.push(format!("source missing or unreadable: {}", source.path));
+            finish_source(&source.path, source_issues, &mut issues, &mut unclean);
+            continue;
+        }
+        // Canonical root: every discovered file is checked against it below
+        // (the symlink-escape guard).
+        let canon_root = match root.canonicalize() {
+            Ok(c) => c,
+            Err(e) => {
+                source_infos.push(SkillSourceInfo {
+                    path: source.path.clone(),
+                    kind: source.kind,
+                    skill_count: 0,
+                    stale: true,
+                });
+                source_issues.push(format!("cannot resolve source {}: {e}", source.path));
+                finish_source(&source.path, source_issues, &mut issues, &mut unclean);
+                continue;
+            }
+        };
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut budget = WalkBudget::default();
+        match source.kind {
+            SourceKind::Dir => {
+                walk_for_skills(
+                    &canon_root,
+                    0,
+                    &mut candidates,
+                    &mut source_issues,
+                    &mut budget,
+                );
+                if budget.capped {
+                    source_issues.push(format!(
+                        "scan capped at {MAX_SCAN_FILES} files for source {}",
+                        source.path
+                    ));
+                }
+            }
+            SourceKind::File => candidates.push(canon_root.clone()),
+        }
+
+        let mut skill_count = 0usize;
+        for candidate in candidates {
+            // Escape guard: a symlinked file (or a link planted mid-scan)
+            // must resolve under the canonical source root, or it is skipped
+            // with a visible issue — never read from outside the source.
+            let canon = match candidate.canonicalize() {
+                Ok(c) => c,
+                Err(e) => {
+                    source_issues.push(format!("skipping {}: {e}", candidate.display()));
+                    continue;
+                }
+            };
+            if !canon.starts_with(&canon_root) {
+                source_issues.push(format!(
+                    "skipping {} — resolves outside the source",
+                    candidate.display()
+                ));
+                continue;
+            }
+            if !seen.insert(canon.to_string_lossy().into_owned()) {
+                continue;
+            }
+            let is_dir_skill = candidate
+                .file_name()
+                .map(|n| n == "SKILL.md")
+                .unwrap_or(false);
+            let loaded = match load_skill_file(&canon) {
+                Ok(Some(l)) => l,
+                Ok(None) => continue, // not a regular file
+                Err(e) => {
+                    source_issues.push(e);
+                    continue;
+                }
+            };
+            let (fm, _) = parse_frontmatter(&loaded.0);
+            // A loose Markdown file only counts as a skill when it carries a
+            // frontmatter `name` — a README in a skills folder must not
+            // become one. A SKILL.md always does (name falls back to the
+            // directory name).
+            let name = match fm.name.as_deref() {
+                Some(n) => n.to_string(),
+                None if is_dir_skill => match candidate.parent().and_then(|p| p.file_name()) {
+                    Some(n) => n.to_string_lossy().into_owned(),
+                    None => continue,
+                },
+                None => continue,
+            };
+            // Borrowed before the fields are moved out below.
+            let group = resolve_group(&fm, &canon, &canon_root, is_dir_skill);
+            let description = fm.description.clone().unwrap_or_default();
+            let enabled = !disabled.contains(canon.to_string_lossy().as_ref());
+            let path = canon.to_string_lossy().into_owned();
+            skills.push(SkillEntry {
+                path: path.clone(),
+                name,
+                description,
+                group,
+                tags: fm.tags,
+                enabled,
+                source: source.path.clone(),
+            });
+            // Enabled skills keep their loaded text for the injection path —
+            // `loaded.0` moves here once the frontmatter borrow is done.
+            if enabled {
+                bodies.push((path, loaded.0));
+            }
+            skill_count += 1;
+        }
+        source_infos.push(SkillSourceInfo {
+            path: source.path.clone(),
+            kind: source.kind,
+            skill_count,
+            stale: false,
+        });
+        finish_source(&source.path, source_issues, &mut issues, &mut unclean);
+    }
+
+    skills.sort_by(|a, b| {
+        (a.group.as_str(), a.name.as_str()).cmp(&(b.group.as_str(), b.name.as_str()))
+    });
+    ScanOutcome {
+        skills,
+        sources: source_infos,
+        issues,
+        unclean,
+        bodies,
+    }
+}
+
+/// Deletion sync: drops disabled entries whose skill files are gone, so the
+/// registry does not accumulate paths for deleted skills.
+///
+/// An entry is kept when its file was discovered this scan, and when its
+/// owning source is still registered but scanned uncleanly — a transient
+/// failure must never silently re-enable user-disabled skills. It dies only
+/// for a real deletion under a clean source, or when its owning source was
+/// removed from the registry. Returns whether anything changed (the caller
+/// persists only then).
+fn prune_disabled(
+    registry: &mut SkillsRegistry,
+    skills: &[SkillEntry],
+    unclean: &[String],
+) -> bool {
+    let discovered: HashSet<&str> = skills.iter().map(|s| s.path.as_str()).collect();
+    let before = registry.disabled.len();
+    registry.disabled.retain(|p| {
+        if discovered.contains(p.as_str()) {
+            return true;
+        }
+        let path = Path::new(p);
+        // Owned by a registered source?
+        let owned = registry
+            .sources
+            .iter()
+            .any(|s| path.starts_with(Path::new(&s.path)));
+        if !owned {
+            return false; // owning source removed: the entry is orphaned
+        }
+        // Still registered: the file was not discovered, so under a CLEAN
+        // source it is genuinely gone — prune. Under an unclean source the
+        // scan cannot verify, so keep (a transient failure must never
+        // silently re-enable a user-disabled skill).
+        unclean.iter().any(|root| path.starts_with(Path::new(root)))
+    });
+    registry.disabled.len() != before
+}
+
+// ---------------------------------------------------------------------------
+// Assembly (the injection path)
+// ---------------------------------------------------------------------------
+
+/// Builds the skills system section from scanned entries. `body_of` fetches
+/// each skill's body (frontmatter stripped); a skill whose body cannot be
+/// read is skipped. The section is capped at [`MAX_SKILLS_TOTAL_BYTES`] —
+/// once the budget is spent, further skills are omitted.
+///
+/// Pure of disk and Tauri state, so the ordering/budget logic is
+/// unit-testable. Empty string when no enabled skill contributes.
+fn assemble_section(
+    skills: &[SkillEntry],
+    body_of: impl Fn(&SkillEntry) -> Option<String>,
+) -> String {
+    let mut out = String::from(SKILLS_SECTION_INTRO);
+    let mut budget = MAX_SKILLS_TOTAL_BYTES.saturating_sub(out.len() as u64);
+    let mut included = 0usize;
+    for skill in skills {
+        if !skill.enabled || budget == 0 {
+            continue;
+        }
+        let Some(body) = body_of(skill) else { continue };
+        if body.is_empty() {
+            continue;
+        }
+        let mut chunk = format!("\n## {}\n\n", skill.name);
+        if !skill.description.is_empty() {
+            chunk.push_str(&format!("{}\n\n", skill.description));
+        }
+        chunk.push_str(&body);
+        chunk.push('\n');
+        // Cap the whole chunk (header + description + body) at the remaining
+        // budget; a cut chunk ends the section.
+        let (chunk, cut) = cap_text(&chunk, budget);
+        out.push_str(&chunk);
+        budget = budget.saturating_sub(chunk.len() as u64);
+        included += 1;
+        if cut {
+            break;
+        }
+    }
+    if included == 0 { String::new() } else { out }
+}
+
+/// Assembles the skills section for one chat turn: fresh bounded scan,
+/// enabled bodies, total cap. The bodies come from the scan itself (it
+/// already read every enabled file for its frontmatter) — no second read
+/// per skill per turn. Read-only, so it takes no [`REGISTRY_MUTEX`]:
+/// persists are atomic renames and a reader always sees a whole snapshot.
+///
+/// Best-effort by contract — `chat_stream` degrades any error to "no skills"
+/// (warn + empty) so a broken source never fails a turn.
+pub fn assemble_for_chat(app: &tauri::AppHandle) -> Result<String, String> {
+    let registry = load_registry(app)?;
+    // No sources: no scan, no I/O — the common case costs nothing per turn.
+    if registry.sources.is_empty() {
+        return Ok(String::new());
+    }
+    let outcome = scan_sources(&registry);
+    for issue in &outcome.issues {
+        log::warn!("skills: {issue}");
+    }
+    let bodies: HashMap<&str, &str> = outcome
+        .bodies
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    Ok(assemble_section(&outcome.skills, |skill| {
+        bodies.get(skill.path.as_str()).map(|text| {
+            let (_fm, rest) = parse_frontmatter(text);
+            rest.trim().to_string()
+        })
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Registry persistence
+// ---------------------------------------------------------------------------
+
+fn registry_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("cannot resolve config dir: {e}"))?;
+    Ok(dir.join("skills").join("registry.json"))
+}
+
+/// Loads the registry. A missing file is the default (no sources); a
+/// corrupt file is an ERROR, never silently reset — persisted data must not
+/// disappear without the user seeing why (commands surface it; chat
+/// assembly degrades to "no skills").
+fn load_registry(app: &tauri::AppHandle) -> Result<SkillsRegistry, String> {
+    let path = registry_path(app)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("skills registry is corrupt ({}): {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SkillsRegistry::default()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Persists the registry atomically (temp file + rename), so a crash mid-
+/// write cannot leave a half-written registry behind.
+fn persist_registry(app: &tauri::AppHandle, registry: &SkillsRegistry) -> Result<(), String> {
+    let path = registry_path(app)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| "registry path has no parent".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("cannot create temp file in {}: {e}", dir.display()))?;
+    let json = serde_json::to_vec_pretty(registry)
+        .map_err(|e| format!("cannot serialize registry: {e}"))?;
+    std::fs::write(temp.path(), json).map_err(|e| format!("cannot write temp registry: {e}"))?;
+    temp.persist(&path)
+        .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// Canonicalises a path, falling back to the raw string when it no longer
+/// resolves (removing a stale source must still match its stored entry).
+fn canonical_or_raw(raw: &str) -> String {
+    Path::new(raw)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+/// Validates a frontend-supplied source path: absolute, canonicalisable,
+/// and of the declared kind (a file source must be a Markdown file).
+fn validate_source_path(raw: &str, kind: SourceKind) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(format!("path must be absolute: {raw}"));
+    }
+    let canon = path
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve path {raw}: {e}"))?;
+    match kind {
+        SourceKind::Dir if !canon.is_dir() => return Err(format!("not a directory: {raw}")),
+        SourceKind::File => {
+            if !canon.is_file() {
+                return Err(format!("not a file: {raw}"));
+            }
+            if !is_markdown(&canon) {
+                return Err(format!(
+                    "skill files must be Markdown (.md/.markdown): {raw}"
+                ));
+            }
+        }
+        SourceKind::Dir => {}
+    }
+    Ok(canon)
+}
+
+/// Scans, syncs (deletion pruning + persist), and builds the report. Shared
+/// by every command that returns one, so all of them report the same state.
+/// Callers hold [`REGISTRY_MUTEX`]: the prune step persists what it loaded,
+/// so it must not interleave with another command's load-modify-persist.
+fn scan_into_report(
+    app: &tauri::AppHandle,
+    registry: &mut SkillsRegistry,
+) -> Result<SkillsReport, String> {
+    let outcome = scan_sources(registry);
+    if prune_disabled(registry, &outcome.skills, &outcome.unclean) {
+        persist_registry(app, registry)?;
+    }
+    Ok(SkillsReport {
+        skills: outcome.skills,
+        sources: outcome.sources,
+        issues: outcome.issues,
+        scanned_at: now_millis(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/// Serialises every registry load-modify-persist. Tauri runs commands
+/// concurrently, and two overlapping commands (e.g. the startup scan and a
+/// user toggle seconds later) would otherwise each persist a snapshot
+/// loaded before the other's change — a silent lost update. Held across the
+/// whole load→modify→persist→scan of each command; the read-only injection
+/// path (`assemble_for_chat`) does NOT take it: persists are atomic renames,
+/// so a reader always sees a whole snapshot.
+static REGISTRY_MUTEX: Mutex<()> = Mutex::new(());
+
+/// Locks the registry for one command; a poisoned lock means an earlier
+/// command panicked mid-update — fail visibly rather than risk the lost
+/// update the mutex exists to prevent.
+fn lock_registry() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    REGISTRY_MUTEX
+        .lock()
+        .map_err(|_| "skills registry lock poisoned".to_string())
+}
+
+/// Scans all registered sources, syncs the registry (deletion pruning), and
+/// returns the library state. Async on the blocking pool: the walk does
+/// file I/O and must not freeze the UI thread.
+#[tauri::command]
+pub async fn skills_scan(app: tauri::AppHandle) -> Result<SkillsReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let _registry_lock = lock_registry()?;
+        let mut registry = load_registry(&app)?;
+        scan_into_report(&app, &mut registry)
+    })
+    .await
+    .map_err(|e| format!("skills scan task failed: {e}"))?
+}
+
+/// Registers a source (a directory to walk, or a single Markdown file) and
+/// rescans. Duplicate registrations are ignored (canonical path dedupe).
+#[tauri::command]
+pub async fn skills_add_source(
+    app: tauri::AppHandle,
+    path: String,
+    kind: SourceKind,
+) -> Result<SkillsReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let _registry_lock = lock_registry()?;
+        let canon = validate_source_path(&path, kind)?;
+        let mut registry = load_registry(&app)?;
+        let entry = SkillSource {
+            path: canon.to_string_lossy().into_owned(),
+            kind,
+        };
+        if !registry.sources.contains(&entry) {
+            registry.sources.push(entry);
+            persist_registry(&app, &registry)?;
+        }
+        scan_into_report(&app, &mut registry)
+    })
+    .await
+    .map_err(|e| format!("skills add-source task failed: {e}"))?
+}
+
+/// Unregisters a source (and with it, on the next scan, its skills) and
+/// rescans.
+#[tauri::command]
+pub async fn skills_remove_source(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<SkillsReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let _registry_lock = lock_registry()?;
+        let key = canonical_or_raw(&path);
+        let mut registry = load_registry(&app)?;
+        let before = registry.sources.len();
+        registry.sources.retain(|s| s.path != key);
+        if registry.sources.len() == before {
+            return Err(format!("source not registered: {path}"));
+        }
+        persist_registry(&app, &registry)?;
+        scan_into_report(&app, &mut registry)
+    })
+    .await
+    .map_err(|e| format!("skills remove-source task failed: {e}"))?
+}
+
+/// Applies enable/disable changes (a batch — a group toggle is one call)
+/// and rescans, so the returned report reflects the new state.
+#[tauri::command]
+pub async fn skills_set_enabled(
+    app: tauri::AppHandle,
+    changes: Vec<SkillEnableChange>,
+) -> Result<SkillsReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let _registry_lock = lock_registry()?;
+        let mut registry = load_registry(&app)?;
+        // Persist only on an actual mutation: a no-op batch (empty list, or
+        // a toggle already in the desired state) must not rewrite the file.
+        let mut mutated = false;
+        for change in &changes {
+            let key = canonical_or_raw(&change.path);
+            if change.enabled {
+                let before = registry.disabled.len();
+                registry.disabled.retain(|p| p != &key);
+                mutated |= registry.disabled.len() != before;
+            } else if !registry.disabled.contains(&key) {
+                registry.disabled.push(key);
+                mutated = true;
+            }
+        }
+        if mutated {
+            persist_registry(&app, &registry)?;
+        }
+        scan_into_report(&app, &mut registry)
+    })
+    .await
+    .map_err(|e| format!("skills set-enabled task failed: {e}"))?
+}
+
+/// Reads one skill's body (frontmatter stripped, capped) for the preview
+/// pane. Validation posture as `fs.rs`: absolute + canonicalisable + a
+/// regular file.
+#[tauri::command]
+pub async fn skills_read(path: String) -> Result<SkillBody, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = Path::new(&path);
+        if !p.is_absolute() {
+            return Err(format!("path must be absolute: {path}"));
+        }
+        let canon = p
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve path {path}: {e}"))?;
+        if !canon.is_file() {
+            return Err(format!("not a file: {path}"));
+        }
+        let Some((text, truncated)) = load_skill_file(&canon)? else {
+            return Err(format!("not a regular file: {path}"));
+        };
+        let (_fm, rest) = parse_frontmatter(&text);
+        Ok(SkillBody {
+            body: rest.trim().to_string(),
+            truncated,
+        })
+    })
+    .await
+    .map_err(|e| format!("skills read task failed: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(dir: &Path, rel: &str, content: &str) -> PathBuf {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn entry(path: &str, name: &str, enabled: bool) -> SkillEntry {
+        SkillEntry {
+            path: path.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            group: UNGROUPED.to_string(),
+            tags: Vec::new(),
+            enabled,
+            source: "/src".to_string(),
+        }
+    }
+
+    // -- frontmatter ---------------------------------------------------------
+
+    #[test]
+    fn frontmatter_parses_flat_keys_and_tags() {
+        let text = "---\nname: My Skill\ndescription: \"Does things\"\ngroup: writing\ntags: [alpha, beta]\n---\nBody here\n";
+        let (fm, rest) = parse_frontmatter(text);
+        assert_eq!(fm.name.as_deref(), Some("My Skill"));
+        assert_eq!(fm.description.as_deref(), Some("Does things"));
+        assert_eq!(fm.group.as_deref(), Some("writing"));
+        assert_eq!(fm.tags, vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(rest.trim(), "Body here");
+    }
+
+    #[test]
+    fn frontmatter_accepts_comma_tags_and_single_quotes() {
+        let text = "---\nname: x\ntags: 'one', two\n---\nbody";
+        let (fm, _) = parse_frontmatter(text);
+        assert_eq!(fm.tags, vec!["one".to_string(), "two".to_string()]);
+    }
+
+    #[test]
+    fn duplicate_tags_are_deduped() {
+        let text = "---\nname: x\ntags: [a, b, a]\n---\nbody";
+        let (fm, _) = parse_frontmatter(text);
+        assert_eq!(fm.tags, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn frontmatter_without_opening_fence_is_ignored() {
+        let (fm, rest) = parse_frontmatter("# Just markdown\nname: nope\n");
+        assert_eq!(fm, Frontmatter::default());
+        assert!(rest.starts_with("# Just markdown"));
+    }
+
+    #[test]
+    fn frontmatter_with_unclosed_fence_is_ignored() {
+        let (fm, rest) = parse_frontmatter("---\nname: x\nno closing fence\n");
+        assert_eq!(fm, Frontmatter::default());
+        assert!(rest.starts_with("---"));
+    }
+
+    #[test]
+    fn frontmatter_behind_bom_is_still_parsed() {
+        let (fm, _) = parse_frontmatter("\u{feff}---\nname: bom\n---\nbody");
+        assert_eq!(fm.name.as_deref(), Some("bom"));
+    }
+
+    #[test]
+    fn unknown_frontmatter_keys_are_ignored() {
+        let (fm, _) = parse_frontmatter("---\nname: x\nlicense: MIT\n---\nbody");
+        assert_eq!(fm.name.as_deref(), Some("x"));
+        assert_eq!(fm.tags, Vec::<String>::new());
+    }
+
+    // -- scanning ------------------------------------------------------------
+
+    #[test]
+    fn loose_file_without_name_is_not_a_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "README.md", "# Not a skill\n");
+        write_file(dir.path(), "real.md", "---\nname: Real\n---\nBody\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "Real");
+    }
+
+    #[test]
+    fn skill_md_name_falls_back_to_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "email/SKILL.md",
+            "Just a body, no frontmatter.\n",
+        );
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "email");
+        assert_eq!(skills[0].group, UNGROUPED); // skill dir sits at the source root
+    }
+
+    #[test]
+    fn group_falls_back_to_topic_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // Frontmatter group wins.
+        write_file(
+            dir.path(),
+            "writing/a.md",
+            "---\nname: A\ngroup: custom\n---\nbody\n",
+        );
+        // Topic folder for a loose file.
+        write_file(dir.path(), "writing/b.md", "---\nname: B\n---\nbody\n");
+        // Topic folder for a SKILL.md is the parent of the skill dir.
+        write_file(
+            dir.path(),
+            "writing/email/SKILL.md",
+            "---\nname: Email\n---\nbody\n",
+        );
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        let by_name: Vec<(&str, &str)> = skills
+            .iter()
+            .map(|s| (s.name.as_str(), s.group.as_str()))
+            .collect();
+        assert!(by_name.contains(&("A", "custom")));
+        assert!(by_name.contains(&("B", "writing")));
+        assert!(by_name.contains(&("Email", "writing")));
+    }
+
+    #[test]
+    fn hidden_and_heavy_dirs_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), ".git/x.md", "---\nname: Git\n---\n");
+        write_file(dir.path(), "node_modules/y.md", "---\nname: Nm\n---\n");
+        write_file(dir.path(), ".notes.md", "---\nname: Dot\n---\n");
+        write_file(dir.path(), "ok/z.md", "---\nname: Ok\n---\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "Ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_outside_the_source_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = write_file(outside.path(), "secret.md", "---\nname: Secret\n---\n");
+        std::os::unix::fs::symlink(target, dir.path().join("linked.md")).unwrap();
+        write_file(dir.path(), "ok.md", "---\nname: Ok\n---\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        let issues = outcome.issues;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "Ok");
+        assert!(issues.iter().any(|i| i.contains("outside the source")));
+    }
+
+    #[test]
+    fn file_source_reads_the_single_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_file(dir.path(), "one.md", "---\nname: One\n---\nbody\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: file.to_string_lossy().into_owned(),
+                kind: SourceKind::File,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        let sources = outcome.sources;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "One");
+        assert_eq!(sources[0].skill_count, 1);
+        assert!(!sources[0].stale);
+    }
+
+    #[test]
+    fn stale_source_is_flagged() {
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: "/nonexistent/skills".to_string(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: Vec::new(),
+        };
+        let outcome = scan_sources(&registry);
+        let sources = outcome.sources;
+        let issues = outcome.issues;
+        assert!(sources[0].stale);
+        assert!(issues.iter().any(|i| i.contains("missing or unreadable")));
+        // A stale source is unclean: pruning must keep its disabled entries.
+        assert_eq!(outcome.unclean, vec!["/nonexistent/skills"]);
+    }
+
+    #[test]
+    fn disabled_skills_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_file(dir.path(), "a.md", "---\nname: A\n---\nbody\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![file.to_string_lossy().into_owned()],
+        };
+        let outcome = scan_sources(&registry);
+        let skills = outcome.skills;
+        assert!(!skills[0].enabled);
+    }
+
+    #[test]
+    fn scan_collects_bodies_for_enabled_skills_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = write_file(dir.path(), "on.md", "---\nname: On\n---\nbody one\n");
+        let off = write_file(dir.path(), "off.md", "---\nname: Off\n---\nbody two\n");
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![off.to_string_lossy().into_owned()],
+        };
+        let outcome = scan_sources(&registry);
+        // The injection path reuses these texts — one read per skill per
+        // turn, not two. Compare by file name: the scan stores canonical
+        // paths, which need not equal the tempdir spelling.
+        assert_eq!(outcome.bodies.len(), 1);
+        assert_eq!(
+            Path::new(&outcome.bodies[0].0).file_name().unwrap(),
+            on.file_name().unwrap()
+        );
+        assert!(outcome.bodies[0].1.contains("body one"));
+    }
+
+    #[test]
+    fn pruning_drops_disabled_entries_for_deleted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = write_file(dir.path(), "gone.md", "---\nname: Gone\n---\n");
+        let mut registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![
+                gone.to_string_lossy().into_owned(),
+                "/still/here.md".to_string(),
+            ],
+        };
+        // Clean source, nothing discovered: the deleted file's entry AND
+        // the orphan (no registered source owns it) are pruned.
+        assert!(prune_disabled(&mut registry, &[], &[]));
+        assert!(registry.disabled.is_empty());
+        // Nothing to prune: no change, no persist needed.
+        assert!(!prune_disabled(&mut registry, &[], &[]));
+    }
+
+    #[test]
+    fn pruning_keeps_entries_under_unclean_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = write_file(dir.path(), "gone.md", "---\nname: Gone\n---\n");
+        let mut registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![gone.to_string_lossy().into_owned()],
+        };
+        // The source scanned uncleanly (e.g. an unmounted volume): the
+        // entry survives — a transient failure must never silently
+        // re-enable a user-disabled skill.
+        let unclean = vec![dir.path().to_string_lossy().into_owned()];
+        assert!(!prune_disabled(&mut registry, &[], &unclean));
+        assert_eq!(registry.disabled.len(), 1);
+    }
+
+    #[test]
+    fn oversized_skill_is_truncated_and_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = String::from("---\nname: Big\n---\n");
+        content.push_str(&"x".repeat((MAX_SKILL_BYTES + 1024) as usize));
+        let path = write_file(dir.path(), "big.md", &content);
+        let (text, truncated) = load_skill_file(&path).unwrap().unwrap();
+        assert!(truncated);
+        assert_eq!(text.len() as u64, MAX_SKILL_BYTES);
+    }
+
+    // -- assembly --------------------------------------------------------------
+
+    #[test]
+    fn oversized_utf8_cut_mid_char_is_truncated_not_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        // A 4-byte emoji straddling the cap: the cut backs off to the char
+        // boundary instead of rejecting the whole valid file.
+        let mut content = String::from("---\nname: Big\n---\n");
+        content.push_str(&"a".repeat(MAX_SKILL_BYTES as usize - content.len() - 2));
+        content.push('🦀');
+        content.push_str("tail filler to push the file over the cap");
+        let path = write_file(dir.path(), "big.md", &content);
+        let (text, truncated) = load_skill_file(&path).unwrap().unwrap();
+        assert!(truncated);
+        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+        assert!(text.starts_with("---\nname: Big\n---\naaa"));
+    }
+
+    #[test]
+    fn oversized_corrupt_file_is_rejected_not_silently_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = vec![b'a'; MAX_SKILL_BYTES as usize + 100];
+        // Genuine corruption in the MIDDLE of the cap region: not a cut,
+        // so the file is rejected instead of quietly half-accepted.
+        content[MAX_SKILL_BYTES as usize / 2] = 0xFF;
+        let path = dir.path().join("corrupt.md");
+        std::fs::write(&path, &content).unwrap();
+        assert!(load_skill_file(&path).is_err());
+    }
+
+    #[test]
+    fn assembly_includes_enabled_skills_in_scan_order() {
+        let skills = vec![
+            entry("/a.md", "Alpha", true),
+            entry("/b.md", "Beta", false),
+            entry("/c.md", "Gamma", true),
+        ];
+        let text = assemble_section(&skills, |s| Some(format!("body of {}", s.name)));
+        assert!(text.contains("Alpha"));
+        assert!(text.contains("Gamma"));
+        assert!(!text.contains("Beta"));
+        let ai = text.find("Alpha").unwrap();
+        let gi = text.find("Gamma").unwrap();
+        assert!(ai < gi);
+    }
+
+    #[test]
+    fn assembly_is_empty_when_nothing_is_enabled() {
+        let skills = vec![entry("/a.md", "Alpha", false)];
+        assert!(assemble_section(&skills, |_| Some("body".into())).is_empty());
+    }
+
+    #[test]
+    fn assembly_stops_at_the_total_budget() {
+        let big = "x".repeat((MAX_SKILLS_TOTAL_BYTES / 2) as usize);
+        let skills = vec![
+            entry("/a.md", "First", true),
+            entry("/b.md", "Second", true),
+            entry("/c.md", "Third", true),
+        ];
+        let text = assemble_section(&skills, |_| Some(big.clone()));
+        assert!(text.contains("First"));
+        // The second chunk exceeds the remaining budget: it is cut (its
+        // header may survive) and the section ends — the third never joins.
+        assert!(!text.contains("Third"));
+        assert!(text.len() as u64 <= MAX_SKILLS_TOTAL_BYTES);
+    }
+
+    #[test]
+    fn cap_respects_char_boundaries() {
+        // 4-byte emoji straddling the cap: the cut backs off to the boundary.
+        let text = format!("{}🦀{}", "a".repeat(10), "b".repeat(10));
+        let (capped, cut) = cap_text(&text, 12);
+        assert!(cut);
+        assert_eq!(capped, "a".repeat(10));
+        assert!(std::str::from_utf8(capped.as_bytes()).is_ok());
+    }
+
+    // -- registry / validation ---------------------------------------------------
+
+    #[test]
+    fn registry_roundtrips_through_json() {
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: "/tmp/skills".to_string(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec!["/tmp/skills/a.md".to_string()],
+        };
+        let json = serde_json::to_vec_pretty(&registry).unwrap();
+        let back: SkillsRegistry = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back.sources, registry.sources);
+        assert_eq!(back.disabled, registry.disabled);
+    }
+
+    #[test]
+    fn missing_registry_fields_default() {
+        let back: SkillsRegistry = serde_json::from_slice(b"{}").unwrap();
+        assert!(back.sources.is_empty());
+        assert!(back.disabled.is_empty());
+    }
+
+    #[test]
+    fn source_validation_rejects_bad_paths() {
+        let err = validate_source_path("relative/path", SourceKind::Dir).unwrap_err();
+        assert!(err.contains("absolute"));
+        let err = validate_source_path("/nonexistent/x", SourceKind::Dir).unwrap_err();
+        assert!(err.contains("cannot resolve"));
+    }
+
+    #[test]
+    fn source_validation_checks_kind_and_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_file(dir.path(), "notes.txt", "x");
+        // A file as a dir source: rejected.
+        let err = validate_source_path(&file.to_string_lossy(), SourceKind::Dir).unwrap_err();
+        assert!(err.contains("not a directory"));
+        // A non-Markdown file source: rejected.
+        let err = validate_source_path(&file.to_string_lossy(), SourceKind::File).unwrap_err();
+        assert!(err.contains("Markdown"));
+        // A directory as a file source: rejected.
+        let err =
+            validate_source_path(&dir.path().to_string_lossy(), SourceKind::File).unwrap_err();
+        assert!(err.contains("not a file"));
+        // A Markdown file: accepted.
+        let md = write_file(dir.path(), "skill.md", "---\nname: x\n---\n");
+        assert!(validate_source_path(&md.to_string_lossy(), SourceKind::File).is_ok());
+    }
+}
