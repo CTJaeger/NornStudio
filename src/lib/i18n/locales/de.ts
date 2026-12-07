@@ -3,6 +3,7 @@ export default {
 	'app.name': 'Norn Studio',
 	'shell.welcome': 'Willkommen bei Norn Studio',
 	'shell.welcomeHint': 'Öffne einen Ordner im Explorer oder wähle eine Ansicht in der Aktivitätsleiste.',
+	'shell.recentFolders': 'Zuletzt geöffnete Ordner',
 	'shell.openFolder': 'Ordner öffnen…',
 	'shell.noFolder': 'Kein Ordner geöffnet',
 	'shell.settings': 'Einstellungen',

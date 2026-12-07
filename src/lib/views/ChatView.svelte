@@ -18,6 +18,7 @@ import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages } from '../markdown';
 import { rulesGlobalEnsure, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
+import ImageThumb from '../components/ImageThumb.svelte';
 import Icon from '../components/Icon.svelte';
 import { providerIcon } from '../icons';
 
@@ -180,10 +181,6 @@ function newChat(): void {
 	}
 	chat.newConversation(provider);
 }
-
-function openImage(path: string): void {
-	void ui.openImage(path);
-}
 </script>
 
 <div class="chat">
@@ -263,9 +260,7 @@ function openImage(path: string): void {
 						{#if images.length}
 							<div class="thumbs">
 								{#each images as img}
-									<button class="thumb" onclick={() => openImage(img.path)} title={img.path}>
-										<Icon name="image" size={12} /> {img.label}
-									</button>
+									<ImageThumb path={img.path} label={img.label} />
 								{/each}
 							</div>
 						{/if}
@@ -651,13 +646,9 @@ function openImage(path: string): void {
 	}
 	.thumbs {
 		display: flex;
-		gap: 6px;
+		gap: 8px;
 		flex-wrap: wrap;
-		margin-top: 6px;
-	}
-	.thumb {
-		font-size: 11px;
-		padding: 3px 8px;
+		margin-top: 8px;
 	}
 	.failed {
 		color: var(--fg-error);

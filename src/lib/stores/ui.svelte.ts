@@ -1,7 +1,7 @@
 /**
  * Transient UI state: which view is shown, the opened workspace, and editor
- * tabs. Not persisted (a future session-restore feature may persist the
- * workspace path; tabs are rebuilt from disk on demand).
+ * tabs. Only the recent-folders list is persisted (welcome-screen shortcut);
+ * tabs are rebuilt from disk on demand.
  */
 import { listDir, readImageFile, readTextFile, writeTextFile, type DirEntry } from '../ipc';
 import { mimeForName } from '../media';
@@ -39,6 +39,20 @@ export interface ImageDoc {
  *  it auto-clears (a completed-action note, not something to keep around). */
 const OK_STATUS_MS = 6000;
 
+/** Welcome-screen shortcut list: the most recently opened folders. */
+const RECENT_FOLDERS_KEY = 'norn.recentFolders';
+const MAX_RECENT_FOLDERS = 5;
+
+function loadRecentFolders(): string[] {
+	try {
+		const raw = JSON.parse(localStorage.getItem(RECENT_FOLDERS_KEY) ?? '[]');
+		if (!Array.isArray(raw)) return [];
+		return raw.filter((p): p is string => typeof p === 'string').slice(0, MAX_RECENT_FOLDERS);
+	} catch {
+		return [];
+	}
+}
+
 class UiStore {
 	/** Module id shown in the main area; null = welcome screen. */
 	mainView = $state<string | null>(null);
@@ -46,6 +60,8 @@ class UiStore {
 	sidebarView = $state<string | null>('core.explorer');
 	/** Absolute path of the opened workspace folder. */
 	workspacePath = $state<string | null>(null);
+	/** Most recently opened folders, newest first (welcome-screen shortcut). */
+	recentFolders = $state<string[]>(loadRecentFolders());
 	/** Root of the explorer tree; null until a folder is opened. */
 	rootNode = $state<TreeNode | null>(null);
 	tabs = $state<EditorTab[]>([]);
@@ -220,6 +236,12 @@ class UiStore {
 	/** Sets the workspace root and loads its first level. */
 	async openWorkspace(path: string): Promise<void> {
 		this.workspacePath = path;
+		const next = [path, ...this.recentFolders.filter((p) => p !== path)].slice(
+			0,
+			MAX_RECENT_FOLDERS
+		);
+		this.recentFolders = next;
+		localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
 		const name = path.split('/').filter(Boolean).pop() ?? path;
 		const root: TreeNode = {
 			entry: { name, path, is_dir: true, is_symlink: false },

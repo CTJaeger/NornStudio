@@ -3,6 +3,7 @@ export default {
 	'app.name': 'Norn Studio',
 	'shell.welcome': 'Welcome to Norn Studio',
 	'shell.welcomeHint': 'Open a folder from the Explorer, or pick a view from the activity bar.',
+	'shell.recentFolders': 'Recent folders',
 	'shell.openFolder': 'Open Folder…',
 	'shell.noFolder': 'No folder opened',
 	'shell.settings': 'Settings',

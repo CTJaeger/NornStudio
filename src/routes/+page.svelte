@@ -210,6 +210,18 @@ const toolsModule = allModules().find((m) => m.id === 'core.tools');
 				<img class="logo" src="/favicon.png" alt="" width="96" height="96" />
 				<h1>{t('shell.welcome')}</h1>
 				<p>{t('shell.welcomeHint')}</p>
+				{#if ui.recentFolders.length > 0}
+					<div class="recent">
+						<h2>{t('shell.recentFolders')}</h2>
+						{#each ui.recentFolders as path (path)}
+							{@const name = path.split('/').filter(Boolean).pop() ?? path}
+							<button type="button" class="recent-item" onclick={() => void ui.openWorkspace(path)}>
+								<span class="recent-name">{name}</span>
+								<span class="recent-path">{path}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		{/if}
 	</main>
@@ -314,6 +326,51 @@ const toolsModule = allModules().find((m) => m.id === 'core.tools');
 		font-size: 20px;
 		font-weight: 600;
 		color: var(--fg);
+	}
+	.recent {
+		margin-top: 28px;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		align-items: stretch;
+		width: min(420px, 80%);
+		margin-inline: auto;
+		text-align: left;
+	}
+	.recent h2 {
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--fg-muted);
+		margin: 0 0 2px;
+		text-align: center;
+	}
+	.recent-item {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 8px 12px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-panel);
+		color: var(--fg);
+		cursor: pointer;
+		text-align: left;
+	}
+	.recent-item:hover {
+		background: var(--bg-hover);
+	}
+	.recent-name {
+		font-size: 13px;
+		font-weight: 500;
+	}
+	.recent-path {
+		font-size: 11px;
+		color: var(--fg-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.statusbar {
 		grid-area: status;

@@ -165,8 +165,8 @@ pub async fn chat_stream(
         if let Err(message) = result {
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
-        // Remove our own handle so the map does not grow one entry per turn
-        //. chat_cancel removes it earlier when aborting.
+        // Remove our own handle so the map does not grow one entry per turn;
+        // chat_cancel removes it earlier when aborting.
         if let Ok(mut map) = cancels_for_task.lock() {
             map.remove(&channel_for_map);
         }
