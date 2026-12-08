@@ -139,6 +139,13 @@ function onDrop(e: DragEvent): void {
 		ondrop={onDrop}
 		onkeydown={(e) => e.key === 'Enter' && onClick()}
 		onclick={onClick}
+		oncontextmenu={(e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			// A right-click never edits the name; it opens the row menu.
+			ui.renamingPath = null;
+			ui.contextMenu = { path: node.entry.path, x: e.clientX, y: e.clientY };
+		}}
 	>
 		<span class="caret">{node.entry.is_dir ? (node.expanded ? '▾' : '▸') : ' '}</span>
 		{#if ui.renamingPath === node.entry.path}

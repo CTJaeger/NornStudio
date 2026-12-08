@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and git markers refresh in place after every op. New backend commands
   (`fs_create_dir`/`fs_create_file`/`fs_rename`/`fs_delete`) with
   non-following-symlink validation, in-flight guards and a refusal suite.
+- **Right-click menu on explorer rows** — rename and permanent delete from
+  a row context menu (Escape or an outside click closes it), so the file
+  manager basics do not depend on hovering.
 
 ### Changed
 

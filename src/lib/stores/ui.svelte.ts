@@ -128,6 +128,9 @@ class UiStore {
 	 *  target directory row, for the highlight. */
 	dragSource = $state<string | null>(null);
 	dragOverPath = $state<string | null>(null);
+	/** Right-click context menu (2.5): the row it was opened on plus the
+	 *  viewport position; null = closed. ExplorerView renders the menu. */
+	contextMenu = $state<{ path: string; x: number; y: number } | null>(null);
 	/** Active long-running operations, each with a stable id and the label the
 	 *  status bar shows. Non-empty = the app is working; the bar names them so a
 	 *  long operation never looks like a freeze. The

@@ -497,6 +497,8 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       confirm; git status refresh after every op so markers update live
 - [x] Drag & drop move: drop a row onto a directory → `fs_rename`; refusing
       drops into a row's own subtree; same guards
+- [x] Right-click row menu with rename / permanent delete (user follow-up
+      2026-12-08: "no explorer features yet with right click")
 - [ ] i18n en/de; gates green; single version bump covering the whole
       post-2f finding batch (SCM op feedback, PR 422 detail, this phase) —
       i18n + gates done in 51b34c6; the bump waits for the welcome-path fix

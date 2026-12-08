@@ -85,6 +85,41 @@ function submitCreate(): void {
 	if (root && name !== '') void ui.createEntry(root.entry.path, name, isDir);
 }
 
+/** 2.5: right-click row menu. Fixed-position, clamped so the menu never
+ *  leaves the window; closes on outside pointerdown or Escape. */
+function contextMenuStyle(x: number, y: number): string {
+	const left = Math.max(4, Math.min(x, window.innerWidth - 170));
+	const top = Math.max(4, Math.min(y, window.innerHeight - 90));
+	return `left: ${left}px; top: ${top}px`;
+}
+
+function menuRename(): void {
+	const cm = ui.contextMenu;
+	if (!cm) return;
+	ui.contextMenu = null;
+	ui.renameDraft = cm.path.slice(cm.path.lastIndexOf('/') + 1);
+	ui.renamingPath = cm.path;
+}
+
+$effect(() => {
+	if (!ui.contextMenu) return;
+	const close = (): void => {
+		ui.contextMenu = null;
+	};
+	const onDown = (e: PointerEvent): void => {
+		if (!(e.target as HTMLElement).closest('.ctx-menu')) close();
+	};
+	const onKey = (e: KeyboardEvent): void => {
+		if (e.key === 'Escape') close();
+	};
+	window.addEventListener('pointerdown', onDown);
+	window.addEventListener('keydown', onKey);
+	return () => {
+		window.removeEventListener('pointerdown', onDown);
+		window.removeEventListener('keydown', onKey);
+	};
+});
+
 // Catch-up on mount: changes that happened while the explorer wasn't
 // mounted (or a watcher that failed to start) show up without a manual
 // collapse/expand.
@@ -165,6 +200,23 @@ $effect(() => {
 				aria-label={t('explorer.create')}
 			>
 				<Icon name="check" size={13} />
+			</button>
+		</div>
+	{/if}
+
+	{#if ui.contextMenu}
+		<div class="ctx-menu" style={contextMenuStyle(ui.contextMenu.x, ui.contextMenu.y)} role="menu">
+			<button role="menuitem" onclick={menuRename}>{t('explorer.rename')}</button>
+			<button
+				role="menuitem"
+				class="danger"
+				onclick={() => {
+					const cm = ui.contextMenu;
+					ui.contextMenu = null;
+					if (cm) void ui.deleteEntry(cm.path);
+				}}
+			>
+				{t('explorer.delete')}
 			</button>
 		</div>
 	{/if}
@@ -379,5 +431,36 @@ $effect(() => {
 		display: flex;
 		align-items: center;
 		justify-content: center;
+	}
+	/* 2.5: right-click row menu. */
+	.ctx-menu {
+		position: fixed;
+		z-index: 50;
+		min-width: 150px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 4px;
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+	}
+	.ctx-menu button {
+		text-align: left;
+		background: none;
+		border: none;
+		color: var(--fg);
+		font: inherit;
+		font-size: 12px;
+		padding: 5px 8px;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+	.ctx-menu button:hover {
+		background: var(--bg-hover);
+	}
+	.ctx-menu button.danger {
+		color: var(--fg-error);
 	}
 </style>
