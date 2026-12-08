@@ -309,7 +309,8 @@ function onDrop(e: DragEvent): void {
 		flex: 1;
 		min-width: 0;
 		height: 18px;
-		font: inherit;
+		font-family: inherit;
+		font-size: 13px;
 		color: inherit;
 		background: var(--bg-input, rgba(255, 255, 255, 0.04));
 		border: 1px solid var(--accent);

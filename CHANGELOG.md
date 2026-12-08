@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Explorer inputs use the app control font** — the inline create/rename
+  inputs carried a `font: inherit` shorthand that reset the size to the
+  parent's 16px, so they rendered larger than every other input and read as
+  a "system default" font next to the 13px app controls.
+
 - **GitHub API errors carry their reason** — a 4xx no longer reports a bare
   status number: GitHub's body message and the first field/code pairs
   (e.g. "Validation Failed — base missing") are appended, capped. The PR

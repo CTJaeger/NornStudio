@@ -425,7 +425,11 @@ $effect(() => {
 	.create-row .create-input {
 		flex: 1;
 		min-width: 0;
-		font: inherit;
+		/* Explicit, not `font: inherit`: the shorthand resets the size to the
+		   parent's 16px and the control then renders larger than every other
+		   input in the app (read as a "system default" font). */
+		font-family: inherit;
+		font-size: 13px;
 		color: inherit;
 		background: var(--bg-input, rgba(255, 255, 255, 0.04));
 		border: 1px solid var(--border);
