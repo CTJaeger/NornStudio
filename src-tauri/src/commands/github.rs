@@ -436,25 +436,17 @@ pub async fn github_list_repos(
         .map_err(|_| "the API returned an unexpected shape for the repository list".to_string())
 }
 
-/// The clone itself, blocking (libgit2): the token reaches libgit2 through the
-/// credential callback only, and only for the exact https host of the clone
-/// URL — a foreign or redirected URL clones anonymously. Error strings carry
-/// libgit2's message, which quotes URLs but never credentials.
-fn clone_blocking(token: Option<&str>, url: &str, target: &Path) -> Result<(), String> {
+/// Credential callbacks shared by clone, fetch and push: the vault token is
+/// offered to libgit2 only for the exact https host named here. Anything
+/// else — a foreign URL, a redirect, a file transport — clones anonymously.
+pub fn token_callbacks(token: Option<&str>, allowed_host: &str) -> RemoteCallbacks<'static> {
     let owned = token.map(str::to_string);
-    let cb_token = owned.clone();
-    let allowed_host = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string));
+    let host = allowed_host.to_string();
     let mut cbs = RemoteCallbacks::new();
     cbs.credentials(move |req_url, username_from_url, _cred_type| {
-        let token = cb_token.as_deref().unwrap_or("");
+        let token = owned.as_deref().unwrap_or("");
         let matches_host = reqwest::Url::parse(req_url)
-            .map(|u| {
-                u.scheme() == "https"
-                    && allowed_host.is_some()
-                    && u.host_str() == allowed_host.as_deref()
-            })
+            .map(|u| u.scheme() == "https" && u.host_str() == Some(host.as_str()))
             .unwrap_or(false);
         if token.is_empty() || !matches_host {
             // Anonymous for anything but the configured host: public clones
@@ -464,6 +456,19 @@ fn clone_blocking(token: Option<&str>, url: &str, target: &Path) -> Result<(), S
         let user = username_from_url.unwrap_or("x-access-token");
         Cred::userpass_plaintext(user, token)
     });
+    cbs
+}
+
+/// The clone itself, blocking (libgit2): the token reaches libgit2 through the
+/// credential callback only, and only for the exact https host of the clone
+/// URL — a foreign or redirected URL clones anonymously. Error strings carry
+/// libgit2's message, which quotes URLs but never credentials.
+fn clone_blocking(token: Option<&str>, url: &str, target: &Path) -> Result<(), String> {
+    let allowed_host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    let cbs = token_callbacks(token, &allowed_host);
     let mut fetch_opts = FetchOptions::new();
     fetch_opts.remote_callbacks(cbs);
     RepoBuilder::new()

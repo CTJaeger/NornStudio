@@ -28,6 +28,10 @@ const MAX_STATUS_ENTRIES: usize = 2000;
 pub struct GitStatusEntry {
     pub path: String,
     pub status: &'static str,
+    /// True when the INDEX differs from HEAD for this path (staged for the
+    /// next commit), independently of the worktree state in `status`. The
+    /// source-control pane splits stage/unstage on this flag.
+    pub staged: bool,
 }
 
 /// Worst status inside a directory (computed here, one walk, so the tree
@@ -160,9 +164,17 @@ fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
         if rel.contains("..") || Path::new(rel).is_absolute() {
             continue;
         }
+        let s = status.status();
+        // Index-side changes vs HEAD, independent of the worktree-side worst
+        // status in `status` above.
+        let staged = s.contains(git2::Status::INDEX_NEW)
+            || s.contains(git2::Status::INDEX_DELETED)
+            || s.contains(git2::Status::INDEX_RENAMED)
+            || s.contains(git2::Status::INDEX_MODIFIED);
         entries.push(GitStatusEntry {
             path: rel.to_string(),
-            status: map_status(status.status()),
+            status: map_status(s),
+            staged,
         });
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));

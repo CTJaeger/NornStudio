@@ -1,0 +1,1037 @@
+//! Phase 2c — Source-control write operations: diff, stage/unstage, commit,
+//! branch list/checkout, pull (merge) and push. The read side (status) lives
+//! in commands/git.rs; this module only writes.
+//!
+//! Safety posture (user decision, 2026-12-08): pull merges and never
+//! rebases, push is never forced, and a checkout that would clobber local
+//! changes is refused with the conflicting files listed. Every path
+//! argument goes through the shared `validate_path`, every op runs on
+//! `spawn_blocking`, and the diff output is capped like every other
+//! frontend-bound string.
+
+use std::path::{Path, PathBuf};
+
+use git2::{BranchType, DiffOptions, IndexEntry, IndexTime, Repository};
+
+use crate::commands::fs::validate_path;
+use crate::commands::{github, keys};
+
+/// The diff viewer is a reading pane, not a log dump: past this the rest is
+/// dropped and the `truncated` flag says so.
+const MAX_DIFF_BYTES: usize = 64 * 1024;
+/// Commit messages are capped like every other frontend-bound string; the
+/// cap only rejects accidents (a pasted file), git's own limit is far higher.
+const MAX_COMMIT_MSG_CHARS: usize = 4000;
+/// One stage/unstage/checkout batch: a human clicks files, not thousands.
+const MAX_FILES_PER_OP: usize = 500;
+
+#[derive(serde::Serialize)]
+pub struct GitDiff {
+    pub file: String,
+    /// Unified diff text (worktree vs HEAD).
+    pub text: String,
+    pub truncated: bool,
+    /// Binary files have no hunks; the viewer shows the placeholder line.
+    pub binary: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct GitBranchInfo {
+    pub name: String,
+    pub is_head: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct GitBranches {
+    pub current: Option<String>,
+    pub branches: Vec<GitBranchInfo>,
+}
+
+/// Pull outcome: the UI distinguishes "nothing to do", "merged" and "you have
+/// conflicts to resolve" — it never guesses from a silent success.
+#[derive(serde::Serialize)]
+pub struct GitPullResult {
+    /// up-to-date | merged | conflicts
+    pub outcome: &'static str,
+    /// Conflicted paths when outcome = conflicts (empty otherwise).
+    pub conflicts: Vec<String>,
+}
+
+/// Opens the repository at `raw`, refusing bare repos (write ops need a
+/// workdir) and non-repos with the same wording as the status command.
+fn open_repo(raw: &str) -> Result<Repository, String> {
+    let path = validate_path(raw)?;
+    let repo = Repository::discover(&path)
+        .map_err(|_| format!("`{raw}` is not inside a git repository"))?;
+    if repo.workdir().is_none() {
+        return Err("a bare repository has no working tree to write".to_string());
+    }
+    Ok(repo)
+}
+
+/// A frontend-supplied repo-relative path: workdir-relative, no escapes, no
+/// absolute paths (same defensive skip as the status command, but refused
+/// here because every write op keys off it).
+fn rel_path(raw: &str) -> Result<PathBuf, String> {
+    let p = Path::new(raw);
+    if raw.is_empty() || p.is_absolute() || raw.contains("..") {
+        return Err(format!("`{raw}` is not a workdir-relative path"));
+    }
+    Ok(p.to_path_buf())
+}
+
+fn head_tree(repo: &Repository) -> Result<git2::Tree<'_>, String> {
+    repo.head()
+        .map_err(|_| "the repository has no commits yet".to_string())?
+        .peel_to_commit()
+        .map_err(|_| "HEAD does not point at a commit".to_string())?
+        .tree()
+        .map_err(|e| format!("reading the HEAD tree failed: {e}"))
+}
+
+// -- diff --------------------------------------------------------------------
+
+fn diff_blocking(raw: &str, file: &str) -> Result<GitDiff, String> {
+    let repo = open_repo(raw)?;
+    let rel = rel_path(file)?;
+    let head = head_tree(&repo)?;
+
+    let mut opts = DiffOptions::new();
+    opts.pathspec(rel.to_string_lossy().as_ref());
+    let diff = repo
+        .diff_tree_to_workdir_with_index(Some(&head), Some(&mut opts))
+        .map_err(|e| format!("diffing failed: {e}"))?;
+
+    let mut text = String::new();
+    let mut truncated = false;
+    let mut binary = false;
+    let name = rel.to_string_lossy().replace('\\', "/");
+    text.push_str(&format!("diff --git a/{name} b/{name}\n"));
+
+    for (i, delta) in diff.deltas().enumerate() {
+        // Content-based binary detection only runs when a patch loads the
+        // file contents, so the delta's BINARY flag is only trustworthy
+        // after from_diff — the check belongs behind it.
+        let Some(patch) = git2::Patch::from_diff(&diff, i)
+            .map_err(|e| format!("reading the diff patch failed: {e}"))?
+        else {
+            continue;
+        };
+        if delta.flags().contains(git2::DiffFlags::BINARY) {
+            binary = true;
+            text.push_str("Binary files differ\n");
+            continue;
+        }
+        for h in 0..patch.num_hunks() {
+            let (hunk, _consumed) = patch
+                .hunk(h)
+                .map_err(|e| format!("reading a hunk failed: {e}"))?;
+            text.push_str(&format!(
+                "@@ -{},{} +{},{} @@\n",
+                hunk.old_start(),
+                hunk.old_lines(),
+                hunk.new_start(),
+                hunk.new_lines()
+            ));
+            let lines = patch
+                .num_lines_in_hunk(h)
+                .map_err(|e| format!("reading a hunk failed: {e}"))?;
+            for l in 0..lines {
+                let line = patch
+                    .line_in_hunk(h, l)
+                    .map_err(|e| format!("reading a line failed: {e}"))?;
+                text.push(line.origin());
+                let content = line.content();
+                text.push_str(&String::from_utf8_lossy(content));
+                // The last line of a file without a trailing newline comes
+                // bare from libgit2; keep the output line-based.
+                if !content.ends_with(b"\n") {
+                    text.push('\n');
+                }
+            }
+            if text.len() > MAX_DIFF_BYTES {
+                truncated = true;
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        text.push_str("... diff truncated ...\n");
+    }
+    Ok(GitDiff {
+        file: name,
+        text,
+        truncated,
+        binary,
+    })
+}
+
+#[tauri::command]
+pub async fn git_diff(path: String, file: String) -> Result<GitDiff, String> {
+    tokio::task::spawn_blocking(move || diff_blocking(&path, &file))
+        .await
+        .map_err(|e| format!("diff task failed: {e}"))?
+}
+
+// -- stage / unstage ---------------------------------------------------------
+
+fn stage_blocking(raw: &str, files: &[String]) -> Result<(), String> {
+    let repo = open_repo(raw)?;
+    if files.len() > MAX_FILES_PER_OP {
+        return Err(format!(
+            "at most {MAX_FILES_PER_OP} files per operation — select fewer"
+        ));
+    }
+    let mut index = repo
+        .index()
+        .map_err(|e| format!("opening the index failed: {e}"))?;
+    for f in files {
+        index
+            .add_path(&rel_path(f)?)
+            .map_err(|e| format!("staging `{f}` failed: {e}"))?;
+    }
+    index
+        .write()
+        .map_err(|e| format!("writing the index failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn git_stage(path: String, files: Vec<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || stage_blocking(&path, &files))
+        .await
+        .map_err(|e| format!("stage task failed: {e}"))?
+}
+
+/// Unstage = index entry back to the HEAD version, worktree untouched. A path
+/// absent from HEAD is simply removed from the index.
+fn unstage_blocking(raw: &str, files: &[String]) -> Result<(), String> {
+    let repo = open_repo(raw)?;
+    if files.len() > MAX_FILES_PER_OP {
+        return Err(format!(
+            "at most {MAX_FILES_PER_OP} files per operation — select fewer"
+        ));
+    }
+    let head = head_tree(&repo)?;
+    let mut index = repo
+        .index()
+        .map_err(|e| format!("opening the index failed: {e}"))?;
+    for f in files {
+        let rel = rel_path(f)?;
+        // get_path errors when HEAD has no entry for the path: unstaging a
+        // file that is new in the index means removing it from the index.
+        match head.get_path(&rel) {
+            Ok(entry) => {
+                let blob = repo
+                    .find_blob(entry.id())
+                    .map_err(|e| format!("reading the HEAD blob for `{f}` failed: {e}"))?;
+                // A raw entry with zeroed stat info: libgit2 re-stats on the
+                // next status, so only oid/mode/size carry meaning here.
+                let ie = IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: entry.filemode() as u32,
+                    uid: 0,
+                    gid: 0,
+                    file_size: blob.size() as u32,
+                    id: entry.id(),
+                    flags: 0,
+                    flags_extended: 0,
+                    path: rel.to_string_lossy().as_bytes().to_vec(),
+                };
+                index
+                    .add(&ie)
+                    .map_err(|e| format!("unstage of `{f}` failed: {e}"))?;
+            }
+            // New in the index but not in HEAD: unstaging means removing it.
+            _ => {
+                index
+                    .remove_path(&rel)
+                    .map_err(|e| format!("unstage of `{f}` failed: {e}"))?;
+            }
+        }
+    }
+    index
+        .write()
+        .map_err(|e| format!("writing the index failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn git_unstage(path: String, files: Vec<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || unstage_blocking(&path, &files))
+        .await
+        .map_err(|e| format!("unstage task failed: {e}"))?
+}
+
+// -- commit ------------------------------------------------------------------
+
+/// The committer identity from the user's git config: a commit must carry who
+/// authored it. Reads go through a snapshot: libgit2 rejects get_string and
+/// get_bytes on a live config object.
+fn commit_signature(repo: &Repository) -> Result<git2::Signature<'static>, String> {
+    let config = repo
+        .config()
+        .map_err(|e| format!("reading git config failed: {e}"))?
+        .snapshot()
+        .map_err(|e| format!("reading git config failed: {e}"))?;
+    let name = config
+        .get_str("user.name")
+        .map_err(|_| "git identity is not configured — set user.name and user.email".to_string())?;
+    let email = config
+        .get_str("user.email")
+        .map_err(|_| "git identity is not configured — set user.name and user.email".to_string())?;
+    git2::Signature::now(name, email)
+        .map_err(|e| format!("building the commit signature failed: {e}"))
+}
+
+fn commit_blocking(raw: &str, message: &str) -> Result<String, String> {
+    let repo = open_repo(raw)?;
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("the commit message is empty".to_string());
+    }
+    if msg.chars().count() > MAX_COMMIT_MSG_CHARS {
+        return Err(format!(
+            "the commit message is longer than {MAX_COMMIT_MSG_CHARS} characters"
+        ));
+    }
+    let signature = commit_signature(&repo)?;
+
+    let tree_id = repo
+        .index()
+        .map_err(|e| format!("opening the index failed: {e}"))?
+        .write_tree_to(&repo)
+        .map_err(|e| format!("writing the index tree failed: {e}"))?;
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|e| format!("reading the new tree failed: {e}"))?;
+    let parents: Vec<git2::Commit<'_>> = vec![
+        repo.head()
+            .map_err(|_| "the repository has no commits yet".to_string())?
+            .peel_to_commit()
+            .map_err(|e| format!("reading HEAD failed: {e}"))?,
+    ];
+    let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+    let oid = repo
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            msg,
+            &tree,
+            &parent_refs,
+        )
+        .map_err(|e| format!("the commit failed: {e}"))?;
+    Ok(oid.to_string().chars().take(7).collect())
+}
+
+#[tauri::command]
+pub async fn git_commit(path: String, message: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || commit_blocking(&path, &message))
+        .await
+        .map_err(|e| format!("commit task failed: {e}"))?
+}
+
+// -- branches ----------------------------------------------------------------
+
+fn branches_blocking(raw: &str) -> Result<GitBranches, String> {
+    let repo = open_repo(raw)?;
+    let current = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().ok().map(str::to_string));
+    let mut branches = Vec::new();
+    for res in repo
+        .branches(Some(BranchType::Local))
+        .map_err(|e| format!("listing branches failed: {e}"))?
+    {
+        // The iterator yields Result<(Branch, BranchType), Error>; an
+        // unreadable branch is skipped rather than failing the whole list.
+        let (b, _branch_type) = res.map_err(|e| format!("listing branches failed: {e}"))?;
+        // Branch::name is the shorthand ("main"); the reference name would
+        // carry the refs/heads/ prefix the switcher must not show.
+        // Branch::name yields Result<Option<&str>> (None when detached).
+        let Some(name) = b.name().ok().flatten() else {
+            continue;
+        };
+        branches.push(GitBranchInfo {
+            name: name.to_string(),
+            is_head: b.is_head(),
+        });
+    }
+    branches.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(GitBranches { current, branches })
+}
+
+#[tauri::command]
+pub async fn git_branches(path: String) -> Result<GitBranches, String> {
+    tokio::task::spawn_blocking(move || branches_blocking(&path))
+        .await
+        .map_err(|e| format!("branch list task failed: {e}"))?
+}
+
+/// Files that differ between HEAD and `branch` AND carry local changes:
+/// checking out would clobber them, so the checkout is refused with this list.
+fn checkout_conflicts(repo: &Repository, branch: &str) -> Result<Vec<String>, String> {
+    let head = head_tree(repo)?;
+    let target = repo
+        .find_branch(branch, BranchType::Local)
+        .map_err(|e| format!("`{branch}` is not a local branch: {e}"))?
+        .get()
+        .peel_to_commit()
+        .map_err(|e| format!("`{branch}` does not point at a commit: {e}"))?
+        .tree()
+        .map_err(|e| format!("reading the target tree failed: {e}"))?;
+    let diff = repo
+        .diff_tree_to_tree(Some(&head), Some(&target), None)
+        .map_err(|e| format!("comparing branches failed: {e}"))?;
+    let mut differing: Vec<String> = Vec::new();
+    for delta in diff.deltas() {
+        if let Some(p) = delta.new_file().path().or_else(|| delta.old_file().path()) {
+            differing.push(p.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    // Local changes: any status entry except untracked (an untracked file only
+    // blocks a checkout when the target branch ADDS a file at that path).
+    let mut dirty: Vec<String> = Vec::new();
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true);
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .map_err(|e| format!("status failed: {e}"))?;
+    for status in &statuses {
+        let Some(p) = status.path().ok() else {
+            continue;
+        };
+        let p = p.to_string().replace('\\', "/");
+        if status.status().contains(git2::Status::WT_NEW) {
+            // An untracked file only blocks the checkout when the target
+            // branch adds a file at the same path; anything else is left be.
+            if differing.contains(&p) {
+                dirty.push(p);
+            }
+            continue;
+        }
+        dirty.push(p);
+    }
+    Ok(differing
+        .into_iter()
+        .filter(|p| dirty.contains(p))
+        .collect())
+}
+
+fn checkout_blocking(raw: &str, branch: &str) -> Result<(), String> {
+    let repo = open_repo(raw)?;
+    let conflicts = checkout_conflicts(&repo, branch)?;
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "checkout refused — these files have local changes the branch would overwrite: {}",
+            conflicts.join(", ")
+        ));
+    }
+    repo.set_head(&format!("refs/heads/{branch}"))
+        .map_err(|e| format!("switching to `{branch}` failed: {e}"))?;
+    // Force, not safe: libgit2's safe strategy refuses to move a worktree
+    // whose index differs from HEAD (exactly the state right after set_head),
+    // so it silently updates nothing. The pre-check above is the safety net —
+    // every locally-changed or colliding path was refused before this point.
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.force();
+    repo.checkout_head(Some(&mut checkout))
+        .map_err(|e| format!("checking out `{branch}` failed: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_checkout(path: String, branch: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || checkout_blocking(&path, &branch))
+        .await
+        .map_err(|e| format!("checkout task failed: {e}"))?
+}
+
+// -- pull / push -------------------------------------------------------------
+
+/// The upstream pair (remote name, merge ref) of the current branch, or None
+/// when the branch tracks nothing.
+fn upstream_of(repo: &Repository) -> Result<Option<(String, String)>, String> {
+    let head = repo
+        .head()
+        .map_err(|_| "HEAD is unborn — nothing to pull or push".to_string())?;
+    let Some(branch) = head.shorthand().ok() else {
+        return Err("HEAD is detached — pull/push need a branch".to_string());
+    };
+    // Snapshot: libgit2 rejects string reads on a live config object.
+    let config = repo
+        .config()
+        .map_err(|e| format!("reading git config failed: {e}"))?
+        .snapshot()
+        .map_err(|e| format!("reading git config failed: {e}"))?;
+    let remote = config.get_str(&format!("branch.{branch}.remote")).ok();
+    let merge = config.get_str(&format!("branch.{branch}.merge")).ok();
+    Ok(match (remote, merge) {
+        (Some(r), Some(m)) => Some((r.to_string(), m.to_string())),
+        _ => None,
+    })
+}
+
+/// Host of a remote URL, for the credential host-match rule.
+fn url_host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The vault token for `remote_url` when its host matches the configured
+/// base host — the same rule as clone: the credential never travels to a
+/// host the user did not configure. Read before the blocking clone-free ops
+/// so the async vault read never runs inside spawn_blocking.
+async fn token_for_url(app: &tauri::AppHandle, base_url: &str, remote_url: &str) -> Option<String> {
+    let base = reqwest::Url::parse(base_url.trim()).ok()?;
+    let remote = reqwest::Url::parse(remote_url.trim()).ok()?;
+    if base.scheme() != "https" || remote.scheme() != "https" {
+        return None;
+    }
+    if remote.host_str() != base.host_str() {
+        return None;
+    }
+    keys::read_secret(app, "github")
+        .await
+        .ok()
+        .flatten()
+        .filter(|t| !t.is_empty())
+}
+
+/// Resolves the upstream remote and its URL for `raw` (blocking, cheap).
+fn remote_info(raw: &str) -> Result<(String, String), String> {
+    let repo = open_repo(raw)?;
+    let (remote_name, _merge_ref) =
+        upstream_of(&repo)?.ok_or_else(|| "the current branch has no upstream".to_string())?;
+    let remote = repo
+        .find_remote(&remote_name)
+        .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
+    let url = remote.url().map(str::to_string).unwrap_or_default();
+    Ok((remote_name, url))
+}
+
+/// The push target for `raw`: the remote the current branch is configured to
+/// push to (branch.<name>.remote) plus its URL. The merge ref is NOT required
+/// here — a first push sets it afterwards, like `git push -u`.
+fn push_target(raw: &str) -> Result<(String, String), String> {
+    let repo = open_repo(raw)?;
+    let head = repo
+        .head()
+        .map_err(|_| "HEAD is unborn — nothing to push".to_string())?;
+    let branch = head
+        .shorthand()
+        .ok()
+        .map(str::to_string)
+        .ok_or_else(|| "HEAD is detached — push needs a branch".to_string())?;
+    // Snapshot: libgit2 rejects string reads on a live config object.
+    let config = repo
+        .config()
+        .map_err(|e| format!("reading git config failed: {e}"))?
+        .snapshot()
+        .map_err(|e| format!("reading git config failed: {e}"))?;
+    let remote_name = config
+        .get_str(&format!("branch.{branch}.remote"))
+        .ok()
+        .map(str::to_string)
+        .ok_or_else(|| "the current branch has no upstream — nothing to push to".to_string())?;
+    let remote = repo
+        .find_remote(&remote_name)
+        .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
+    let url = remote.url().map(str::to_string).unwrap_or_default();
+    Ok((remote_name, url))
+}
+
+fn pull_blocking(
+    raw: &str,
+    remote_name: &str,
+    branch: &str,
+    remote_url: &str,
+    token: Option<&str>,
+) -> Result<GitPullResult, String> {
+    let repo = open_repo(raw)?;
+    let mut remote = repo
+        .find_remote(remote_name)
+        .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
+    let host = url_host(remote.url().unwrap_or(""));
+    let cbs = github::token_callbacks(token, &host);
+    let mut fetch_opts = git2::FetchOptions::new();
+    fetch_opts.remote_callbacks(cbs);
+    // The configured fetch refspecs: exactly what the CLI would fetch.
+    // Each refspec arrives as Result<Option<&str>, Error>: a non-UTF-8 or
+    // unreadable refspec is skipped rather than failing the whole fetch.
+    let refspecs: Vec<String> = remote
+        .fetch_refspecs()
+        .map_err(|e| format!("reading fetch refspecs failed: {e}"))?
+        .iter()
+        .filter_map(|r| r.ok().flatten())
+        .map(str::to_string)
+        .collect();
+    remote
+        .fetch(&refspecs, Some(&mut fetch_opts), None)
+        .map_err(|e| format!("fetch failed: {e}"))?;
+
+    let local = repo
+        .head()
+        .map_err(|_| "HEAD is unborn".to_string())?
+        .peel_to_commit()
+        .map_err(|e| format!("reading HEAD failed: {e}"))?;
+    let fetched_ref = repo
+        .find_reference("FETCH_HEAD")
+        .map_err(|e| format!("reading FETCH_HEAD failed: {e}"))?;
+    let fetched = fetched_ref
+        .peel_to_commit()
+        .map_err(|e| format!("reading FETCH_HEAD failed: {e}"))?;
+    let (_ahead, behind) = repo
+        .graph_ahead_behind(local.id(), fetched.id())
+        .map_err(|e| format!("comparing refs failed: {e}"))?;
+    if behind == 0 {
+        return Ok(GitPullResult {
+            outcome: "up-to-date",
+            conflicts: Vec::new(),
+        });
+    }
+    // Fast-forward: the fetched commit descends from HEAD. Move the branch
+    // ref and check it out — libgit2's merge never updates HEAD on its own,
+    // so the plain path is handled here.
+    if repo
+        .graph_descendant_of(local.id(), fetched.id())
+        .unwrap_or(false)
+    {
+        let mut reference = repo
+            .find_reference(&format!("refs/heads/{branch}"))
+            .map_err(|e| format!("moving the branch ref failed: {e}"))?;
+        reference
+            .set_target(fetched.id(), "pull: fast-forward")
+            .map_err(|e| format!("fast-forward failed: {e}"))?;
+        drop(reference);
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.safe();
+        checkout.update_index(true);
+        repo.checkout_head(Some(&mut checkout))
+            .map_err(|e| format!("checking out the fast-forward failed: {e}"))?;
+        return Ok(GitPullResult {
+            outcome: "merged",
+            conflicts: Vec::new(),
+        });
+    }
+    // The merge base label must match what fetch recorded: branch name and
+    // remote URL come from the same pair the fetch used.
+    let annotated = repo
+        .annotated_commit_from_fetchhead(branch, remote_url, &fetched.id())
+        .map_err(|e| format!("annotating FETCH_HEAD failed: {e}"))?;
+    // A real merge: libgit2 stages the result and leaves the repo in a
+    // merging state; writing the merge commit is ours to do.
+    if let Err(e) = repo.merge(&[&annotated], None, None)
+        && e.code() != git2::ErrorCode::Conflict
+    {
+        return Err(format!("merge failed: {e}"));
+    }
+    // Conflicted paths come from the index, the same source the status
+    // command reads. The merge state stays for the user to resolve.
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false);
+    let mut conflicts = Vec::new();
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .map_err(|e| format!("status after conflict failed: {e}"))?;
+    for status in &statuses {
+        if status.status().contains(git2::Status::CONFLICTED)
+            && let Some(p) = status.path().ok()
+        {
+            conflicts.push(p.to_string());
+        }
+    }
+    if !conflicts.is_empty() {
+        return Ok(GitPullResult {
+            outcome: "conflicts",
+            conflicts,
+        });
+    }
+    // Clean merge: commit the staged result on both parents and leave no
+    // merging state behind.
+    let signature = commit_signature(&repo)?;
+    let head_commit = repo
+        .head()
+        .map_err(|_| "HEAD is unborn".to_string())?
+        .peel_to_commit()
+        .map_err(|e| format!("reading HEAD failed: {e}"))?;
+    let merge_head = repo
+        .find_reference("MERGE_HEAD")
+        .map_err(|e| format!("reading MERGE_HEAD failed: {e}"))?
+        .peel_to_commit()
+        .map_err(|e| format!("reading MERGE_HEAD failed: {e}"))?;
+    let tree_id = repo
+        .index()
+        .map_err(|e| format!("opening the index failed: {e}"))?
+        .write_tree_to(&repo)
+        .map_err(|e| format!("writing the index tree failed: {e}"))?;
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|e| format!("reading the merged tree failed: {e}"))?;
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        &format!("Merge branch '{branch}' of {remote_url}"),
+        &tree,
+        &[&head_commit, &merge_head],
+    )
+    .map_err(|e| format!("the merge commit failed: {e}"))?;
+    repo.cleanup_state()
+        .map_err(|e| format!("clearing the merge state failed: {e}"))?;
+    Ok(GitPullResult {
+        outcome: "merged",
+        conflicts: Vec::new(),
+    })
+}
+
+#[tauri::command]
+pub async fn git_pull(
+    app: tauri::AppHandle,
+    path: String,
+    base_url: String,
+) -> Result<GitPullResult, String> {
+    let (remote_name, remote_url) = {
+        let p = path.clone();
+        tokio::task::spawn_blocking(move || remote_info(&p))
+            .await
+            .map_err(|e| format!("pull task failed: {e}"))??
+    };
+    let branch = {
+        let p = path.clone();
+        tokio::task::spawn_blocking(move || {
+            let repo = open_repo(&p)?;
+            let head = repo.head().map_err(|_| "HEAD is unborn".to_string())?;
+            head.shorthand()
+                .ok()
+                .map(str::to_string)
+                .ok_or_else(|| "HEAD is detached — pull needs a branch".to_string())
+        })
+        .await
+        .map_err(|e| format!("pull task failed: {e}"))??
+    };
+    let token = token_for_url(&app, &base_url, &remote_url).await;
+    tokio::task::spawn_blocking(move || {
+        pull_blocking(&path, &remote_name, &branch, &remote_url, token.as_deref())
+    })
+    .await
+    .map_err(|e| format!("pull task failed: {e}"))?
+}
+
+fn push_blocking(raw: &str, remote_name: &str, token: Option<&str>) -> Result<String, String> {
+    let repo = open_repo(raw)?;
+    let head = repo.head().map_err(|_| "HEAD is unborn".to_string())?;
+    let branch = head
+        .shorthand()
+        .ok()
+        .ok_or_else(|| "HEAD is detached".to_string())?
+        .to_string();
+    let mut remote = repo
+        .find_remote(remote_name)
+        .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
+    let host = url_host(remote.url().unwrap_or(""));
+    let cbs = github::token_callbacks(token, &host);
+    let mut push_opts = git2::PushOptions::new();
+    push_opts.remote_callbacks(cbs);
+    // Never force: a non-fast-forward is refused by the remote, and that is
+    // the safety net the user asked for.
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    remote
+        .push(&[refspec], Some(&mut push_opts))
+        .map_err(|e| format!("push failed: {e}"))?;
+    // First push of a branch that only had its remote configured: record the
+    // merge ref so the next pull and the sync counts work without extra
+    // configuration (the remote name was already there — push_target read it).
+    // The merge check reads through a snapshot (libgit2 rejects string reads
+    // on a live config); the write goes to the live config, which is the one
+    // that persists to .git/config.
+    let mut live = repo
+        .config()
+        .map_err(|e| format!("reading git config failed: {e}"))?;
+    let merge_set = live
+        .snapshot()
+        .map_err(|e| format!("reading git config failed: {e}"))?
+        .get_string(&format!("branch.{branch}.merge"))
+        .is_ok();
+    if !merge_set {
+        live.set_str(
+            &format!("branch.{branch}.merge"),
+            &format!("refs/heads/{branch}"),
+        )
+        .map_err(|e| format!("setting the upstream ref failed: {e}"))?;
+    }
+    Ok(branch)
+}
+
+#[tauri::command]
+pub async fn git_push(
+    app: tauri::AppHandle,
+    path: String,
+    base_url: String,
+) -> Result<String, String> {
+    let (remote_name, remote_url) = {
+        let p = path.clone();
+        tokio::task::spawn_blocking(move || push_target(&p))
+            .await
+            .map_err(|e| format!("push task failed: {e}"))??
+    };
+    let token = token_for_url(&app, &base_url, &remote_url).await;
+    tokio::task::spawn_blocking(move || push_blocking(&path, &remote_name, token.as_deref()))
+        .await
+        .map_err(|e| format!("push task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git2::{Signature, StatusOptions};
+    use std::fs;
+
+    /// Fixture repo on a deterministic branch ("main") with one committed
+    /// file — the same shape as the git.rs fixture, plus a local identity so
+    /// commit_blocking never depends on the machine's global git config.
+    fn fixture() -> (tempfile::TempDir, Repository, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let repo = Repository::init(root.clone()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        {
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("user.name", "Test").unwrap();
+            cfg.set_str("user.email", "test@example.com").unwrap();
+        }
+        fs::write(root.join("tracked.txt"), "one\n").unwrap();
+        let sig = Signature::now("Test", "test@example.com").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("tracked.txt")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+        repo.commit(Some("refs/heads/main"), &sig, &sig, "initial", &tree, &[])
+            .unwrap();
+        drop(tree);
+        drop(index);
+        (dir, repo, root)
+    }
+
+    fn root_str(root: &Path) -> String {
+        root.to_string_lossy().into_owned()
+    }
+
+    fn has_index_change(root: &Path, file: &str, flag: git2::Status) -> bool {
+        let repo = Repository::open(root).unwrap();
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true);
+        repo.statuses(Some(&mut opts))
+            .unwrap()
+            .iter()
+            .any(|s| s.path().ok() == Some(file) && s.status().contains(flag))
+    }
+
+    #[test]
+    fn diff_shows_changes_and_flags_binary_and_truncation() {
+        let (_dir, _repo, root) = fixture();
+        fs::write(root.join("tracked.txt"), "two\n").unwrap();
+        let diff = diff_blocking(&root_str(&root), "tracked.txt").unwrap();
+        assert!(!diff.binary);
+        assert!(!diff.truncated);
+        assert!(diff.text.contains("+two"));
+
+        // Binary: a NUL byte in the workdir version makes the delta binary.
+        fs::write(root.join("tracked.txt"), b"one\n\x00binary\n").unwrap();
+        let diff = diff_blocking(&root_str(&root), "tracked.txt").unwrap();
+        assert!(diff.binary);
+        assert!(diff.text.contains("Binary files differ"));
+
+        // Truncation: far past the cap, the text ends with the marker.
+        let big = "a".repeat(40) + "\n";
+        fs::write(root.join("tracked.txt"), big.repeat(20_000)).unwrap();
+        let diff = diff_blocking(&root_str(&root), "tracked.txt").unwrap();
+        assert!(diff.truncated);
+        assert!(diff.text.ends_with("... diff truncated ...\n"));
+    }
+
+    #[test]
+    fn stage_and_unstage_roundtrip() {
+        let (_dir, _repo, root) = fixture();
+        fs::write(root.join("tracked.txt"), "two\n").unwrap();
+        let files = vec!["tracked.txt".to_string()];
+        stage_blocking(&root_str(&root), &files).unwrap();
+        assert!(has_index_change(
+            &root,
+            "tracked.txt",
+            git2::Status::INDEX_MODIFIED
+        ));
+        // Unstage restores the index entry to HEAD; the worktree keeps "two".
+        unstage_blocking(&root_str(&root), &files).unwrap();
+        assert!(!has_index_change(
+            &root,
+            "tracked.txt",
+            git2::Status::INDEX_MODIFIED
+        ));
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "two\n"
+        );
+
+        // A file new in the index: unstaging removes it from the index.
+        fs::write(root.join("fresh.txt"), "f\n").unwrap();
+        let fresh = vec!["fresh.txt".to_string()];
+        stage_blocking(&root_str(&root), &fresh).unwrap();
+        unstage_blocking(&root_str(&root), &fresh).unwrap();
+        let repo = Repository::open(&root).unwrap();
+        assert!(
+            repo.index()
+                .unwrap()
+                .get_path(Path::new("fresh.txt"), 0)
+                .is_none()
+        );
+        assert!(has_index_change(&root, "fresh.txt", git2::Status::WT_NEW));
+    }
+
+    #[test]
+    fn commit_advances_head_and_rejects_bad_messages() {
+        let (_dir, _repo, root) = fixture();
+        fs::write(root.join("tracked.txt"), "two\n").unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        let short = commit_blocking(&root_str(&root), "second\n").unwrap();
+        assert_eq!(short.len(), 7);
+        let repo = Repository::open(&root).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.message().unwrap().trim(), "second");
+        assert!(commit_blocking(&root_str(&root), "   ").is_err());
+        assert!(commit_blocking(&root_str(&root), &"x".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn checkout_refuses_conflicts_then_switches() {
+        let (_dir, repo, root) = fixture();
+        // A second branch whose tracked.txt differs from main's.
+        fs::write(root.join("tracked.txt"), "feature\n").unwrap();
+        let sig = Signature::now("Test", "test@example.com").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("tracked.txt")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("refs/heads/feature"),
+            &sig,
+            &sig,
+            "feature",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
+        // The index still holds the feature blob staged against main; a hard
+        // reset returns index and worktree to main so the only local change
+        // is the dirty file written below.
+        let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+        let head_obj = repo.find_object(head_oid, None).unwrap();
+        repo.reset(&head_obj, git2::ResetType::Hard, None).unwrap();
+
+        let listed = branches_blocking(&root_str(&root)).unwrap();
+        assert_eq!(listed.current.as_deref(), Some("main"));
+        let names: Vec<&str> = listed.branches.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["feature", "main"]);
+        assert_eq!(listed.branches.iter().filter(|b| b.is_head).count(), 1);
+
+        // Dirty main on a path feature changes: refused, file listed.
+        fs::write(root.join("tracked.txt"), "dirty\n").unwrap();
+        let err = checkout_blocking(&root_str(&root), "feature").unwrap_err();
+        assert!(err.contains("tracked.txt"), "error was: {err}");
+
+        // Clean again: the checkout succeeds and the worktree follows.
+        fs::write(root.join("tracked.txt"), "one\n").unwrap();
+        checkout_blocking(&root_str(&root), "feature").unwrap();
+        let repo = Repository::open(&root).unwrap();
+        assert_eq!(repo.head().unwrap().shorthand().unwrap(), "feature");
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "feature\n"
+        );
+    }
+
+    #[test]
+    fn push_and_pull_roundtrip_against_bare_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare_path = dir.path().join("remote.git");
+        let bare = Repository::init_bare(&bare_path).unwrap();
+        bare.set_head("refs/heads/main").unwrap();
+        let bare_url = format!("file://{}", bare_path.to_string_lossy());
+
+        let (_dir_a, _repo_a, root) = fixture();
+        // Remote configured WITHOUT a merge ref: the first push must work and
+        // record the merge ref itself.
+        {
+            let mut cfg = _repo_a.config().unwrap();
+            cfg.set_str("remote.origin.url", &bare_url).unwrap();
+            cfg.set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+                .unwrap();
+            cfg.set_str("branch.main.remote", "origin").unwrap();
+        }
+        assert_eq!(
+            push_blocking(&root_str(&root), "origin", None).unwrap(),
+            "main"
+        );
+        assert!(bare.find_reference("refs/heads/main").is_ok());
+        {
+            // String reads need a snapshot: libgit2 rejects them on a live config.
+            let cfg = _repo_a.config().unwrap().snapshot().unwrap();
+            assert_eq!(cfg.get_str("branch.main.merge").unwrap(), "refs/heads/main");
+        }
+
+        // A second worktree clones the bare remote and pushes its own commit.
+        let clone_path = dir.path().join("clone");
+        let clone = Repository::clone(&bare_url, &clone_path).unwrap();
+        {
+            let mut cfg = clone.config().unwrap();
+            cfg.set_str("user.name", "Test").unwrap();
+            cfg.set_str("user.email", "test@example.com").unwrap();
+        }
+        fs::write(clone_path.join("tracked.txt"), "b1\n").unwrap();
+        stage_blocking(&root_str(&clone_path), &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&clone_path), "from clone").unwrap();
+        // The bare remote only sees what is pushed to it.
+        push_blocking(&root_str(&clone_path), "origin", None).unwrap();
+
+        // Pull merges it into the first worktree.
+        let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
+        assert_eq!(res.outcome, "merged");
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "b1\n"
+        );
+        // Second pull: nothing to do.
+        let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
+        assert_eq!(res.outcome, "up-to-date");
+
+        // Divergent edits on the same path: pull reports the conflicted file.
+        fs::write(clone_path.join("tracked.txt"), "b2\n").unwrap();
+        stage_blocking(&root_str(&clone_path), &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&clone_path), "clone diverges").unwrap();
+        push_blocking(&root_str(&clone_path), "origin", None).unwrap();
+        fs::write(root.join("tracked.txt"), "a2\n").unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&root), "root diverges").unwrap();
+        let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
+        assert_eq!(res.outcome, "conflicts");
+        assert!(res.conflicts.iter().any(|p| p == "tracked.txt"));
+    }
+
+    #[test]
+    fn escaping_and_absolute_paths_are_refused() {
+        let (_dir, _repo, root) = fixture();
+        assert!(stage_blocking(&root_str(&root), &["../evil".to_string()]).is_err());
+        assert!(unstage_blocking(&root_str(&root), &["/etc/passwd".to_string()]).is_err());
+        assert!(diff_blocking(&root_str(&root), "../elsewhere").is_err());
+        assert!(rel_path("").is_err());
+    }
+}

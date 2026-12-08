@@ -63,7 +63,15 @@ pub fn run() {
             commands::github::gh_import_token,
             commands::github::github_disconnect,
             commands::github::github_list_repos,
-            commands::github::git_clone
+            commands::github::git_clone,
+            commands::scm::git_diff,
+            commands::scm::git_stage,
+            commands::scm::git_unstage,
+            commands::scm::git_commit,
+            commands::scm::git_branches,
+            commands::scm::git_checkout,
+            commands::scm::git_pull,
+            commands::scm::git_push
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -12,6 +12,7 @@ pub mod github;
 pub mod keys;
 pub mod lifecycle;
 pub mod rules;
+pub mod scm;
 pub mod skills;
 pub mod subscription;
 pub mod tools;
