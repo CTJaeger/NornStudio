@@ -33,6 +33,7 @@ pub fn run() {
             commands::subscription::subscription_connect,
             commands::chat::chat_stream,
             commands::chat::chat_cancel,
+            commands::chat::chat_tool_decision,
             commands::chat::chat_status,
             commands::chat::provider_models_with_key,
             commands::rules::rules_global_ensure,

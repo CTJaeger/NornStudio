@@ -17,6 +17,7 @@ import {
 	chatCancel,
 	chatStatus,
 	chatStream,
+	chatToolDecision,
 	connectSubscription,
 	keyDelete,
 	keyPresent,
@@ -141,6 +142,10 @@ export interface Conversation {
 	/** Per-conversation web-tools toggle (Phase 1d; absent = on). Only
 	 *  narrows: the global Settings opt-out wins over this flag. */
 	webTools?: boolean;
+	/** Per-conversation command-tools toggle (Phase 1f; absent = on). Only
+	 *  narrows: the global Settings opt-out wins, and a workspace must be
+	 *  open (the command's cwd IS the workspace root). */
+	execTools?: boolean;
 	/** Calibration anchor for the token estimate: the backend-reported
 	 *  `input_tokens` of the turn whose history was `chars` long. The delta
 	 *  since then is estimated chars/4. Reset on compaction (new history). */
@@ -373,6 +378,9 @@ class ChatStore {
 		historyChars: number;
 		/** Workspace tool runs so far this turn (live log in the bubble). */
 		tools: ToolActivity[];
+		/** A run_command approval waiting for the user (Phase 1f). The turn
+		 *  is parked in Rust until chatToolDecision delivers the answer. */
+		approval?: { id: string; argv: string[]; cwd: string };
 	} | null>(null);
 
 	/** A send is in flight but has not claimed `streaming` yet (the status await
@@ -679,6 +687,28 @@ class ChatStore {
 			conv.webTools = on;
 			this.persistConversations();
 		}
+	}
+
+	/** Per-conversation command-tools toggle (Phase 1f); the global Settings
+	 *  opt-out still wins at send time, and a workspace must be open. */
+	setExecTools(on: boolean): void {
+		const conv = this.active;
+		if (conv) {
+			conv.execTools = on;
+			this.persistConversations();
+		}
+	}
+
+	/** Answers a parked run_command approval (Phase 1f). Clears the card
+	 *  immediately — the Rust side resumes (or denies on timeout) on its own;
+	 *  a failed IPC just means the answer never arrived, and the card is
+	 *  gone either way. */
+	resolveApproval(decision: 'allow' | 'always' | 'deny'): void {
+		const stream = this.streaming;
+		const approval = stream?.approval;
+		if (!stream || !approval) return;
+		stream.approval = undefined;
+		void chatToolDecision(approval.id, decision).catch(() => undefined);
 	}
 
 	addProvider(p: Provider): void {
@@ -1011,6 +1041,15 @@ class ChatStore {
 							}
 							break;
 						}
+						case 'approval_request':
+							// The turn is parked in Rust until the user answers;
+							// the card renders from this state (Phase 1f).
+							state.approval = {
+								id: event.payload.id,
+								argv: event.payload.argv,
+								cwd: event.payload.cwd
+							};
+							break;
 						case 'done': {
 							const text = state.text;
 							const chars = state.historyChars;
@@ -1074,7 +1113,12 @@ class ChatStore {
 					skillNames.length > 0 ? skillNames : null,
 					// Web tools: default on, narrowed by BOTH the per-conversation
 					// toggle and the global Settings opt-out (either off = off).
-					settings.webTools && conv.webTools !== false
+					settings.webTools && conv.webTools !== false,
+					// Command tools (Phase 1f): same narrowing; cwd is the workspace
+					// root when open, the home directory otherwise. The scope key
+					// makes "always allow" conversation-scoped, not turn-scoped.
+					settings.commandTools && conv.execTools !== false,
+					conv.id
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second
@@ -1516,12 +1560,14 @@ class ChatStore {
 				{ ...provider, model },
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
-				// No file tools, no skills and no web tools in a compaction turn:
-				// the summary never writes, never fetches and never needs skill
-				// instructions.
+				// No file tools, no skills, no web tools and no command tools in a
+				// compaction turn: the summary never writes, never fetches, never
+				// runs commands and never needs skill instructions.
 				null,
 				null,
-				false
+				false,
+				false,
+				null
 			);
 			// Stop may have landed while the invoke was in flight: the backend task
 			// is spawned by now, so a second cancel actually reaches it.

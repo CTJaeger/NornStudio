@@ -147,6 +147,15 @@ pub enum ChatEvent {
         ok: bool,
         detail: String,
     },
+    /// The model wants to run a command (Phase 1f). The turn PAUSES here:
+    /// Rust waits for the user's decision, delivered back through
+    /// `chat_tool_decision`. The card shows the exact argv + cwd — what the
+    /// user approves is literally what runs.
+    ApprovalRequest {
+        id: String,
+        argv: Vec<String>,
+        cwd: String,
+    },
     Done {
         usage: Option<Usage>,
     },

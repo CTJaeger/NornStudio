@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Command tooling (Phase 1f)** — chat turns can now run commands: the new
+  `run_command` tool takes an argv array (no shell interpolation), runs it
+  with the workspace root as cwd, and returns stdout/stderr with the exit
+  code. Every command waits for an approval card in the bubble showing the
+  exact argv (one quoted line per argument) + cwd — Run / Deny, or "Always
+  allow" for that exact argv for the rest of the conversation. The working
+  directory is the opened workspace root, or the home directory when no
+  folder is open (the card shows the exact cwd per command). Safety: 30 s
+  timeout with kill, 64 KiB cap per output stream, child environment
+  filtered to an allowlist (no parent secrets), no stdin/PTY, control and
+  invisible-formatting characters refused in argv so the card cannot be
+  spoofed. A "Cmd" toggle sits in the composer bar (default on, per
+  conversation); Settings carries the global opt-out.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

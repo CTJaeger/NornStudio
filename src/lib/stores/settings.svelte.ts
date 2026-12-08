@@ -21,6 +21,9 @@ interface PersistedSettings {
 	 *  from every conversation; the per-conversation toggle can only narrow
 	 *  further, never re-enable past this. Default on. */
 	webTools: boolean;
+	/** Global command-tools opt-out (Phase 1f): false removes run_command
+	 *  from every conversation (same narrowing rule as webTools). Default on. */
+	commandTools: boolean;
 	/** module id -> active */
 	modules: Record<string, boolean>;
 	/** module id -> { setting key -> value } */
@@ -35,6 +38,7 @@ function load(): PersistedSettings {
 		theme: 'system',
 		language: 'system',
 		webTools: true,
+		commandTools: true,
 		modules: {},
 		moduleConfig: {}
 	};
@@ -55,6 +59,7 @@ class SettingsStore {
 	theme = $state<PersistedSettings['theme']>('system');
 	language = $state<PersistedSettings['language']>('system');
 	webTools = $state<PersistedSettings['webTools']>(true);
+	commandTools = $state<PersistedSettings['commandTools']>(true);
 	modules = $state<Record<string, boolean>>({});
 	moduleConfig = $state<Record<string, Record<string, string | boolean | number>>>({});
 
@@ -72,6 +77,7 @@ class SettingsStore {
 		this.theme = s.theme;
 		this.language = s.language;
 		this.webTools = s.webTools;
+		this.commandTools = s.commandTools;
 		this.modules = s.modules;
 		this.moduleConfig = s.moduleConfig;
 
@@ -99,6 +105,7 @@ class SettingsStore {
 			theme: this.theme,
 			language: this.language,
 			webTools: this.webTools,
+			commandTools: this.commandTools,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
 		};
@@ -120,6 +127,12 @@ class SettingsStore {
 	/** Global web-tools opt-out (Phase 1d). */
 	setWebTools(on: boolean): void {
 		this.webTools = on;
+		this.persist();
+	}
+
+	/** Global command-tools opt-out (Phase 1f). */
+	setCommandTools(on: boolean): void {
+		this.commandTools = on;
 		this.persist();
 	}
 

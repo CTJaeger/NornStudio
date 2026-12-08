@@ -297,21 +297,28 @@ command — the model cannot curl an endpoint, run a build, or check git state.
 A `run_command` tool closes that gap: curl and other shell commands used
 directly from chat, under explicit user control.
 
-- [ ] **`run_command` tool on the provider bus** (Rust, `commands/exec.rs` or
-      a provider-bus tool module): argv-form execution (no shell-string
-      interpolation by default), stdout/stderr captured and re-entering the
-      turn as a tool result; rides the 0.7.0 tool loop (openai_compat +
-      anthropic), gemini wire format stays tools-less for now
-- [ ] **Explicit user approval**: the bubble shows the exact argv + cwd before
+- [x] **`run_command` tool on the provider bus** (Rust, `commands/exec.rs`):
+      argv-form execution (no shell-string interpolation), stdout/stderr
+      captured and re-entering the turn as a tool result; rides the 0.7.0 tool
+      loop (openai_compat + anthropic), gemini wire format stays tools-less
+      for now — shipped 0.9.x-cycle (2026-12-07)
+- [x] **Explicit user approval**: the bubble shows the exact argv + cwd before
       execution; allow/deny per command, with an opt-in "always allow this
-      command" per session — never a silent blanket allow
-- [ ] **Safety posture**: output size cap + timeout, cwd confined to the
-      workspace root by default (wider roots need explicit approval), child
-      environment filtered of secrets, no interactive/PTY commands
-- [ ] **curl and friends work out of the box** — the case that motivates the
-      phase; network egress from executed commands follows the same guard
-      policy as the Phase 1d web tool
-- [ ] Security review pass before it ships (global rule §5); this closes the
+      command" per conversation (exact-argv match only) — never a silent
+      blanket allow; approval timeout auto-denies, Stop kills the wait
+- [x] **Safety posture**: 64 KiB cap per output stream + 30 s timeout with
+      kill, cwd = workspace root (home directory when no folder is open —
+      the approval card shows the exact cwd per command), child environment
+      filtered to an allowlist (no parent secrets), stdin null, no PTY,
+      control/bidi/zero-width characters refused in argv (card fidelity)
+- [x] **curl and friends work out of the box** — argv-form + PATH is exactly
+      that; note: a child process's own network traffic is the user's
+      activity under their approval (the 1d URL guard applies to web_fetch,
+      it cannot be imposed on arbitrary binaries)
+- [x] Security review pass before it ships (global rule §5): no criticals or
+      warnings; the one medium (approval-card display spoofing via collapsible
+      whitespace / invisible characters) fixed — one quoted line per argument
+      plus control/bidi/zero-width chars refused in argv; this closes the
       Phase 3 "run command" tool-loop item
 
 ## Phase 2 — GitHub Integration

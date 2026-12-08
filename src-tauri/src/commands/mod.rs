@@ -4,6 +4,7 @@
 pub mod app;
 pub mod chat;
 pub mod context;
+pub mod exec;
 pub mod file_tools;
 pub mod fs;
 pub mod keys;

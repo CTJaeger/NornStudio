@@ -78,6 +78,21 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 		<p class="hint">{t('settings.webToolsHint')}</p>
 	</div>
 
+	<!-- Command tools (Phase 1f): the global opt-out, same narrowing rule as
+	     web tools. Off removes run_command from EVERY conversation; the
+	     per-conversation toggle in the chat bar can only narrow further. -->
+	<div class="field">
+		<label class="toggle">
+			<input
+				type="checkbox"
+				checked={settings.commandTools}
+				onchange={(e) => settings.setCommandTools(e.currentTarget.checked)}
+			/>
+			<span>{t('settings.commandTools')}</span>
+		</label>
+		<p class="hint">{t('settings.commandToolsHint')}</p>
+	</div>
+
 	<h2>{t('settings.modules')}</h2>
 	<p class="hint">{t('settings.modulesHint')}</p>
 

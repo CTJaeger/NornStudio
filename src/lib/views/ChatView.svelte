@@ -33,7 +33,10 @@ import { providerIcon } from '../icons';
 function toolTarget(args: string): string {
 	try {
 		const v = JSON.parse(args) as Record<string, unknown>;
-		return typeof v.path === 'string' ? v.path : '';
+		if (typeof v.path === 'string') return v.path;
+		// run_command logs the argv inline: the user sees what was asked for.
+		if (Array.isArray(v.argv)) return (v.argv as unknown[]).map(String).join(' ');
+		return '';
 	} catch {
 		return '';
 	}
@@ -240,6 +243,11 @@ $effect(() => {
 	const id = conv?.id ?? null;
 	const messageCount = conv?.messages.length ?? 0;
 	const streamLen = chat.streaming?.text.length ?? 0;
+	// The approval card grows the bubble WITHOUT touching text length or the
+	// message count: without this dependency the pin effect never re-runs when
+	// the card appears, and the parked turn's Run/Deny buttons stay below the
+	// fold (user report 2026-12-08).
+	const approvalId = chat.streaming?.approval?.id ?? null;
 	if (id !== pinnedConvId) {
 		pinnedConvId = id;
 		pendingScroll = id !== null;
@@ -260,6 +268,7 @@ $effect(() => {
 	}
 	void messageCount;
 	void streamLen;
+	void approvalId;
 });
 
 /** Inputs of the last refresh. The refresh effect below transitively tracks
@@ -534,6 +543,37 @@ function newChat(): void {
 								{/each}
 							</div>
 						{/if}
+						{#if chat.streaming.approval}
+							<!-- Command approval (Phase 1f): the turn is parked in
+							     Rust until one of these buttons answers. The card
+							     shows the EXACT argv + cwd — what is approved is
+							     literally what runs. -->
+							<div class="approval-card">
+								<p class="approval-title">{t('chat.approvalTitle')}</p>
+								<!-- One quoted line per argument: boundaries stay
+								     visible even when an argument contains spaces,
+								     so the card cannot read as a different command. -->
+								<div class="approval-argv">
+									{#each chat.streaming.approval.argv as arg}
+										<span class="approval-arg">"{arg}"</span>
+									{/each}
+								</div>
+								<p class="approval-cwd">{chat.streaming.approval.cwd}</p>
+								<div class="approval-actions">
+									<button
+										class="approval-run"
+										onclick={() => chat.resolveApproval('allow')}>{t('chat.approvalRun')}</button
+									>
+									<button onclick={() => chat.resolveApproval('always')}>
+										{t('chat.approvalAlways')}
+									</button>
+									<button
+										class="approval-deny"
+										onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
+									>
+								</div>
+							</div>
+						{/if}
 						{@html renderMarkdown(chat.streaming.text)}
 						<span class="cursor">▍</span>
 					</div>
@@ -698,6 +738,20 @@ function newChat(): void {
 							onchange={(e) => chat.setWebTools(e.currentTarget.checked)}
 						/>
 						{t('chat.webTools')}
+					</label>
+				{/if}
+				<!-- Command tools (Phase 1f): per-conversation toggle, default on.
+				     The global Settings opt-out still wins; every command waits
+				     for the approval card regardless of this toggle. Shown with
+				     OR without a workspace (cwd falls back to the home dir). -->
+				{#if chat.active && settings.commandTools}
+					<label class="auto-compact" title={t('chat.commandToolsHint')}>
+						<input
+							type="checkbox"
+							checked={chat.active.execTools !== false}
+							onchange={(e) => chat.setExecTools(e.currentTarget.checked)}
+						/>
+						{t('chat.commandTools')}
 					</label>
 				{/if}
 				<span class="spacer"></span>
@@ -999,6 +1053,59 @@ function newChat(): void {
 		color: var(--fg-success);
 	}
 	.tool-fail {
+		color: var(--fg-error);
+	}
+	/* Command approval card (Phase 1f): prominent, monospace argv, the
+	   buttons are the only way the parked turn resumes. */
+	.approval-card {
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 10px 12px;
+		margin: 6px 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		background: var(--bg-elevated, var(--bg));
+	}
+	.approval-title {
+		margin: 0;
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.approval-argv {
+		font-family: monospace;
+		font-size: 12px;
+		background: var(--bg-code, rgba(0, 0, 0, 0.25));
+		border-radius: 4px;
+		padding: 6px 8px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.approval-arg {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.approval-cwd {
+		margin: 0;
+		font-size: 11px;
+		color: var(--fg-muted);
+		font-family: monospace;
+		overflow-wrap: anywhere;
+	}
+	.approval-actions {
+		display: flex;
+		gap: 8px;
+	}
+	.approval-actions button {
+		font-size: 12px;
+		padding: 4px 12px;
+		border-radius: 6px;
+	}
+	.approval-run {
+		font-weight: 600;
+	}
+	.approval-deny {
 		color: var(--fg-error);
 	}
 	.failed {

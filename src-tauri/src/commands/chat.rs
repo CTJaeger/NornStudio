@@ -10,10 +10,13 @@
 //! the frontend never handles raw API keys in chat payloads.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, State};
+use tokio::sync::oneshot;
 
+use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
 use crate::commands::rules::{self, ChatRulesRequest};
@@ -25,13 +28,47 @@ use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 /// rounds ends with whatever text it has (runaway loops burn slots).
 const MAX_TOOL_ROUNDS: u32 = 8;
 
-/// Shared state for in-flight streams and cancellation handles.
+/// How long a command approval may sit unanswered before the turn treats it
+/// as denied. Long on purpose: the user may be reading the argv carefully.
+const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The user's answer to a command approval card.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalDecision {
+    /// Run this one command.
+    Allow,
+    /// Run this command AND remember the exact argv for this conversation.
+    Always,
+    /// Do not run it.
+    Deny,
+}
+
+/// approval id -> (argv, reply channel). The tool loop parks on the
+/// receiver; `chat_tool_decision` fills the sender. Dropped senders (turn
+/// cancelled) read as "denied" — the loop never hangs on a dead turn.
+type ApprovalMap = HashMap<String, (Vec<String>, oneshot::Sender<ApprovalDecision>)>;
+
+/// Shared state for in-flight streams, cancellation handles, and the
+/// command-approval machinery (Phase 1f).
 #[derive(Default)]
 pub struct ChatState {
     /// provider id -> in-flight stream count
     inflight: Arc<Mutex<HashMap<String, u32>>>,
     /// channel -> join handle of the running stream task
     cancels: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    approvals: Arc<Mutex<ApprovalMap>>,
+    /// channel -> argv keys the user chose "always allow" for. Exact-match
+    /// only: a different argv (even one flag apart) asks again.
+    allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Monotonic source of approval ids.
+    approval_ids: Arc<AtomicU64>,
+}
+
+/// Stable identity of an argv for the "always allow" set: the JSON array
+/// string, so no argv content can forge another command's identity.
+fn argv_key(argv: &[String]) -> String {
+    serde_json::to_string(argv).unwrap_or_else(|_| argv.join("\u{1f}"))
 }
 
 /// Releases the in-flight governor slot when dropped.
@@ -100,12 +137,17 @@ fn short_detail(text: &str) -> String {
 ///
 /// `workspace_root` enables the workspace file tools (read/write/list inside
 /// the opened folder); `web_tools` (Phase 1d) enables the web_search/web_fetch
-/// tools regardless of the workspace. Both feed the same tool loop; Gemini has
-/// no tool wire shape yet, so it always answers in plain text. `web_tools`
-/// fails CLOSED: the frontend computes the policy (per-conversation toggle +
-/// settings opt-out, default on) and sends it explicitly — an absent flag
-/// means no web tools, never "guess the user's intent".
-// Nine parameters, but each IS one field of the IPC wire contract — grouping
+/// tools regardless of the workspace; `exec_tools` (Phase 1f) enables
+/// run_command, whose cwd is the workspace root when one is open and the
+/// user's home otherwise — the approval card shows the exact cwd per command.
+/// All feed the same tool loop; Gemini has no tool wire shape yet, so it
+/// always answers in plain text. `web_tools` and `exec_tools` fail CLOSED: the
+/// frontend computes the policy (per-conversation toggle + settings opt-out,
+/// default on) and sends it explicitly — an absent flag means the tool surface
+/// is off, never "guess the user's intent". `exec_scope` is the conversation
+/// id the "always allow" set is keyed by (a stream channel is per-send, so
+/// keying on it would only suppress prompts within one turn).
+// Eleven parameters, but each IS one field of the IPC wire contract — grouping
 // them would change what the frontend sends.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -119,9 +161,14 @@ pub async fn chat_stream(
     workspace_root: Option<String>,
     skill_names: Option<Vec<String>>,
     web_tools: Option<bool>,
+    exec_tools: Option<bool>,
+    exec_scope: Option<String>,
 ) -> Result<(), String> {
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
+    let approvals = state.approvals.clone();
+    let allowed = state.allowed.clone();
+    let approval_ids = state.approval_ids.clone();
 
     // Governor: reject (with a clear message) when we already use our share.
     let cap = governor_cap(config.slots_total);
@@ -147,6 +194,15 @@ pub async fn chat_stream(
     let guard_provider = config.id.clone();
     let channel_for_map = channel.clone();
     let cancels_for_task = cancels.clone();
+    let approvals_for_exit = approvals.clone();
+    // Cloned OUTSIDE the task: the insert below still needs `channel`, and
+    // the async-move block would otherwise capture it by move.
+    let channel_for_approval = channel.clone();
+    // The "always allow" set is keyed by CONVERSATION (exec_scope), not by
+    // the per-send stream channel: a channel is a fresh UUID per send, so
+    // keying on it would only suppress prompts within one turn. Falls back
+    // to the channel when the frontend sends no scope.
+    let allow_key_for_task = exec_scope.unwrap_or_else(|| channel.clone());
     let instructions = config.instructions.clone();
     let handle = tokio::spawn(async move {
         // The guard releases the slot on every exit path, including abort:
@@ -232,7 +288,18 @@ pub async fn chat_stream(
             // turn (including tool rounds) is complete.
             let file_tools_on = workspace_root.is_some();
             let web_tools_on = web_tools.unwrap_or(false);
-            let tools_enabled = (file_tools_on || web_tools_on)
+            // run_command works with OR without an open workspace: cwd is the
+            // opened workspace root when there is one, else the user's home.
+            // A wider root than the workspace is still explicitly approved —
+            // the approval card shows the exact cwd on every command.
+            let exec_tools_on = exec_tools.unwrap_or(false);
+            let exec_cwd = workspace_root
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                });
+            let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on)
                 && matches!(
                     config.kind,
                     providers::ProviderKind::OpenAiCompat | providers::ProviderKind::Anthropic
@@ -244,6 +311,11 @@ pub async fn chat_stream(
                 .as_deref()
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default();
+            let approval_ctx = ApprovalCtx {
+                approvals: approvals.clone(),
+                allowed: allowed.clone(),
+                approval_ids: approval_ids.clone(),
+            };
             let mut history = messages;
             // Assigned on every loop iteration before any exit reads it.
             let mut usage;
@@ -255,6 +327,9 @@ pub async fn chat_stream(
                 }
                 if web_tools_on {
                     specs.extend(web::tool_specs());
+                }
+                if exec_tools_on {
+                    specs.extend(exec::tool_specs());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = providers::stream_chat(
@@ -294,6 +369,16 @@ pub async fn chat_stream(
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
                     {
                         web::execute(&call.name, &call.arguments).await
+                    } else if exec_tools_on && call.name == "run_command" {
+                        run_command_approved(
+                            &call.arguments,
+                            &exec_cwd,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
                     } else if file_tools_on {
                         file_tools::execute(&call.name, &call.arguments, &root)
                     } else {
@@ -325,9 +410,16 @@ pub async fn chat_stream(
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
         // Remove our own handle so the map does not grow one entry per turn;
-        // chat_cancel removes it earlier when aborting.
+        // chat_cancel removes it earlier when aborting. Any approval this turn
+        // left parked (task aborted while the card was open) goes with it —
+        // dropping the sender reads as "denied" on the loop side, but the map
+        // entry itself must not survive the turn.
         if let Ok(mut map) = cancels_for_task.lock() {
             map.remove(&channel_for_map);
+        }
+        if let Ok(mut map) = approvals_for_exit.lock() {
+            let prefix = format!("{channel_for_map}:");
+            map.retain(|id, _| !id.starts_with(&prefix));
         }
     });
 
@@ -335,6 +427,100 @@ pub async fn chat_stream(
         map.insert(channel, handle);
     }
     Ok(())
+}
+
+/// One run_command call: ask the user (unless this exact argv is already
+/// allowed for the conversation), then run it. The approval card pauses the
+/// whole turn — that is the point: nothing executes that the user has not
+/// seen, and a denied command never reaches the process layer.
+/// The shared approval machinery, bundled so the helper stays under the
+/// argument-count lint.
+struct ApprovalCtx {
+    approvals: Arc<Mutex<ApprovalMap>>,
+    allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    approval_ids: Arc<AtomicU64>,
+}
+
+async fn run_command_approved(
+    arguments: &str,
+    cwd: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    // + Sync: the emit closure only borrows Send+Sync captures (AppHandle +
+    // channel name), and tokio::spawn needs the whole future Send.
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let argv = exec::parse_argv(arguments)?;
+    let key = argv_key(&argv);
+    let preapproved = ctx
+        .allowed
+        .lock()
+        .map(|m| {
+            m.get(scope)
+                .is_some_and(|list| list.iter().any(|a| a == &key))
+        })
+        .unwrap_or(false);
+    if !preapproved {
+        // The id keeps the CHANNEL prefix (not the scope): chat_cancel and
+        // the task-exit cleanup purge a turn's parked approvals by that
+        // prefix, and a scope (conversation id) must survive the turn.
+        let id = format!(
+            "{channel}:{}",
+            ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
+        );
+        let (tx, rx) = oneshot::channel();
+        ctx.approvals
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?
+            .insert(id.clone(), (argv.clone(), tx));
+        emit(ChatEvent::ApprovalRequest {
+            id: id.clone(),
+            argv: argv.clone(),
+            cwd: cwd.display().to_string(),
+        });
+        let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+            Ok(Ok(d)) => d,
+            // Timed out, or the turn was cancelled (sender dropped): deny.
+            _ => ApprovalDecision::Deny,
+        };
+        if let Ok(mut map) = ctx.approvals.lock() {
+            map.remove(&id);
+        }
+        match decision {
+            ApprovalDecision::Deny => return Err("the user denied this command".to_string()),
+            ApprovalDecision::Allow => {}
+            ApprovalDecision::Always => {
+                if let Ok(mut map) = ctx.allowed.lock() {
+                    map.entry(scope.to_string()).or_default().push(key);
+                }
+            }
+        }
+    }
+    exec::run(&argv, cwd).await
+}
+
+/// Delivers the user's answer to a parked command approval. `always` also
+/// remembers the exact argv for this conversation (the Rust side knows the
+/// argv — the frontend never echoes it back).
+#[tauri::command]
+pub fn chat_tool_decision(
+    state: State<'_, ChatState>,
+    id: String,
+    decision: ApprovalDecision,
+) -> Result<(), String> {
+    let entry = state
+        .approvals
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .remove(&id);
+    match entry {
+        Some((_, tx)) => {
+            let _ = tx.send(decision);
+            Ok(())
+        }
+        None => Err("no such pending approval (already answered or timed out)".to_string()),
+    }
 }
 
 /// Aborts a running stream; the frontend shows the partial text as final.
@@ -347,6 +533,11 @@ pub fn chat_cancel(state: State<'_, ChatState>, channel: String) -> Result<(), S
         .remove(&channel);
     if let Some(handle) = handle {
         handle.abort();
+    }
+    // Parked approvals for this channel die with the turn.
+    if let Ok(mut map) = state.approvals.lock() {
+        let prefix = format!("{channel}:");
+        map.retain(|id, _| !id.starts_with(&prefix));
     }
     Ok(())
 }

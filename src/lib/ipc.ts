@@ -143,6 +143,9 @@ export type ChatEvent =
 	| { type: 'delta'; text: string }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string }
+	/** The model wants to run a command; the turn is parked until the user
+	 *  answers through `chatToolDecision` (Phase 1f). */
+	| { type: 'approval_request'; id: string; argv: string[]; cwd: string }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
 
@@ -213,7 +216,11 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  `webTools` (Phase 1d) enables the web_search/web_fetch tools for the turn:
  *  the frontend computes it from the per-conversation toggle AND the global
  *  Settings opt-out (default on). Rust fails closed — false sends no web
- *  tools. */
+ *  tools. `execTools` (Phase 1f) does the same for run_command, which Rust
+ *  additionally requires a workspace for (the command's cwd IS the workspace
+ *  root); every command still waits for the user's approval card.
+ *  `execScope` is the conversation id the Rust side keys its "always allow"
+ *  argv set by (per-send stream channels would only suppress one turn). */
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
@@ -221,7 +228,9 @@ export function chatStream(
 	rules: ChatRulesRequest | null,
 	workspaceRoot: string | null,
 	skillNames: string[] | null,
-	webTools: boolean
+	webTools: boolean,
+	execTools: boolean,
+	execScope: string | null
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -230,13 +239,25 @@ export function chatStream(
 		rules,
 		workspaceRoot,
 		skillNames,
-		webTools
+		webTools,
+		execTools,
+		execScope
 	});
 }
 
 /** Aborts the running stream for a channel; partial text stays as final. */
 export function chatCancel(channel: string): Promise<void> {
 	return invoke<void>('chat_cancel', { channel });
+}
+
+/** The user's answer to a parked command approval (Phase 1f). `always`
+ *  remembers the exact argv for the conversation — Rust knows the argv, so
+ *  only the decision travels back. */
+export function chatToolDecision(
+	id: string,
+	decision: 'allow' | 'always' | 'deny'
+): Promise<void> {
+	return invoke<void>('chat_tool_decision', { id, decision });
 }
 
 /** Watches the opened workspace recursively; filesystem changes arrive as
