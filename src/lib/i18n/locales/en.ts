@@ -84,6 +84,8 @@ export default {
 	'git.issueCommented': 'Comment posted',
 	'git.commitComments': 'Comments',
 	'git.commitCommentsEmpty': 'No comments on this commit.',
+	'git.commitCommentsUnpushed':
+		'This commit is not on GitHub yet — comments become available after the push.',
 	'git.commentsCount': '{n} comments',
 	'github.title': 'GitHub',
 	'github.connectHint':

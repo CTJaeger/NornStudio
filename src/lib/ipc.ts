@@ -915,6 +915,9 @@ export interface GitCommitInfo {
 	parents: string[];
 	/** Local branch names, tag names and the HEAD marker on this commit. */
 	refs: string[];
+	/** A remote-tracking ref reaches this commit — GitHub-side state (review
+	 *  comments) only exists once the commit is pushed. */
+	pushed: boolean;
 }
 
 export interface GitLogPage {

@@ -9,9 +9,9 @@
 //! and the lists are capped with a `truncated`/`has_more` flag so a monorepo
 //! can never force a huge allocation into one IPC call.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use git2::{Delta, ObjectType, Repository, Sort};
+use git2::{BranchType, Delta, ObjectType, Repository, Sort};
 
 use crate::commands::fs::validate_path;
 
@@ -40,6 +40,10 @@ pub struct GitCommitInfo {
     /// the HEAD marker. Remote refs stay out — the graph is about local
     /// history, and remote names would make every fetch repaint the lanes.
     pub refs: Vec<String>,
+    /// True when a local remote-tracking ref (refs/remotes/*) reaches this
+    /// commit, i.e. the commit is on the remote as of the last fetch/push.
+    /// GitHub-side state (review comments) only exists for pushed commits.
+    pub pushed: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -86,7 +90,10 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     {
         map.entry(commit.id()).or_default().push("HEAD".to_string());
     }
-    if let Ok(branches) = repo.branches(None) {
+    // Local branches only: remote-tracking names are not decoration (the
+    // docs above promise it, and a pushed branch would otherwise repaint
+    // every row's chips after a fetch).
+    if let Ok(branches) = repo.branches(Some(BranchType::Local)) {
         for entry in branches {
             let Ok((branch, _kind)) = entry else { continue };
             let Ok(Some(name)) = branch.name() else {
@@ -113,7 +120,25 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     map
 }
 
-fn commit_info(commit: &git2::Commit<'_>, refs: Option<&Vec<String>>) -> GitCommitInfo {
+/// Every commit a local remote-tracking ref reaches — the local knowledge of
+/// "is this on the remote", without touching the network.
+fn remote_reachable(repo: &Repository) -> HashSet<git2::Oid> {
+    let mut set = HashSet::new();
+    if let Ok(mut walk) = repo.revwalk()
+        && walk.push_glob("refs/remotes/*").is_ok()
+    {
+        for oid in walk.flatten() {
+            set.insert(oid);
+        }
+    }
+    set
+}
+
+fn commit_info(
+    commit: &git2::Commit<'_>,
+    refs: Option<&Vec<String>>,
+    pushed: bool,
+) -> GitCommitInfo {
     // message_bytes + lossy decode: one invalid byte in a commit message must
     // not fail the whole page.
     let message = String::from_utf8_lossy(commit.message_bytes()).into_owned();
@@ -131,6 +156,7 @@ fn commit_info(commit: &git2::Commit<'_>, refs: Option<&Vec<String>>) -> GitComm
         time: commit.time().seconds(),
         parents: commit.parent_ids().map(|p| p.to_string()).collect(),
         refs: refs.cloned().unwrap_or_default(),
+        pushed,
     }
 }
 
@@ -153,6 +179,7 @@ fn log_blocking(raw: &str, skip: usize) -> Result<GitLogPage, String> {
     let _ = walk.push_head();
 
     let refs = decorate_refs(&repo);
+    let pushed = remote_reachable(&repo);
     let mut commits = Vec::new();
     let mut seen = 0usize;
     let mut has_more = false;
@@ -171,7 +198,7 @@ fn log_blocking(raw: &str, skip: usize) -> Result<GitLogPage, String> {
         let commit = repo
             .find_commit(oid)
             .map_err(|e| format!("reading a commit failed: {e}"))?;
-        commits.push(commit_info(&commit, refs.get(&oid)));
+        commits.push(commit_info(&commit, refs.get(&oid), pushed.contains(&oid)));
         seen += 1;
     }
     Ok(GitLogPage { commits, has_more })
@@ -386,6 +413,26 @@ mod tests {
         assert_eq!(merge_info.summary, "merge feature");
         // The author identity comes from the commit, not the machine config.
         assert_eq!(merge_info.author, "Test");
+        // Nothing is pushed while no remote-tracking ref exists…
+        assert!(page.commits.iter().all(|c| !c.pushed));
+        // …and a remote ref on the second commit marks exactly its ancestry
+        // pushed: the merge (which continues past it) and the feature tip are
+        // not. The remote name is still no decoration.
+        repo.reference("refs/remotes/origin/main", c2, true, "")
+            .unwrap();
+        let with_remote = log_blocking(&root_str(&root), 0).unwrap();
+        let row = |oid: git2::Oid| {
+            with_remote
+                .commits
+                .iter()
+                .find(|c| c.oid == oid.to_string())
+                .unwrap()
+        };
+        assert!(row(c2).pushed);
+        assert!(row(c1).pushed);
+        assert!(!row(merge).pushed);
+        assert!(!row(c3).pushed);
+        assert!(!row(merge).refs.iter().any(|r| r.contains("origin")));
 
         // Paging: skipping the merge yields the rest; has_more stays false
         // because the walk ends inside the page.

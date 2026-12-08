@@ -146,7 +146,11 @@ function formatDate(time: number): string {
 	});
 }
 
-async function refresh(): Promise<void> {
+/** `keepSelection` reloads in place (a new commit or a checkout landed on the
+ *  same repository): the chosen commit, its file list and its cached comments
+ *  survive as long as the commit still exists. A repository switch passes
+ *  false — everything above belongs to the old history. */
+async function refresh(keepSelection = false): Promise<void> {
 	error = null;
 	const path = repoPath;
 	if (!path) {
@@ -164,11 +168,14 @@ async function refresh(): Promise<void> {
 		commits = page.commits;
 		hasMore = page.has_more;
 		tags = await gitTagList(path);
-		selected = null;
-		files = null;
-		// Comments belong to the previous repository's shas.
-		commentCache = {};
-		commentsFailure = null;
+		const keep = keepSelection && selected !== null && commits.some((c) => c.oid === selected);
+		if (!keep) {
+			selected = null;
+			files = null;
+			// Comments belong to the previous repository's shas.
+			commentCache = {};
+			commentsFailure = null;
+		}
 	} catch (err) {
 		error = String(err);
 	} finally {
@@ -210,9 +217,11 @@ async function selectCommit(oid: string): Promise<void> {
 }
 
 /** One lazy fetch per sha: the cache hit returns immediately, so scrolling
- *  back to a commit never re-queries GitHub. */
+ *  back to a commit never re-queries GitHub. Unpushed commits are skipped —
+ *  GitHub holds no state for them and the endpoint would only 404. */
 async function loadComments(oid: string): Promise<void> {
 	if (!origin || !connected || !ghOwner || !ghRepo) return;
+	if (!commits.some((c) => c.oid === oid && c.pushed)) return;
 	if (commentCache[oid]) return;
 	const token = ++commentsToken;
 	commentsLoading = true;
@@ -248,6 +257,22 @@ $effect(() => {
 		// A file fetch started for the old repository must not land in the new.
 		filesToken++;
 	};
+});
+
+// …and follows the history inside it: commits, checkouts and pulls change the
+// head the git store reports, so the list reloads in place instead of showing
+// a graph that is missing the commits just made.
+let historyKey = '';
+$effect(() => {
+	const st = git.status;
+	const root = st?.repo_root ?? '';
+	const key = `${root}|${st?.branch ?? ''}|${st?.head_short ?? ''}`;
+	if (historyKey === key) return;
+	const prevRoot = historyKey.split('|')[0];
+	historyKey = key;
+	// No repo yet, or a different one: the repo effect owns (the first) load.
+	if (!root || prevRoot !== root) return;
+	void refresh(true);
 });
 </script>
 
@@ -379,7 +404,11 @@ $effect(() => {
 			{/if}
 			{#if origin && connected}
 				<h3>{t('git.commitComments')}</h3>
-				{#if commentsFailure?.code === 'auth'}
+				{#if !selectedCommit.pushed}
+					<!-- GitHub holds no state for an unpushed commit; asking
+					     would only 404, so say what is true instead. -->
+					<p class="hint">{t('git.commitCommentsUnpushed')}</p>
+				{:else if commentsFailure?.code === 'auth'}
 					<p class="hint">{t('git.ghAuthRejected')}</p>
 				{:else if commentsFailure?.code === 'rate'}
 					<p class="hint">{t('git.ghRateLimited')}</p>
