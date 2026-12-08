@@ -74,7 +74,14 @@ pub fn run() {
             commands::scm::git_push,
             commands::history::git_log,
             commands::history::git_commit_files,
-            commands::history::git_tag_list
+            commands::history::git_tag_list,
+            commands::github::github_pr_list,
+            commands::github::github_pr_create,
+            commands::github::github_issue_list,
+            commands::github::github_issue_comment,
+            commands::github::github_commit_comments,
+            commands::github::github_rate_limit,
+            commands::github::github_repo_origin
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

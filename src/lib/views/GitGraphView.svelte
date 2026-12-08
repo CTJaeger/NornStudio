@@ -4,7 +4,9 @@
  * virtualized rows (a monorepo page is 500 commits and the list grows by
  * scrolling), an SVG overlay for bubbles and merge curves, and a detail pane
  * with the message, the changed files (lazy, cached per selection) and the
- * tags on the selected commit. Registered as module `core.git`.
+ * tags on the selected commit. Phase 2e adds the GitHub review comments of
+ * the selected commit (lazy per sha, cached) and a chip with the count on
+ * rows whose comments are already known. Rendered by RepositoryView.
  *
  * The lane geometry itself lives in lib/git/lanes.ts (pure, fixture-tested);
  * this file only turns a layout into pixels.
@@ -13,14 +15,35 @@ import {
 	gitLog,
 	gitCommitFiles,
 	gitTagList,
+	githubCommitComments,
+	asGithubFailure,
 	type GitCommitInfo,
 	type GitCommitFile,
-	type GitTagInfo
+	type GitTagInfo,
+	type GithubComment,
+	type GithubApiFailure
 } from '../ipc';
 import { git } from '../stores/git.svelte';
 import { computeLanes, type LaneEdge } from '../git/lanes';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
+
+// The GitHub extras (comment chips, the comment list) only appear when the
+// repository has a GitHub origin and a token is connected; the page passes
+// them down, defaults keep the graph usable without them.
+let {
+	origin = null,
+	connected = false,
+	baseUrl = 'https://github.com'
+}: {
+	origin: string | null;
+	connected: boolean;
+	baseUrl: string;
+} = $props();
+// Derived, not captured: the origin prop changes with the open repository.
+const ghParts = $derived((origin ?? '').split('/'));
+const ghOwner = $derived(ghParts[0] ?? '');
+const ghRepo = $derived(ghParts[1] ?? '');
 
 /** Fixed row height and lane pitch: virtualization needs a stable row size
  *  to map scroll offset → visible window. */
@@ -54,6 +77,14 @@ let scrollTop = $state(0);
 let viewHeight = $state(600);
 /** Guards against a slow file fetch landing after a newer selection. */
 let filesToken = 0;
+
+/** GitHub review comments per commit sha — fetched lazily on selection and
+ *  kept for the session, so re-selecting a commit costs no request and a row
+ *  chip can show the count once it is known. */
+let commentCache = $state<Record<string, GithubComment[]>>({});
+let commentsLoading = $state(false);
+let commentsFailure = $state<GithubApiFailure | null>(null);
+let commentsToken = 0;
 
 /** The graph follows the repository, which may be an ancestor of the
  *  workspace folder — repo_root is the only correct path. */
@@ -124,6 +155,7 @@ async function refresh(): Promise<void> {
 		tags = [];
 		selected = null;
 		files = null;
+		commentCache = {};
 		return;
 	}
 	loading = true;
@@ -134,6 +166,9 @@ async function refresh(): Promise<void> {
 		tags = await gitTagList(path);
 		selected = null;
 		files = null;
+		// Comments belong to the previous repository's shas.
+		commentCache = {};
+		commentsFailure = null;
 	} catch (err) {
 		error = String(err);
 	} finally {
@@ -170,6 +205,27 @@ async function selectCommit(oid: string): Promise<void> {
 		if (token === filesToken) error = String(err);
 	} finally {
 		if (token === filesToken) filesBusy = false;
+	}
+	void loadComments(oid);
+}
+
+/** One lazy fetch per sha: the cache hit returns immediately, so scrolling
+ *  back to a commit never re-queries GitHub. */
+async function loadComments(oid: string): Promise<void> {
+	if (!origin || !connected || !ghOwner || !ghRepo) return;
+	if (commentCache[oid]) return;
+	const token = ++commentsToken;
+	commentsLoading = true;
+	commentsFailure = null;
+	try {
+		const result = await githubCommitComments(baseUrl, ghOwner, ghRepo, oid);
+		if (token === commentsToken) {
+			commentCache = { ...commentCache, [oid]: result };
+		}
+	} catch (err) {
+		if (token === commentsToken) commentsFailure = asGithubFailure(err);
+	} finally {
+		if (token === commentsToken) commentsLoading = false;
 	}
 }
 
@@ -252,6 +308,17 @@ $effect(() => {
 									{/each}
 								</span>
 							{/if}
+							{#if (commentCache[commit.oid]?.length ?? 0) > 0}
+								<span
+									class="chip"
+									title={t('git.commentsCount').replace(
+										'{n}',
+										String(commentCache[commit.oid]?.length ?? 0)
+									)}
+								>
+									💬 {commentCache[commit.oid]?.length ?? 0}
+								</span>
+							{/if}
 							<span class="meta author">{commit.author}</span>
 							<span class="meta date">{formatDate(commit.time)}</span>
 							<span class="meta sha">{commit.oid.slice(0, 7)}</span>
@@ -309,6 +376,31 @@ $effect(() => {
 						</li>
 					{/each}
 				</ul>
+			{/if}
+			{#if origin && connected}
+				<h3>{t('git.commitComments')}</h3>
+				{#if commentsFailure?.code === 'auth'}
+					<p class="hint">{t('git.ghAuthRejected')}</p>
+				{:else if commentsFailure?.code === 'rate'}
+					<p class="hint">{t('git.ghRateLimited')}</p>
+				{:else if commentsFailure}
+					<p class="error">{commentsFailure.message}</p>
+				{:else if commentsLoading}
+					<p class="hint">{t('git.graphLoading')}</p>
+				{:else if (commentCache[selectedCommit.oid]?.length ?? 0) > 0}
+					<ul class="comment-list">
+						{#each commentCache[selectedCommit.oid] ?? [] as c (c.id)}
+							<li>
+								<span class="comment-meta">
+									{c.author} · {c.created_at.slice(0, 10)}
+								</span>
+								<p class="comment-body">{c.body}</p>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="hint">{t('git.commitCommentsEmpty')}</p>
+				{/if}
 			{/if}
 		{:else}
 			<p class="hint">{t('git.graphSelectHint')}</p>
@@ -506,5 +598,22 @@ $effect(() => {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.comment-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.comment-meta {
+		color: var(--fg-muted);
+		font-size: 11px;
+	}
+	.comment-body {
+		margin: 2px 0 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 </style>

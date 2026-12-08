@@ -656,6 +656,138 @@ export function gitClone(baseUrl: string, url: string, target: string): Promise<
 	return invoke<string>('git_clone', { baseUrl, url, target });
 }
 
+// -- GitHub REST: PRs, issues, comments (Phase 2e) ----------------------------
+
+/** Stable failure codes the REST commands reject with. The UI maps them to a
+ *  reconnect prompt (`auth`), a "not available" state (`rate`) or a plain
+ *  error — never retries in a loop. */
+export interface GithubApiFailure {
+	code: 'input' | 'auth' | 'rate' | 'http' | 'network';
+	message: string;
+}
+
+/** Normalizes whatever `invoke` rejected with into a GithubApiFailure. */
+export function asGithubFailure(err: unknown): GithubApiFailure {
+	if (
+		typeof err === 'object' &&
+		err !== null &&
+		'code' in err &&
+		'message' in err &&
+		typeof (err as GithubApiFailure).code === 'string'
+	) {
+		return err as GithubApiFailure;
+	}
+	return { code: 'network', message: String(err) };
+}
+
+export interface GithubPull {
+	number: number;
+	title: string;
+	state: string;
+	author: string;
+	head: string;
+	base: string;
+	html_url: string;
+}
+
+export interface GithubIssue {
+	number: number;
+	title: string;
+	state: string;
+	author: string;
+	comments: number;
+}
+
+export interface GithubComment {
+	id: number;
+	author: string;
+	created_at: string;
+	body: string;
+}
+
+export interface GithubRateLimit {
+	limit: number;
+	remaining: number;
+	/** Unix seconds when the core quota resets. */
+	reset: number;
+}
+
+export function githubPrList(
+	baseUrl: string,
+	owner: string,
+	repo: string
+): Promise<GithubPull[]> {
+	return invoke<GithubPull[]>('github_pr_list', { baseUrl, owner, repo });
+}
+
+export function githubPrCreate(
+	baseUrl: string,
+	owner: string,
+	repo: string,
+	title: string,
+	body: string,
+	head: string,
+	baseBranch: string
+): Promise<GithubPull> {
+	return invoke<GithubPull>('github_pr_create', {
+		baseUrl,
+		owner,
+		repo,
+		title,
+		body,
+		head,
+		baseBranch
+	});
+}
+
+export function githubIssueList(
+	baseUrl: string,
+	owner: string,
+	repo: string
+): Promise<GithubIssue[]> {
+	return invoke<GithubIssue[]>('github_issue_list', { baseUrl, owner, repo });
+}
+
+export function githubIssueComment(
+	baseUrl: string,
+	owner: string,
+	repo: string,
+	number: number,
+	body: string
+): Promise<GithubComment> {
+	return invoke<GithubComment>('github_issue_comment', {
+		baseUrl,
+		owner,
+		repo,
+		number,
+		body
+	});
+}
+
+export function githubCommitComments(
+	baseUrl: string,
+	owner: string,
+	repo: string,
+	sha: string
+): Promise<GithubComment[]> {
+	return invoke<GithubComment[]>('github_commit_comments', {
+		baseUrl,
+		owner,
+		repo,
+		sha
+	});
+}
+
+export function githubRateLimit(baseUrl: string): Promise<GithubRateLimit> {
+	return invoke<GithubRateLimit>('github_rate_limit', { baseUrl });
+}
+
+/** `owner/repo` of the open workspace repo's origin remote; null when the
+ *  origin is not a GitHub-style path. */
+export function githubRepoOrigin(path: string): Promise<string | null> {
+	return invoke<string | null>('github_repo_origin', { path });
+}
+
 // -- Source control (Phase 2c) -----------------------------------------------
 
 /** Worktree-vs-HEAD diff for one file; past the backend cap the remainder is

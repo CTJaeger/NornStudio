@@ -428,11 +428,23 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       HEAD so side branches render as lanes.
 
 ### 2e — PRs + issues via REST, comments on the graph · 0.15.0
-- [ ] `github_pr_list/create`, `github_issue_list/comment`,
+- [x] `github_pr_list/create`, `github_issue_list/comment`,
       `github_commit_comments(sha)`, `github_rate_limit`; per-endpoint byte
       caps; 401/403 → stable re-auth error (no retry loops)
-- [ ] PR/issue lists + PR-create card; graph comment chips lazy-fetch and
+- [x] PR/issue lists + PR-create card; graph comment chips lazy-fetch and
       cache per SHA; "not available" states on rate limit
+
+      Deviations: the failure shape is a structured `GithubApiFailure` with a
+      stable code (input|auth|rate|http|network) instead of a bare string —
+      the UI maps codes to states and never retries in a loop; a 403 is only
+      a re-auth error when GitHub's own body does not say "rate limit" (the
+      body is kept, capped, for that check); the Repository page became tabs
+      (Graph | Pull requests | Issues) so the graph keeps its module entry;
+      owner/repo resolve backend-side from the origin remote
+      (`github_repo_origin`) and the graph hides its GitHub extras without
+      one; the comment chip shows only once a sha's comments are cached
+      (lazy per selection — no request per visible row); comment bodies are
+      display-capped at 2000 chars and lists at 50 rows.
 
 ### 2f — Correctness + security review pass · 0.16.0
 - [ ] Specialist review of every git/credential path (vault interactions,

@@ -230,29 +230,38 @@ async fn api_get(
     base: &reqwest::Url,
     path_query: &str,
 ) -> Result<serde_json::Value, ApiError> {
+    api_request(token, base, path_query, None, MAX_BODY_BYTES).await
+}
+
+/// The shared request path: bearer header, no redirects, capped body read and
+/// the status mapping every command relies on. `body` turns it into a POST.
+async fn api_request(
+    token: &str,
+    base: &reqwest::Url,
+    path_query: &str,
+    body: Option<&serde_json::Value>,
+    cap: usize,
+) -> Result<serde_json::Value, ApiError> {
     let url = format!("{}{}", api_root(base), path_query);
-    let resp = client()
-        .map_err(|e| ApiError {
-            status: None,
-            msg: e,
-        })?
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|e| ApiError {
-            status: None,
-            // The URL carries no credential (bearer is a header), so quoting
-            // the failing request is safe.
-            msg: format!("the request to {url} failed: {e}"),
-        })?;
+    let client = client().map_err(|e| ApiError {
+        status: None,
+        msg: e,
+    })?;
+    let req = match body {
+        Some(b) => client.post(&url).json(b),
+        None => client.get(&url),
+    };
+    let resp = req.bearer_auth(token).send().await.map_err(|e| ApiError {
+        status: None,
+        // The URL carries no credential (bearer is a header), so quoting
+        // the failing request is safe.
+        msg: format!("the request to {url} failed: {e}"),
+    })?;
     let status = resp.status().as_u16();
-    let body = read_body_capped(resp, MAX_BODY_BYTES)
-        .await
-        .map_err(|e| ApiError {
-            status: None,
-            msg: e,
-        })?;
+    let body = read_body_capped(resp, cap).await.map_err(|e| ApiError {
+        status: None,
+        msg: e,
+    })?;
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| ApiError {
         status: Some(status),
         msg: format!("the API returned a non-JSON response (HTTP {status})"),
@@ -263,10 +272,27 @@ async fn api_get(
             status: Some(status),
             msg: "GitHub rejected the token (401) — check that it is valid and carries the scopes this feature needs".to_string(),
         }),
-        403 | 429 => Err(ApiError {
-            status: Some(status),
-            msg: "the API rate limit is exhausted — wait for the reset and try again".to_string(),
-        }),
+        403 | 429 => {
+            // GitHub's own error body says whether this is a rate limit or a
+            // scope/permission refusal; keep it (capped) so map_failure can
+            // tell them apart. It never contains the bearer token.
+            let detail = value
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            let msg = if detail.to_ascii_lowercase().contains("rate limit") {
+                "the API rate limit is exhausted — wait for the reset and try again".to_string()
+            } else {
+                format!("the API refused the request (HTTP {status}): {detail}")
+            };
+            Err(ApiError {
+                status: Some(status),
+                msg,
+            })
+        }
         other => Err(ApiError {
             status: Some(other),
             msg: format!("the API returned HTTP {other}"),
@@ -508,6 +534,454 @@ pub async fn git_clone(
         .map_err(|e| format!("clone task failed: {e}"))??;
     Ok(out)
 }
+// -- Phase 2e: pull requests, issues, comments, rate limit ------------------
+
+/// One page of a list endpoint; the ROADMAP caps every list at 50 rows and
+/// every body read per endpoint, so a huge repo can never flood the IPC bus.
+const MAX_LIST_ITEMS: usize = 50;
+const MAX_LIST_BYTES: usize = 512 * 1024;
+const MAX_OBJECT_BYTES: usize = 64 * 1024;
+const MAX_RATE_BYTES: usize = 16 * 1024;
+const MAX_TITLE_CHARS: usize = 256;
+const MAX_BODY_CHARS: usize = 64 * 1024;
+const MAX_COMMENT_DISPLAY_CHARS: usize = 2000;
+
+/// Machine-readable failure for the REST commands: the UI maps the code to a
+/// reconnect prompt (`auth`), a "not available" state (`rate`), or a plain
+/// error — and never retries in a loop (ROADMAP 2e).
+#[derive(serde::Serialize)]
+pub struct GithubApiFailure {
+    /// input | auth | rate | http | network
+    pub code: &'static str,
+    pub message: String,
+}
+
+fn map_failure(e: ApiError) -> GithubApiFailure {
+    // 403 carries both meanings: a rate-limit message is a rate failure, any
+    // other 403 is the token lacking scopes or rights.
+    let code = match e.status {
+        Some(401) => "auth",
+        Some(403) if e.msg.to_ascii_lowercase().contains("rate limit") => "rate",
+        Some(403) => "auth",
+        Some(429) => "rate",
+        Some(_) => "http",
+        None => "network",
+    };
+    GithubApiFailure {
+        code,
+        message: e.msg,
+    }
+}
+
+fn input_failure(msg: String) -> GithubApiFailure {
+    GithubApiFailure {
+        code: "input",
+        message: msg,
+    }
+}
+
+/// owner/repo go into the URL path: only the charset GitHub itself uses for
+/// these names, so a crafted value can never inject path segments or queries.
+fn validate_slug(raw: &str, what: &str) -> Result<String, String> {
+    let ok = !raw.is_empty()
+        && raw.len() <= 100
+        // ".." and "." pass the charset but are path syntax, never names.
+        && !raw.chars().all(|c| c == '.')
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+    if ok {
+        Ok(raw.to_string())
+    } else {
+        Err(format!(
+            "invalid {what} name — expected letters, digits, '-', '.' or '_'"
+        ))
+    }
+}
+
+/// Branch names (PR head/base) may contain slashes but nothing else exotic.
+fn validate_branch(raw: &str) -> Result<String, String> {
+    let b = raw.trim();
+    let ok = !b.is_empty()
+        && b.len() <= 200
+        && !b.starts_with('/')
+        && !b.ends_with('/')
+        && !b.contains("..")
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '/' | '+'));
+    if ok {
+        Ok(b.to_string())
+    } else {
+        Err("invalid branch name".to_string())
+    }
+}
+
+fn validate_sha(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.len() != 40 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("`{s}` is not a full 40-hex commit sha"));
+    }
+    Ok(s.to_ascii_lowercase())
+}
+
+fn validate_text(raw: &str, max: usize, what: &str) -> Result<String, String> {
+    if raw.chars().count() > max {
+        return Err(format!("{what} is longer than {max} characters"));
+    }
+    Ok(raw.to_string())
+}
+
+async fn read_token(app: &tauri::AppHandle) -> Result<String, GithubApiFailure> {
+    keys::read_secret(app, TOKEN_PROVIDER)
+        .await
+        .map_err(input_failure)?
+        .ok_or_else(|| input_failure("no GitHub token is stored — connect first".to_string()))
+}
+
+#[derive(serde::Serialize)]
+pub struct GithubPull {
+    pub number: i64,
+    pub title: String,
+    /// open | closed
+    pub state: String,
+    pub author: String,
+    pub head: String,
+    pub base: String,
+    pub html_url: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct GithubIssue {
+    pub number: i64,
+    pub title: String,
+    pub state: String,
+    pub author: String,
+    pub comments: i64,
+}
+
+#[derive(serde::Serialize)]
+pub struct GithubComment {
+    pub id: i64,
+    pub author: String,
+    pub created_at: String,
+    pub body: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct GithubRateLimit {
+    pub limit: i64,
+    pub remaining: i64,
+    /// Unix seconds when the core quota resets.
+    pub reset: i64,
+}
+
+fn jstr(v: &serde_json::Value, key: &str, max: usize) -> String {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+fn parse_pull(v: &serde_json::Value) -> GithubPull {
+    GithubPull {
+        number: v.get("number").and_then(|n| n.as_i64()).unwrap_or(0),
+        title: jstr(v, "title", MAX_TITLE_CHARS),
+        state: jstr(v, "state", 16),
+        author: jstr(v.get("user").unwrap_or(v), "login", 100),
+        head: jstr(v.get("head").unwrap_or(v), "ref", 200),
+        base: jstr(v.get("base").unwrap_or(v), "ref", 200),
+        html_url: jstr(v, "html_url", 500),
+    }
+}
+
+fn parse_issue(v: &serde_json::Value) -> GithubIssue {
+    GithubIssue {
+        number: v.get("number").and_then(|n| n.as_i64()).unwrap_or(0),
+        title: jstr(v, "title", MAX_TITLE_CHARS),
+        state: jstr(v, "state", 16),
+        author: jstr(v.get("user").unwrap_or(v), "login", 100),
+        comments: v.get("comments").and_then(|n| n.as_i64()).unwrap_or(0),
+    }
+}
+
+fn parse_comment(v: &serde_json::Value) -> GithubComment {
+    GithubComment {
+        id: v.get("id").and_then(|n| n.as_i64()).unwrap_or(0),
+        author: jstr(v.get("user").unwrap_or(v), "login", 100),
+        created_at: jstr(v, "created_at", 40),
+        body: jstr(v, "body", MAX_COMMENT_DISPLAY_CHARS),
+    }
+}
+
+/// The issues endpoint also returns pull requests; the list is issues only.
+fn split_issues(v: &serde_json::Value) -> Vec<serde_json::Value> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| item.get("pull_request").is_none())
+                .take(MAX_LIST_ITEMS)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_list<T>(v: &serde_json::Value, parse: fn(&serde_json::Value) -> T) -> Vec<T> {
+    v.as_array()
+        .map(|arr| arr.iter().take(MAX_LIST_ITEMS).map(parse).collect())
+        .unwrap_or_default()
+}
+
+fn parse_rate_limit(v: &serde_json::Value) -> GithubRateLimit {
+    let core = v.get("resources").and_then(|r| r.get("core"));
+    GithubRateLimit {
+        limit: core
+            .and_then(|c| c.get("limit"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0),
+        remaining: core
+            .and_then(|c| c.get("remaining"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0),
+        reset: core
+            .and_then(|c| c.get("reset"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0),
+    }
+}
+
+#[tauri::command]
+pub async fn github_pr_list(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+) -> Result<Vec<GithubPull>, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/pulls?state=open&per_page={MAX_LIST_ITEMS}"),
+        None,
+        MAX_LIST_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_list(&v, parse_pull))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn github_pr_create(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+    title: String,
+    body: String,
+    head: String,
+    base_branch: String,
+) -> Result<GithubPull, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let title = validate_text(&title, MAX_TITLE_CHARS, "the PR title").map_err(input_failure)?;
+    if title.trim().is_empty() {
+        return Err(input_failure("the PR title is empty".to_string()));
+    }
+    let body = validate_text(&body, MAX_BODY_CHARS, "the PR body").map_err(input_failure)?;
+    let head = validate_branch(&head).map_err(input_failure)?;
+    let base_branch = validate_branch(&base_branch).map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let payload = serde_json::json!({
+        "title": title,
+        "body": body,
+        "head": head,
+        "base": base_branch,
+    });
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/pulls"),
+        Some(&payload),
+        MAX_OBJECT_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_pull(&v))
+}
+
+#[tauri::command]
+pub async fn github_issue_list(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+) -> Result<Vec<GithubIssue>, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/issues?state=open&per_page={MAX_LIST_ITEMS}"),
+        None,
+        MAX_LIST_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(split_issues(&v).iter().map(parse_issue).collect())
+}
+
+#[tauri::command]
+pub async fn github_issue_comment(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+    number: i64,
+    body: String,
+) -> Result<GithubComment, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    if number <= 0 {
+        return Err(input_failure(
+            "the issue number must be positive".to_string(),
+        ));
+    }
+    let body = validate_text(&body, MAX_BODY_CHARS, "the comment").map_err(input_failure)?;
+    if body.trim().is_empty() {
+        return Err(input_failure("the comment is empty".to_string()));
+    }
+    let token = read_token(&app).await?;
+    let payload = serde_json::json!({ "body": body });
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/issues/{number}/comments"),
+        Some(&payload),
+        MAX_OBJECT_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_comment(&v))
+}
+
+#[tauri::command]
+pub async fn github_commit_comments(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+    sha: String,
+) -> Result<Vec<GithubComment>, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let sha = validate_sha(&sha).map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/commits/{sha}/comments?per_page={MAX_LIST_ITEMS}"),
+        None,
+        MAX_LIST_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_list(&v, parse_comment))
+}
+
+#[tauri::command]
+pub async fn github_rate_limit(
+    app: tauri::AppHandle,
+    base_url: String,
+) -> Result<GithubRateLimit, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(&token, &base, "/rate_limit", None, MAX_RATE_BYTES)
+        .await
+        .map_err(map_failure)?;
+    Ok(parse_rate_limit(&v))
+}
+
+/// The GitHub identity of the open workspace repository: origin's owner/repo,
+/// parsed from https or ssh remote URLs. None when there is no origin or it
+/// names no GitHub-style path — the graph then hides its GitHub extras.
+#[tauri::command]
+pub async fn github_repo_origin(path: String) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || origin_blocking(&path))
+        .await
+        .map_err(|e| format!("origin task failed: {e}"))?
+}
+
+fn origin_blocking(raw: &str) -> Result<Option<String>, String> {
+    let path = crate::commands::fs::validate_path(raw)?;
+    let repo = match git2::Repository::discover(&path) {
+        Ok(repo) => repo,
+        Err(_) => return Ok(None),
+    };
+    let Ok(remote) = repo.find_remote("origin") else {
+        return Ok(None);
+    };
+    let Ok(url) = remote.url() else {
+        return Ok(None);
+    };
+    Ok(parse_origin_owner_repo(url))
+}
+
+/// owner/repo from a remote URL: `https://host/owner/repo(.git)`,
+/// `git@host:owner/repo(.git)` or a bare `owner/repo`. Anything else —
+/// a foreign path, extra segments — is None rather than a guess.
+fn parse_origin_owner_repo(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let path_part = if let Some(rest) = trimmed.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        rest
+    } else if let Some((_, rest)) = trimmed.split_once(':') {
+        // git@host:owner/repo — the colon before the first slash separates
+        // host from path; anything later is not a plain path.
+        rest
+    } else {
+        trimmed
+    };
+    // Drop the host for the https/http forms; the ssh form already did.
+    let path = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        path_part.split_once('/')?.1
+    } else {
+        path_part
+    };
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    // The same charset rule the API commands enforce, so a parsed value can
+    // never smuggle path syntax into a later request.
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            // ".." and "." pass the charset but are path syntax, never names.
+            && !s.chars().all(|c| c == '.')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+    };
+    if !ok(owner) || !ok(repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +1107,128 @@ mod tests {
         )
         .unwrap_err();
         assert!(!err.contains(fake), "error must not carry the token: {err}");
+    }
+
+    #[test]
+    fn origin_owner_repo_parses_the_three_url_shapes() {
+        assert_eq!(
+            parse_origin_owner_repo("https://github.com/me/repo.git"),
+            Some("me/repo".to_string())
+        );
+        // A self-hosted GHE behind a port still names owner/repo plainly.
+        assert_eq!(
+            parse_origin_owner_repo("https://gx10:8443/me/repo.git"),
+            Some("me/repo".to_string())
+        );
+        assert_eq!(
+            parse_origin_owner_repo("git@github.com:me/repo.git"),
+            Some("me/repo".to_string())
+        );
+        assert_eq!(
+            parse_origin_owner_repo("https://github.com/me/repo"),
+            Some("me/repo".to_string())
+        );
+        assert_eq!(parse_origin_owner_repo("https://github.com/me"), None);
+        assert_eq!(
+            parse_origin_owner_repo("https://github.com/me/repo/extra"),
+            None
+        );
+        assert_eq!(parse_origin_owner_repo("../escape"), None);
+        assert_eq!(
+            parse_origin_owner_repo("https://github.com/Owner Name/repo"),
+            None
+        );
+    }
+
+    #[test]
+    fn origin_blocking_reads_the_origin_remote_of_a_real_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        // No origin yet: the graph hides its GitHub extras.
+        assert_eq!(
+            origin_blocking(&dir.path().to_string_lossy()).unwrap(),
+            None
+        );
+        repo.remote("origin", "https://github.com/maik/nornstudio.git")
+            .unwrap();
+        assert_eq!(
+            origin_blocking(&dir.path().to_string_lossy()).unwrap(),
+            Some("maik/nornstudio".to_string())
+        );
+    }
+
+    #[test]
+    fn slugs_branches_and_shas_follow_their_charsets() {
+        assert!(validate_slug("owner.name", "owner").is_ok());
+        assert!(validate_slug("a/b", "owner").is_err());
+        assert!(validate_slug("", "owner").is_err());
+        assert!(validate_slug("..", "owner").is_err());
+        assert!(validate_slug("x".repeat(101).as_str(), "owner").is_err());
+        assert!(validate_branch("feature/x1").is_ok());
+        assert!(validate_branch("main").is_ok());
+        assert!(validate_branch("..").is_err());
+        assert!(validate_branch("lead/").is_err());
+        assert!(validate_sha(&"a".repeat(40)).is_ok());
+        assert!(
+            validate_sha(&"A".repeat(40))
+                .unwrap()
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_hexdigit())
+        );
+        assert!(validate_sha("deadbeef").is_err());
+        assert!(validate_sha(&format!("z{}", "a".repeat(39))).is_err());
+        assert!(validate_text("ok", 10, "it").is_ok());
+        assert!(validate_text("x".repeat(11).as_str(), 10, "it").is_err());
+    }
+
+    #[test]
+    fn api_failures_carry_a_stable_code() {
+        let cases = [
+            (ApiError { status: Some(401), msg: String::new() }, "auth"),
+            (ApiError { status: Some(403), msg: "the API rate limit is exhausted".into() }, "rate"),
+            (ApiError { status: Some(403), msg: "the API refused the request (HTTP 403): Resource not accessible by integration".into() }, "auth"),
+            (ApiError { status: Some(429), msg: String::new() }, "rate"),
+            (ApiError { status: Some(404), msg: String::new() }, "http"),
+            (ApiError { status: None, msg: String::new() }, "network"),
+        ];
+        for (err, code) in cases {
+            assert_eq!(map_failure(err).code, code);
+        }
+    }
+
+    #[test]
+    fn rest_parsers_take_documented_fields_and_drop_pr_entries() {
+        let pull = serde_json::json!({
+            "number": 7, "title": "Add graph", "state": "open",
+            "user": {"login": "maik"}, "head": {"ref": "feature/x"}, "base": {"ref": "main"},
+            "html_url": "https://github.com/me/repo/pull/7"
+        });
+        let p = parse_pull(&pull);
+        assert_eq!(
+            (
+                p.number,
+                p.title.as_str(),
+                p.author.as_str(),
+                p.head.as_str(),
+                p.base.as_str()
+            ),
+            (7, "Add graph", "maik", "feature/x", "main")
+        );
+
+        // The issues endpoint also returns PRs; split_issues must drop them.
+        let mixed = serde_json::json!([
+            {"number": 1, "title": "issue", "state": "open", "user": {"login": "a"}, "comments": 0},
+            {"number": 2, "title": "a PR", "state": "open", "user": {"login": "a"}, "comments": 0, "pull_request": {"url": "x"}}
+        ]);
+        let issues = split_issues(&mixed);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(parse_issue(&issues[0]).number, 1);
+
+        let rate = serde_json::json!({"resources": {"core": {"limit": 5000, "remaining": 4999, "reset": 1765180800}}});
+        let r = parse_rate_limit(&rate);
+        assert_eq!((r.limit, r.remaining, r.reset), (5000, 4999, 1765180800));
+        // A missing resources block must not panic or fabricate numbers.
+        let empty = parse_rate_limit(&serde_json::json!({}));
+        assert_eq!((empty.limit, empty.remaining, empty.reset), (0, 0, 0));
     }
 }

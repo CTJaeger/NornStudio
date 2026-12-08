@@ -172,12 +172,12 @@ export const ICON_GIT = `<circle cx="6.5" cy="5" r="2.1" fill="#6c93ff" fill-opa
 registerModule({
 	id: 'core.git',
 	name: 'Repository',
-	version: '0.1.0',
+	version: '0.2.0',
 	description:
-		'Commit graph of the open repository: lanes, merge curves, refs and a detail pane with the message, changed files and tags.',
+		'Repository page: commit graph with lanes and merge curves, plus the GitHub pull requests and issues of the origin remote with comments.',
 	surface: 'main',
 	icon: ICON_GIT,
 	defaultActive: true,
 	settingsSchema: [],
-	load: async () => ({ component: (await import('../views/GitGraphView.svelte')).default })
+	load: async () => ({ component: (await import('../views/RepositoryView.svelte')).default })
 });

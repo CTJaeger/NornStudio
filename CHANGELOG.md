@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-08
+
+### Added
+
+- **GitHub pull requests and issues (Phase 2e)** — the Repository page is
+  now tabbed: Graph | Pull requests | Issues. The PR and issue tabs list the
+  open items of the workspace repo's origin remote (resolved backend-side
+  from the origin URL, GitHub-style paths only) and carry a create card for
+  new pull requests whose head branch defaults to the branch you are on;
+  issues open an inline comment box. Every list is capped (50 rows, capped
+  body reads per endpoint) and every failure maps to a stable state —
+  a rejected token asks for a reconnect, an exhausted rate limit says the
+  view is temporarily unavailable — with no retry loops.
+- **Commit comments on the graph** — selecting a commit lazily fetches its
+  GitHub review comments (cached per sha for the session) and rows show a
+  chip with the count once known.
+
 ## [0.14.0] - 2026-12-08
 
 ### Added
