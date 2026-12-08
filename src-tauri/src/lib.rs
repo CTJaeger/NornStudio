@@ -57,7 +57,13 @@ pub fn run() {
             commands::lifecycle::set_dirty_tabs,
             commands::lifecycle::close_window_confirmed,
             commands::web::open_external_url,
-            commands::git::git_status
+            commands::git::git_status,
+            commands::github::github_auth_status,
+            commands::github::github_save_token,
+            commands::github::gh_import_token,
+            commands::github::github_disconnect,
+            commands::github::github_list_repos,
+            commands::github::git_clone
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
