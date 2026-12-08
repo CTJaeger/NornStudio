@@ -706,25 +706,25 @@ function newChat(): void {
 				{/if}
 				<!-- Auto-compaction opt-out: chat state, not app settings — same
 				     reason rules are not in Settings. The threshold warnings
-				     stay in the status strip, next to the numbers they describe. -->
-				{#if chat.active}
-					<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
-						<input
-							type="checkbox"
-							checked={chat.active.autoCompact !== false}
-							onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
-						/>
-						{t('chat.status.autoCompact')}
-					</label>
-				{/if}
+				     stay in the status strip, next to the numbers they describe.
+				     Shown from the first open: with no conversation yet the
+				     toggle sets the default new chats seed from (store). -->
+				<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
+					<input
+						type="checkbox"
+						checked={chat.autoCompactOn}
+						onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
+					/>
+					{t('chat.status.autoCompact')}
+				</label>
 				<!-- Web tools (Phase 1d): per-conversation toggle, default on.
 				     Hidden when the global Settings opt-out is active — the
 				     conversation toggle can only narrow, never re-enable. -->
-				{#if chat.active && settings.webTools}
+				{#if settings.webTools}
 					<label class="auto-compact" title={t('chat.webToolsHint')}>
 						<input
 							type="checkbox"
-							checked={chat.active.webTools !== false}
+							checked={chat.webToolsOn}
 							onchange={(e) => chat.setWebTools(e.currentTarget.checked)}
 						/>
 						{t('chat.webTools')}
@@ -734,11 +734,11 @@ function newChat(): void {
 				     The global Settings opt-out still wins; every command waits
 				     for the approval card regardless of this toggle. Shown with
 				     OR without a workspace (cwd falls back to the home dir). -->
-				{#if chat.active && settings.commandTools}
+				{#if settings.commandTools}
 					<label class="auto-compact" title={t('chat.commandToolsHint')}>
 						<input
 							type="checkbox"
-							checked={chat.active.execTools !== false}
+							checked={chat.execToolsOn}
 							onchange={(e) => chat.setExecTools(e.currentTarget.checked)}
 						/>
 						{t('chat.commandTools')}

@@ -156,6 +156,14 @@ export interface Conversation {
 	lastCompactTokens?: number | null;
 }
 
+/** The three per-chat toggles as they apply before any conversation exists
+ *  (and as the seed for conversations created from here on). */
+interface NewChatPrefs {
+	autoCompact: boolean;
+	webTools: boolean;
+	execTools: boolean;
+}
+
 const PROVIDERS_KEY = 'ai-studio.providers';
 /** Provider records the loader rejected as incomplete. Quarantined instead of
  *  dropped: a load-time drop followed by any persist made the loss permanent. */
@@ -167,6 +175,9 @@ const DEFAULT_PROVIDER_KEY = 'ai-studio.chat.defaultProvider';
 /** Last open conversation — the chat reopens where it was left. */
 const ACTIVE_CONVERSATION_KEY = 'ai-studio.chat.activeConversation';
 const CONVERSATIONS_KEY = 'ai-studio.conversations';
+/** Per-chat toggles as set BEFORE any conversation exists (the composer shows
+ *  them from the first open): new conversations seed from these. */
+const NEW_CHAT_PREFS_KEY = 'ai-studio.chat.newChatPrefs';
 /** Keep the history bounded; oldest conversations are dropped first. */
 const MAX_CONVERSATIONS = 50;
 /** Rough chars-per-token estimate for the compaction hint. */
@@ -339,6 +350,25 @@ function loadList<T>(key: string, valid: (v: unknown) => v is T): T[] {
 	} catch {
 		return [];
 	}
+}
+
+/** The per-chat toggle defaults: each field must be a real boolean, anything
+ *  else falls back to "on" (the documented default of every toggle). */
+function loadNewChatPrefs(): NewChatPrefs {
+	const prefs: NewChatPrefs = { autoCompact: true, webTools: true, execTools: true };
+	if (!browser) return prefs;
+	try {
+		const raw: unknown = JSON.parse(localStorage.getItem(NEW_CHAT_PREFS_KEY) ?? 'null');
+		if (raw && typeof raw === 'object') {
+			const r = raw as Record<string, unknown>;
+			for (const k of ['autoCompact', 'webTools', 'execTools'] as const) {
+				if (typeof r[k] === 'boolean') prefs[k] = r[k] as boolean;
+			}
+		}
+	} catch {
+		// Corrupt prefs are not worth a warning: the defaults are the safe pick.
+	}
+	return prefs;
 }
 
 /** Parses a persisted JSON array WITHOUT validating entries — the caller
@@ -537,6 +567,7 @@ class ChatStore {
 			storedDefault && this.providers.some((p) => p.id === storedDefault)
 				? storedDefault
 				: null;
+		this.newChatPrefs = loadNewChatPrefs();
 		void this.refreshKeys();
 		void this.refreshStatus();
 	}
@@ -558,6 +589,10 @@ class ChatStore {
 	private persistActiveConversation(): void {
 		if (browser)
 			localStorage.setItem(ACTIVE_CONVERSATION_KEY, JSON.stringify(this.activeId));
+	}
+
+	private persistNewChatPrefs(): void {
+		if (browser) localStorage.setItem(NEW_CHAT_PREFS_KEY, JSON.stringify(this.newChatPrefs));
 	}
 
 	/** Reads a persisted string slot (stored via JSON.stringify). */
@@ -621,6 +656,13 @@ class ChatStore {
 	/** Model picked in the status strip before any conversation exists. */
 	selectedModelId = $state<string | null>(null);
 
+	/** Per-chat toggle defaults for conversations not yet created. The
+	 *  composer shows Auto-compact / Web / Cmd from the first open (before any
+	 *  conversation exists the provider picker already shows via the fallback
+	 *  chain — the toggles must not vanish there); a new conversation seeds
+	 *  from these, then the conversation's own fields take over. */
+	newChatPrefs = $state<NewChatPrefs>({ autoCompact: true, webTools: true, execTools: true });
+
 	/** Model the next turn uses: conversation override, then the strip pick
 	 *  (only when it belongs to the active provider), then the provider's
 	 *  primary model. */
@@ -670,12 +712,17 @@ class ChatStore {
 	}
 
 	/** Per-conversation auto-compaction toggle (status strip). Opting out only
-	 *  silences compaction for THIS conversation — the record is untouched. */
+	 *  silences compaction for THIS conversation — the record is untouched.
+	 *  Without an open conversation the pick becomes the default new chats
+	 *  seed from (the composer shows the toggle from the first open). */
 	setAutoCompact(on: boolean): void {
 		const conv = this.active;
 		if (conv) {
 			conv.autoCompact = on;
 			this.persistConversations();
+		} else {
+			this.newChatPrefs = { ...this.newChatPrefs, autoCompact: on };
+			this.persistNewChatPrefs();
 		}
 	}
 
@@ -686,6 +733,9 @@ class ChatStore {
 		if (conv) {
 			conv.webTools = on;
 			this.persistConversations();
+		} else {
+			this.newChatPrefs = { ...this.newChatPrefs, webTools: on };
+			this.persistNewChatPrefs();
 		}
 	}
 
@@ -696,6 +746,9 @@ class ChatStore {
 		if (conv) {
 			conv.execTools = on;
 			this.persistConversations();
+		} else {
+			this.newChatPrefs = { ...this.newChatPrefs, execTools: on };
+			this.persistNewChatPrefs();
 		}
 	}
 
@@ -807,6 +860,22 @@ class ChatStore {
 		return this.conversations.find((c) => c.id === this.activeId);
 	}
 
+	/** The three toggles as the composer shows them: the conversation's own
+	 *  flag when one is open (absent = on, exactly as the send path reads it),
+	 *  else the pre-conversation default. */
+	get autoCompactOn(): boolean {
+		const c = this.active;
+		return c ? c.autoCompact !== false : this.newChatPrefs.autoCompact;
+	}
+	get webToolsOn(): boolean {
+		const c = this.active;
+		return c ? c.webTools !== false : this.newChatPrefs.webTools;
+	}
+	get execToolsOn(): boolean {
+		const c = this.active;
+		return c ? c.execTools !== false : this.newChatPrefs.execTools;
+	}
+
 	selectConversation(id: string): void {
 		this.activeId = id;
 		this.persistActiveConversation();
@@ -821,7 +890,12 @@ class ChatStore {
 			messages: [],
 			createdAt: Date.now(),
 			updatedAt: Date.now(),
-			usage: null
+			usage: null,
+			// Seed from the pre-conversation defaults so a toggle flipped
+			// before the first message sticks for this conversation.
+			autoCompact: this.newChatPrefs.autoCompact,
+			webTools: this.newChatPrefs.webTools,
+			execTools: this.newChatPrefs.execTools
 		};
 		this.conversations = [conv, ...this.conversations];
 		this.activeId = conv.id;
