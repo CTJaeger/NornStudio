@@ -16,6 +16,7 @@ import {
 import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 import { t } from '../i18n';
+import { git } from './git.svelte';
 
 /** One open file in the editor. */
 export interface EditorTab {
@@ -301,6 +302,8 @@ class UiStore {
 	/** Sets the workspace root and loads its first level. */
 	async openWorkspace(path: string): Promise<void> {
 		this.workspacePath = path;
+		// 2a: the git store keys its status cache off the workspace root.
+		git.setWorkspace(path);
 		const next = [path, ...this.recentFolders.filter((p) => p !== path)].slice(
 			0,
 			MAX_RECENT_FOLDERS

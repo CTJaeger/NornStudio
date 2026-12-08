@@ -73,8 +73,9 @@ pub struct DirEntry {
 /// Resolve and validate a frontend-supplied path.
 ///
 /// Errors (as `String`, shown in the UI) cover: not absolute, not valid
-/// UTF-8, or not resolvable on disk.
-fn validate_path(raw: &str) -> Result<PathBuf, String> {
+/// UTF-8, or not resolvable on disk. Shared with the git commands (2a) so
+/// every frontend-supplied path goes through one validator.
+pub(crate) fn validate_path(raw: &str) -> Result<PathBuf, String> {
     let path = Path::new(raw);
     if !path.is_absolute() {
         return Err(format!("path must be absolute: {raw}"));

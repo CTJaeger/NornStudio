@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Git status in the explorer (Phase 2a)** — opening a folder detects a git
+  repository: the pane header shows the branch (or the detached HEAD sha)
+  with ↑/↓ sync counts against the local upstream ref (nothing is fetched),
+  and every changed file gets a colored marker (modified/added/deleted/
+  untracked/renamed/conflicted), directories roll up their worst status, and
+  deleted names get a strikethrough. Markers refresh live off the existing
+  workspace watcher. Repos with submodules or capped status say so honestly
+  instead of hiding it. Read-only — commit/push/pull arrive with 2c.
+
 ### Security
 
 - **Phase 0 review follow-ups** — the specialist review of 2026-12-05 is now

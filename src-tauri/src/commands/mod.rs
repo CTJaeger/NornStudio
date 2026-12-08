@@ -7,6 +7,7 @@ pub mod context;
 pub mod exec;
 pub mod file_tools;
 pub mod fs;
+pub mod git;
 pub mod keys;
 pub mod lifecycle;
 pub mod rules;

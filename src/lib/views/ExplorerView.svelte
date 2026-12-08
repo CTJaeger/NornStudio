@@ -6,6 +6,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { onMount } from 'svelte';
 import { ui, type TreeNode } from '../stores/ui.svelte';
+import { git } from '../stores/git.svelte';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
@@ -89,6 +90,42 @@ onMount(() => {
 		{/if}
 	</div>
 
+	{#if git.status?.is_repo}
+		<!-- 2a git bar: branch (or detached sha), sync counts against the
+		     LOCAL upstream ref, honest caps — submodules/truncated are said,
+		     never hidden. -->
+		<div class="git-bar">
+			<Icon name="git" size={14} />
+			<span class="branch" title={git.status.branch ? undefined : t('git.detachedHead')}>
+				{git.status.branch ?? git.status.head_short ?? '—'}
+			</span>
+			{#if git.status.has_upstream}
+				<span
+					class="sync"
+					title={t('git.syncTitle')
+						.replace('{ahead}', String(git.status.ahead))
+						.replace('{behind}', String(git.status.behind))}
+				>
+					↑{git.status.ahead} ↓{git.status.behind}
+				</span>
+			{/if}
+			{#if git.status.submodules}
+				<span class="note" title={t('git.submodulesHint')}>⚠</span>
+			{/if}
+			{#if git.status.truncated}
+				<span class="note" title={t('git.truncatedHint')}>…</span>
+			{/if}
+			<button
+				class="icon-only git-refresh"
+				onclick={() => void git.refresh()}
+				title={t('git.refresh')}
+				aria-label={t('git.refresh')}
+			>
+				<Icon name="refresh" size={13} />
+			</button>
+		</div>
+	{/if}
+
 	{#if ui.rootNode}
 		<!-- P2: windowed rendering — only the rows in (and near) the viewport
 		     exist in the DOM, so a 1000-row directory scrolls like a list. -->
@@ -131,6 +168,37 @@ onMount(() => {
 		align-items: center;
 		justify-content: center;
 		padding: 0 8px;
+	}
+	/* 2a git bar */
+	.git-bar {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 8px;
+		border-bottom: 1px solid var(--border);
+		font-size: 12px;
+		color: var(--fg-muted);
+	}
+	.git-bar .branch {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--fg);
+	}
+	.git-bar .sync {
+		flex-shrink: 0;
+	}
+	.git-bar .note {
+		color: var(--fg-warning);
+		flex-shrink: 0;
+	}
+	.git-bar .git-refresh {
+		margin-left: auto;
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0 4px;
 	}
 	.tree {
 		flex: 1;

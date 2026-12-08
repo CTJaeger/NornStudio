@@ -563,3 +563,39 @@ export function skillsRead(path: string): Promise<SkillBody> {
 export function openExternalUrl(url: string): Promise<void> {
 	return invoke<void>('open_external_url', { url });
 }
+
+/** One git-changed path, relative to the repo root (2a). `status` is one of
+ *  modified | added | deleted | renamed | untracked | conflicted. */
+export interface GitStatusEntry {
+	path: string;
+	status: string;
+}
+
+/** Worst status inside a directory, repo-root-relative ("" = root). */
+export interface GitDirRollup {
+	dir: string;
+	status: string;
+}
+
+export interface GitStatus {
+	is_repo: boolean;
+	branch: string | null;
+	head_short: string | null;
+	has_upstream: boolean;
+	ahead: number;
+	behind: number;
+	submodules: boolean;
+	/** Absolute repo workdir; entry/rollup paths are relative to it. Null
+	 *  for non-repos. */
+	repo_root: string | null;
+	entries: GitStatusEntry[];
+	dir_rollup: GitDirRollup[];
+	truncated: boolean;
+}
+
+/** Git status for the workspace folder (2a, read-only): repo detection +
+ *  per-file changes + dir rollup + ahead/behind against the LOCAL upstream
+ *  ref (no network). */
+export function gitStatus(path: string): Promise<GitStatus> {
+	return invoke<GitStatus>('git_status', { path });
+}

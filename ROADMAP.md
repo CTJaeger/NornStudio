@@ -339,13 +339,81 @@ directly from chat, under explicit user control.
 
 ## Phase 2 — GitHub Integration
 
-- [ ] GitHub auth (PAT or `gh` CLI credential reuse; keyring-stored)
-- [ ] Clone repository into workspace; open local clones as projects
-- [ ] Git status/diff view inside the app (staged/unstaged, line diffs)
-- [ ] Commit / push / pull via `git2` or shell git; branch switcher
-- [ ] PR creation + review list via GitHub REST API
-- [ ] Issues view (read + comment)
-- [ ] Correctness + security agent review of all git/credential code paths
+Planned 2026-12-08 with the planner agent; approved by the user the same
+day (start 2a; no force-push ever, pull merges; GHE = one base-URL setting).
+Decisions: git2 crate as the engine (shell git only as a read-only `gh`
+discovery probe); hand-rolled reqwest REST for GitHub (~8 endpoints, GHE via
+base-URL setting); credentials in the existing vault (provider `github`,
+token never crosses IPC); module split `core.git` (local, standalone) +
+`core.github` (auth/remote); commit graph as hand-rolled SVG + TS lane
+algorithm; clone discovery-first (repo list one-click into the open
+workspace, existing clones in recent folders offered as "open").
+User-facing additions: git status in the folder pane (per-file markers +
+branch header, live via the watcher channel) and a graphical repository
+page (commit bubbles with attached PR/issue discussion).
+Kept extras: credential health probe, tags/releases in graph, per-file
+history (lite). Deferred: blame, stash, hooks, CI-status-per-commit, remote
+management, conflict-resolution UI, LFS/submodules (detected + reported,
+never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
+
+### 2a — Local git core + explorer status (read-only) · 0.11.0
+- [x] Rust `commands/git.rs`: `git_status(path)` — branch, head,
+      ahead/behind (LOCAL upstream ref, no fetch), per-file entries +
+      Rust-computed dir rollup, `repo_root` for frontend path mapping,
+      truncated flag + 2000-entry cap; spawn_blocking + shared fs.rs
+      `validate_path`; 8 git2 fixture-repo tests. (Deviation from the plan:
+      one command instead of `git_detect` + `git_status` — status carries
+      `is_repo`, so a second command would be dead code.)
+- [x] Frontend `stores/git.svelte.ts`: status cache + O(1) repo-relative
+      lookup maps; refresh on workspace open + `workspace://changed` (own
+      800 ms coalesced debounce) + manual refresh button; latest-wins
+      sequence guard; best-effort (stale status beats an error storm)
+- [x] Explorer: per-file status dot + rolled-up dir markers + deleted
+      strikethrough (24 px rows untouched, colors from theme vars incl. the
+      new `--fg-warning`), pane git bar with branch/detached sha, ↑↓ sync
+      counts, submodules/truncated hints, Strato `git` icon
+- [ ] i18n en/de (224/224); gates green; manual: edit a file, markers
+      update live
+
+### 2b — GitHub auth + clone · 0.12.0
+- [ ] PAT storage via the existing vault (provider `github`; no new secret
+      IPC); one-shot `gh` credential import (best-effort, manual fallback)
+- [ ] Auth status/health probe (`/user` + rate limit); `core.github` module
+      with GHE base-URL setting
+- [ ] Discovery-first repo list + one-click clone into the open workspace;
+      git2 credential callback (token never in argv/env/logs/error strings)
+- [ ] Offline clone test from a local file:// fixture; secret-leak grep of
+      new error paths
+
+### 2c — Commit / push / pull / diff + branch switcher · 0.13.0
+- [ ] `git_diff` (hunk-bounded, size-capped), stage/unstage, commit
+      (message-capped), pull (merge, never rebase), push (never force),
+      branch list + checkout (dirty-tree conflict refused + listed)
+- [ ] Source-control sidebar section: changed files, diff viewer, commit
+      box, branch switcher in the explorer header, sync buttons
+- [ ] Fixture-repo tests incl. push/pull against a local bare repo
+
+### 2d — Graphical repository page (commit graph) · 0.14.0
+- [ ] `git_log` (topological revwalk, paged 500), `git_commit_files`,
+      `git_tag_list`
+- [ ] `core.git` module: virtualized commit rows (lane bubble column +
+      subject/author/date/SHA/refs/comment chip) + SVG lane overlay +
+      detail pane (message, changed files, tags); Strato icons
+- [ ] Lane algorithm as a pure TS function (linear, branch+merge fixtures)
+
+### 2e — PRs + issues via REST, comments on the graph · 0.15.0
+- [ ] `github_pr_list/create`, `github_issue_list/comment`,
+      `github_commit_comments(sha)`, `github_rate_limit`; per-endpoint byte
+      caps; 401/403 → stable re-auth error (no retry loops)
+- [ ] PR/issue lists + PR-create card; graph comment chips lazy-fetch and
+      cache per SHA; "not available" states on rate limit
+
+### 2f — Correctness + security review pass · 0.16.0
+- [ ] Specialist review of every git/credential path (vault interactions,
+      git2 credential callback, clone target path traversal, symlink
+      escape, log-leak grep, network-path unwrap audit, rate-limit abuse)
+- [ ] README/ROADMAP/version roll-up; audit allowlist entries documented
+      with why + re-check date
 
 ## Phase 3 — Agent Workflows
 
