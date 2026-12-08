@@ -490,15 +490,17 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       (the inference gateway 500'd on agent context size twice).
 
 ### 2.5 — Explorer file management (user request 2026-12-08)
-- [ ] Backend `fs_create_dir`, `fs_create_file`, `fs_rename`, `fs_delete`:
+- [x] Backend `fs_create_dir`, `fs_create_file`, `fs_rename`, `fs_delete`:
       shared `validate_path`, in-flight-write guard; delete is PERMANENT
-      (no trash system) with a UI confirmation
-- [ ] Explorer UI: new file / new folder actions, inline rename, delete with
+      (no trash system) with a UI confirmation — 51b34c6
+- [x] Explorer UI: new file / new folder actions, inline rename, delete with
       confirm; git status refresh after every op so markers update live
-- [ ] Drag & drop move: drop a row onto a directory → `fs_rename`; refusing
+- [x] Drag & drop move: drop a row onto a directory → `fs_rename`; refusing
       drops into a row's own subtree; same guards
 - [ ] i18n en/de; gates green; single version bump covering the whole
-      post-2f finding batch (SCM op feedback, PR 422 detail, this phase)
+      post-2f finding batch (SCM op feedback, PR 422 detail, this phase) —
+      i18n + gates done in 51b34c6; the bump waits for the welcome-path fix
+      and user authorization to push
 
 ### 2.6 — Welcome screen: recent project folders (user request 2026-12-08)
 - [x] Heading renamed to "Recent project folders" / "Zuletzt geöffnete

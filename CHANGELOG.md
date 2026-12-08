@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control pane (the bottom status bar alone auto-cleared after six seconds,
   and the error row only existed in a pane the push buttons are not in);
   write-op errors also go to the status bar, which stays until replaced.
+- **Explorer file management (ROADMAP 2.5)** — new file / new folder from
+  the explorer toolbar with an inline name row; inline rename and permanent
+  delete on every row (hover buttons; delete confirms and is permanent — no
+  trash system); drag & drop moves a row onto a directory row, refusing
+  drops into a row's own subtree. Open tabs follow renames and moves to the
+  new path and close with a deleted subtree (dirty tabs ask first); the tree
+  and git markers refresh in place after every op. New backend commands
+  (`fs_create_dir`/`fs_create_file`/`fs_rename`/`fs_delete`) with
+  non-following-symlink validation, in-flight guards and a refusal suite.
 
 ### Changed
 
