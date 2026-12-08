@@ -499,10 +499,11 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       drops into a row's own subtree; same guards
 - [x] Right-click row menu with rename / permanent delete (user follow-up
       2026-12-08: "no explorer features yet with right click")
-- [ ] i18n en/de; gates green; single version bump covering the whole
+- [x] i18n en/de; gates green; single version bump covering the whole
       post-2f finding batch (SCM op feedback, PR 422 detail, this phase) —
-      i18n + gates done in 51b34c6; the bump waits for the welcome-path fix
-      and user authorization to push
+      i18n + gates done in 51b34c6; the live-test batch after 0.17.0 (graph
+      history refresh, SSH identity key, commit comment box, stage
+      deletions, port 1424) landed in 0.18.0, pushed 2026-12-08
 
 ### 2.6 — Welcome screen: recent project folders (user request 2026-12-08)
 - [x] Heading renamed to "Recent project folders" / "Zuletzt geöffnete

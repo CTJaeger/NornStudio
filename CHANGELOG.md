@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-08
+
+### Added
+
+- **Commit comment box on the repository graph** — the detail pane's
+  Comments section offers the same box the Issues tab uses: post a GitHub
+  review comment on a pushed commit and the list refetches so it shows up at
+  once; unpushed commits instead say that comments become available after
+  the push, instead of 404ing or claiming "no comments".
+- **Staging deletions** — the delete half of a rename (or a plain delete)
+  stages now: libgit2's `add_path` stats the worktree file and failed with
+  `NotFound` for a gone path, so the entry stayed an unstaged leftover
+  forever; a missing worktree path is staged by dropping its index entry.
+
+### Changed
+
+- **Commit graph follows new history** — commits, checkouts and pulls reload
+  the list in place (before, only a workspace switch reloaded it, so commits
+  made while the page stayed open never appeared); the selection survives
+  when its commit still exists, and remote-tracking names no longer leak
+  into the row decorations.
+- **SSH push/pull presents the identity key** — with an empty ssh-agent the
+  credential callback offered agent-only credentials, libgit2 then had no
+  key to offer and the remote dropped the connection ("Failed getting
+  response", class=Ssh); the app now offers the first existing default
+  identity key the way ssh itself falls back, the agent only when no key
+  file exists. Only the key path is handed to libgit2.
+- **Dev server on port 1424** — port 1420, the Tauri template default, is
+  owned by another local app; a webview resolving `localhost` could load
+  the wrong UI. `strictPort` keeps a future clash loud instead of silent.
+
 ## [0.17.0] - 2026-12-08
 
 ### Added
