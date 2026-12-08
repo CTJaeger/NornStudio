@@ -80,6 +80,7 @@ pub fn run() {
             commands::github::github_pr_create,
             commands::github::github_issue_list,
             commands::github::github_issue_comment,
+            commands::github::github_issue_comments,
             commands::github::github_commit_comments,
             commands::github::github_rate_limit,
             commands::github::github_repo_origin

@@ -696,6 +696,8 @@ export interface GithubIssue {
 	state: string;
 	author: string;
 	comments: number;
+	/** Display-capped issue body, shown when the row is opened. */
+	body: string;
 }
 
 export interface GithubComment {
@@ -771,6 +773,21 @@ export function githubIssueComment(
 		repo,
 		number,
 		body
+	});
+}
+
+/** The comment list of one issue; the row detail shows it next to the body. */
+export function githubIssueComments(
+	baseUrl: string,
+	owner: string,
+	repo: string,
+	number: number
+): Promise<GithubComment[]> {
+	return invoke<GithubComment[]>('github_issue_comments', {
+		baseUrl,
+		owner,
+		repo,
+		number
 	});
 }
 

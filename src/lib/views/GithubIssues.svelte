@@ -1,16 +1,19 @@
 <script lang="ts">
 	/**
 	 * Issues tab (Phase 2e): the open issues of the origin repository (the
-	 * backend already drops the PR entries the issues endpoint mixes in) with
-	 * an inline comment box per issue. Failures map to the stable states —
-	 * `auth` asks for a reconnect, `rate` says not available — and never retry
-	 * on their own.
+	 * backend already drops the PR entries the issues endpoint mixes in). The
+	 * row itself opens an inline detail — body + comments + comment box —
+	 * because a tiny icon next to the title was hard to hit. Failures map to
+	 * the stable states — `auth` asks for a reconnect, `rate` says not
+	 * available — and never retry on their own.
 	 */
 	import {
 		githubIssueList,
+		githubIssueComments,
 		githubIssueComment,
 		asGithubFailure,
 		type GithubIssue,
+		type GithubComment,
 		type GithubApiFailure
 	} from '../ipc';
 	import { ui } from '../stores/ui.svelte';
@@ -30,16 +33,24 @@
 	/** Guards against a slow list landing after a repository switch. */
 	let loadToken = 0;
 
-	/** The issue whose comment box is open (by number), null when closed. */
+	/** The issue whose detail is open (by number), null when closed. */
 	let openFor = $state<number | null>(null);
 	let commentText = $state('');
 	let sending = $state(false);
+	/** Comments per issue number, fetched lazily when a row is opened. */
+	let commentCache = $state<Record<number, GithubComment[]>>({});
+	let commentsLoading = $state(false);
+	let commentsFailure = $state<GithubApiFailure | null>(null);
+	/** Guards a slow comment list landing after a row switch. */
+	let commentsToken = 0;
 
 	async function load(): Promise<void> {
 		const token = ++loadToken;
 		loading = true;
 		failure = null;
 		openFor = null;
+		commentCache = {};
+		commentsFailure = null;
 		try {
 			const result = await githubIssueList(baseUrl, owner, repo);
 			if (token === loadToken) issues = result;
@@ -59,12 +70,28 @@
 		void load();
 	});
 
-	function toggleComment(number: number): void {
+	async function loadComments(number: number): Promise<void> {
+		if (commentCache[number] !== undefined) return;
+		const token = ++commentsToken;
+		commentsLoading = true;
+		commentsFailure = null;
+		try {
+			const result = await githubIssueComments(baseUrl, owner, repo, number);
+			if (token === commentsToken) commentCache[number] = result;
+		} catch (err) {
+			if (token === commentsToken) commentsFailure = asGithubFailure(err);
+		} finally {
+			if (token === commentsToken) commentsLoading = false;
+		}
+	}
+
+	function toggleDetail(number: number): void {
 		if (openFor === number) {
 			openFor = null;
 		} else {
 			openFor = number;
 			commentText = '';
+			void loadComments(number);
 		}
 	}
 
@@ -74,8 +101,11 @@
 		try {
 			await githubIssueComment(baseUrl, owner, repo, number, commentText);
 			ui.setStatus(t('git.issueCommented'), 'ok');
-			openFor = null;
 			commentText = '';
+			// The posted comment is part of the open detail: drop the cache
+			// entry and refetch so the new comment shows up.
+			delete commentCache[number];
+			void loadComments(number);
 			// The count on the row is local state until the next reload.
 			issues = issues.map((i) =>
 				i.number === number ? { ...i, comments: i.comments + 1 } : i
@@ -112,32 +142,61 @@
 		<ul class="list">
 			{#each issues as issue (issue.number)}
 				<li>
-					<div class="row-line">
+					<button
+						type="button"
+						class="row-line"
+						aria-expanded={openFor === issue.number}
+						onclick={() => toggleDetail(issue.number)}
+					>
 						<span class="num mono">#{issue.number}</span>
 						<span class="title" title={issue.title}>{issue.title}</span>
 						<span class="meta">{issue.author}</span>
 						<span class="meta mono">{issue.comments} 💬</span>
-						<button title={t('git.issueCommentOpen')} onclick={() => toggleComment(issue.number)}>
-							<Icon name="send" size={12} />
-						</button>
-					</div>
+					</button>
 					{#if openFor === issue.number}
-						<form
-							class="comment-box"
-							onsubmit={(e) => {
-								e.preventDefault();
-								void sendComment(issue.number);
-							}}
-						>
-							<textarea
-								bind:value={commentText}
-								rows={3}
-								placeholder={t('git.issueCommentPlaceholder')}
-							></textarea>
-							<button type="submit" disabled={sending || commentText.trim() === ''}>
-								{sending ? t('git.issueCommentSending') : t('git.issueCommentSend')}
-							</button>
-						</form>
+						<div class="detail">
+							{#if issue.body.trim() !== ''}
+								<p class="issue-body">{issue.body}</p>
+							{/if}
+							<h4>{t('git.issueComments')}</h4>
+							{#if commentsLoading}
+								<p class="hint">{t('github.loading')}</p>
+							{:else if commentsFailure?.code === 'auth'}
+								<p class="banner">{t('git.ghAuthRejected')}</p>
+							{:else if commentsFailure?.code === 'rate'}
+								<p class="banner">{t('git.ghRateLimited')}</p>
+							{:else if commentsFailure}
+								<p class="error">{commentsFailure.message}</p>
+							{:else if (commentCache[issue.number] ?? []).length === 0}
+								<p class="hint">{t('git.issueCommentsEmpty')}</p>
+							{:else}
+								<ul class="comments">
+									{#each commentCache[issue.number] ?? [] as c (c.id)}
+										<li>
+											<span class="meta">{c.author}</span>
+											<span class="meta mono">{c.created_at}</span>
+											<p class="comment-body">{c.body}</p>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+							<form
+								class="comment-box"
+								onsubmit={(e) => {
+									e.preventDefault();
+									void sendComment(issue.number);
+								}}
+							>
+								<textarea
+									bind:value={commentText}
+									rows={3}
+									placeholder={t('git.issueCommentPlaceholder')}
+								></textarea>
+								<button type="submit" disabled={sending || commentText.trim() === ''}>
+									{sending ? t('git.issueCommentSending') : t('git.issueCommentSend')}
+								</button>
+							</form>
+						</div>
 					{/if}
 				</li>
 			{/each}
@@ -200,20 +259,61 @@
 	.list li:hover {
 		background: var(--bg-hover);
 	}
+	/* The whole row is the click target: opening a issue used to mean hitting
+	   a tiny icon next to the title. */
 	.row-line {
 		display: flex;
 		align-items: center;
 		gap: 8px;
 		min-width: 0;
-	}
-	.row-line button {
+		width: 100%;
 		background: none;
 		border: none;
-		color: var(--fg-muted);
+		color: inherit;
+		font: inherit;
+		text-align: left;
 		cursor: pointer;
-		padding: 2px;
+		padding: 2px 0;
+	}
+	.detail {
 		display: flex;
-		flex: none;
+		flex-direction: column;
+		gap: 6px;
+		margin: 6px 0 4px 14px;
+		padding-left: 10px;
+		border-left: 2px solid var(--border);
+	}
+	.detail h4 {
+		margin: 0;
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--fg-muted);
+	}
+	.issue-body,
+	.comment-body {
+		margin: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.comments {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.comments li {
+		padding: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		align-items: baseline;
+	}
+	.comments li:hover {
+		background: none;
 	}
 	.num {
 		flex: none;

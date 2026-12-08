@@ -451,7 +451,13 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       dropdowns of the remote's branches (`github_branch_list`) with
       automatic prefill (base = remote main, head = the current branch when
       pushed) — GitHub answers 422 "head invalid" for a head/base that does
-      not exist on the remote, and free text invited exactly that.
+      not exist on the remote, and free text invited exactly that. A
+      single-branch remote now explains itself instead of leaving Create
+      silently disabled.
+      Live-test finding (2026-12-08, later in the session): issue rows became
+      click targets opening an inline detail (body + comments via the new
+      `github_issue_comments`) — the tiny comment icon was hard to hit, and
+      posted comments were never displayed because no read path existed.
 
 ### 2f — Correctness + security review pass · 0.16.0
 - [x] Specialist review of every git/credential path (vault interactions,

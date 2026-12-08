@@ -697,6 +697,8 @@ pub struct GithubIssue {
     pub state: String,
     pub author: String,
     pub comments: i64,
+    /// Display-capped issue body; the row click opens it inline.
+    pub body: String,
 }
 
 #[derive(serde::Serialize)]
@@ -743,6 +745,7 @@ fn parse_issue(v: &serde_json::Value) -> GithubIssue {
         state: jstr(v, "state", 16),
         author: jstr(v.get("user").unwrap_or(v), "login", 100),
         comments: v.get("comments").and_then(|n| n.as_i64()).unwrap_or(0),
+        body: jstr(v, "body", MAX_COMMENT_DISPLAY_CHARS),
     }
 }
 
@@ -950,6 +953,36 @@ pub async fn github_issue_comment(
     .await
     .map_err(map_failure)?;
     Ok(parse_comment(&v))
+}
+
+/// The comment list of one issue; the row detail shows body + comments.
+#[tauri::command]
+pub async fn github_issue_comments(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+    number: i64,
+) -> Result<Vec<GithubComment>, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    if number <= 0 {
+        return Err(input_failure(
+            "the issue number must be positive".to_string(),
+        ));
+    }
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/issues/{number}/comments"),
+        None,
+        MAX_LIST_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_list(&v, parse_comment))
 }
 
 #[tauri::command]
@@ -1303,12 +1336,13 @@ mod tests {
 
         // The issues endpoint also returns PRs; split_issues must drop them.
         let mixed = serde_json::json!([
-            {"number": 1, "title": "issue", "state": "open", "user": {"login": "a"}, "comments": 0},
+            {"number": 1, "title": "issue", "state": "open", "user": {"login": "a"}, "comments": 0, "body": "the body"},
             {"number": 2, "title": "a PR", "state": "open", "user": {"login": "a"}, "comments": 0, "pull_request": {"url": "x"}}
         ]);
         let issues = split_issues(&mixed);
         assert_eq!(issues.len(), 1);
         assert_eq!(parse_issue(&issues[0]).number, 1);
+        assert_eq!(parse_issue(&issues[0]).body.as_str(), "the body");
 
         let rate = serde_json::json!({"resources": {"core": {"limit": 5000, "remaining": 4999, "reset": 1765180800}}});
         let r = parse_rate_limit(&rate);

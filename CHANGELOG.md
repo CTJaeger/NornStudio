@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Welcome screen** — the heading reads "Recent project folders", and
   each entry shows its folder path under the name in a smaller, muted font
   (the path line was already in the code; the heading rename lands here).
+- **Issue rows open an inline detail** — clicking the row shows the issue
+  body and its comments (new `github_issue_comments` read path) with the
+  comment box inside; previously the only affordance was a tiny icon and
+  comments were never displayed at all (live test 2026-12-08: a comment
+  posted from the app stayed invisible).
 
 ## [0.16.0] - 2026-12-08
 
