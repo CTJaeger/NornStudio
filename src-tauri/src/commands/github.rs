@@ -294,10 +294,13 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// Runs `gh auth token` with a cleared env (only HOME/XDG_/LC_ survive — gh
-/// reads its hosts file under HOME), stdout and stderr captured SEPARATELY and
-/// capped, killed after a short timeout. Keeping stdout alone means the token
-/// can never share a string with error text.
+/// Runs `gh auth token` with a cleared env (only HOME/XDG_/LC_/DBUS_ survive),
+/// stdout and stderr captured SEPARATELY and capped, killed after a short
+/// timeout. Keeping stdout alone means the token can never share a string with
+/// error text. DBUS_ matters: gh builds that store the token in the OS keyring
+/// reach the secret-service daemon over the session bus, and without its
+/// address gh reports "no oauth token found" even though the user is logged
+/// in (verified live 2026-12-08).
 async fn gh_auth_token() -> Result<String, String> {
     let home = home_dir();
     let mut child = tokio::process::Command::new("gh")
@@ -305,7 +308,9 @@ async fn gh_auth_token() -> Result<String, String> {
         .current_dir(&home)
         .env_clear()
         .env("HOME", &home)
-        .envs(std::env::vars().filter(|(k, _)| k.starts_with("XDG_") || k.starts_with("LC_")))
+        .envs(std::env::vars().filter(|(k, _)| {
+            k.starts_with("XDG_") || k.starts_with("LC_") || k.starts_with("DBUS_")
+        }))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
