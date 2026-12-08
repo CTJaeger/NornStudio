@@ -7,6 +7,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { onMount } from 'svelte';
 import { ui, type TreeNode } from '../stores/ui.svelte';
 import { git } from '../stores/git.svelte';
+import { scm } from '../stores/scm.svelte';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
@@ -70,6 +71,16 @@ async function pickFolder(): Promise<void> {
 onMount(() => {
 	void ui.reloadWorkspace();
 });
+
+// The branch switcher needs the local branch list; refresh it whenever the
+// repo state or the checked-out branch changes — not on every status tick.
+let branchKey = $state('');
+$effect(() => {
+	const key = `${git.status?.is_repo ?? false}:${git.status?.branch ?? ''}`;
+	if (key === branchKey) return;
+	branchKey = key;
+	if (git.status?.is_repo) void scm.refreshBranches();
+});
 </script>
 
 <div class="explorer">
@@ -96,9 +107,26 @@ onMount(() => {
 		     never hidden. -->
 		<div class="git-bar">
 			<Icon name="git" size={14} />
-			<span class="branch" title={git.status.branch ? undefined : t('git.detachedHead')}>
-				{git.status.branch ?? git.status.head_short ?? '—'}
-			</span>
+			{#if git.status.branch && (scm.branches?.branches.length ?? 0) > 1}
+				<!-- 2c branch switcher: a local-only list; the checkout itself is
+				     refused (with the files listed) when local changes would be
+				     overwritten, and the error lands in the SCM pane. -->
+				<select
+					class="branch-select"
+					disabled={scm.busy !== null}
+					value={git.status.branch}
+					onchange={(e) => void scm.checkout(e.currentTarget.value)}
+					title={t('scm.switchBranch')}
+				>
+					{#each scm.branches?.branches ?? [] as b (b.name)}
+						<option value={b.name}>{b.name}</option>
+					{/each}
+				</select>
+			{:else}
+				<span class="branch" title={git.status.branch ? undefined : t('git.detachedHead')}>
+					{git.status.branch ?? git.status.head_short ?? '—'}
+				</span>
+			{/if}
 			{#if git.status.has_upstream}
 				<span
 					class="sync"
@@ -115,6 +143,24 @@ onMount(() => {
 			{#if git.status.truncated}
 				<span class="note" title={t('git.truncatedHint')}>…</span>
 			{/if}
+			<button
+				class="icon-only"
+				disabled={scm.busy !== null}
+				onclick={() => void scm.pull()}
+				title={t('scm.pull')}
+				aria-label={t('scm.pull')}
+			>
+				<Icon name="pull" size={13} />
+			</button>
+			<button
+				class="icon-only"
+				disabled={scm.busy !== null}
+				onclick={() => void scm.push()}
+				title={t('scm.push')}
+				aria-label={t('scm.push')}
+			>
+				<Icon name="push" size={13} />
+			</button>
 			<button
 				class="icon-only git-refresh"
 				onclick={() => void git.refresh()}
@@ -184,6 +230,17 @@ onMount(() => {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		color: var(--fg);
+	}
+	.git-bar .branch-select {
+		min-width: 0;
+		max-width: 45%;
+		background: none;
+		border: none;
+		color: var(--fg);
+		font: inherit;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		cursor: pointer;
 	}
 	.git-bar .sync {
 		flex-shrink: 0;

@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cmd chips no longer vanish when no conversation exists yet: they render
   from the first open and set persisted new-chat defaults that new
   conversations seed from.
+- **Source control (Phase 2c)** — a new Source Control pane for the open
+  workspace: changed files split into staged and unstaged with per-file
+  stage/unstage, a size-capped diff viewer (binary files say so), the
+  pull-conflict list and a commit box that commits the staged index with the
+  user's own git identity. The explorer git bar gains a branch switcher
+  (local branches only; a checkout that would clobber local changes is
+  refused with the files listed) plus pull and push buttons. Pull merges and
+  never rebases, push is never forced, and a first push records the upstream
+  itself. Every write op refreshes the status markers, so tree and panes
+  stay in agreement.
 
 - **Git status in the explorer (Phase 2a)** — opening a folder detects a git
   repository: the pane header shows the branch (or the detached HEAD sha)

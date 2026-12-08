@@ -569,6 +569,9 @@ export function openExternalUrl(url: string): Promise<void> {
 export interface GitStatusEntry {
 	path: string;
 	status: string;
+	/** True when the index differs from HEAD for this path (staged for the
+	 *  next commit) — the source-control pane splits stage/unstage on it. */
+	staged: boolean;
 }
 
 /** Worst status inside a directory, repo-root-relative ("" = root). */
@@ -651,4 +654,70 @@ export function githubListRepos(baseUrl: string): Promise<GithubRepo[]> {
 /** Clones `url` into `target` (absolute, must not exist yet). */
 export function gitClone(baseUrl: string, url: string, target: string): Promise<string> {
 	return invoke<string>('git_clone', { baseUrl, url, target });
+}
+
+// -- Source control (Phase 2c) -----------------------------------------------
+
+/** Worktree-vs-HEAD diff for one file; past the backend cap the remainder is
+ *  dropped and `truncated` says so. Binary files carry no text. */
+export interface GitDiff {
+	file: string;
+	text: string;
+	truncated: boolean;
+	binary: boolean;
+}
+
+export interface GitBranchInfo {
+	name: string;
+	is_head: boolean;
+}
+
+export interface GitBranches {
+	current: string | null;
+	branches: GitBranchInfo[];
+}
+
+/** Pull outcome: up-to-date | merged | conflicts — the conflicts list is only
+ *  populated in the last case. */
+export interface GitPullResult {
+	outcome: string;
+	conflicts: string[];
+}
+
+export function gitDiff(path: string, file: string): Promise<GitDiff> {
+	return invoke<GitDiff>('git_diff', { path, file });
+}
+
+export function gitStage(path: string, files: string[]): Promise<void> {
+	return invoke<void>('git_stage', { path, files });
+}
+
+export function gitUnstage(path: string, files: string[]): Promise<void> {
+	return invoke<void>('git_unstage', { path, files });
+}
+
+/** Commits the staged index with the user's git identity; resolves to the
+ *  short sha. */
+export function gitCommit(path: string, message: string): Promise<string> {
+	return invoke<string>('git_commit', { path, message });
+}
+
+export function gitBranches(path: string): Promise<GitBranches> {
+	return invoke<GitBranches>('git_branches', { path });
+}
+
+/** Switches the branch; refuses with the conflicting paths listed when local
+ *  changes would be overwritten. */
+export function gitCheckout(path: string, branch: string): Promise<void> {
+	return invoke<void>('git_checkout', { path, branch });
+}
+
+/** Pull = fetch + merge (never rebase). */
+export function gitPull(path: string, baseUrl: string): Promise<GitPullResult> {
+	return invoke<GitPullResult>('git_pull', { path, baseUrl });
+}
+
+/** Pushes the current branch; never forced. Resolves to the branch name. */
+export function gitPush(path: string, baseUrl: string): Promise<string> {
+	return invoke<string>('git_push', { path, baseUrl });
 }

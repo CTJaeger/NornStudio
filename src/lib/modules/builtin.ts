@@ -147,3 +147,20 @@ registerModule({
 	],
 	load: async () => ({ component: (await import('../views/GitHubView.svelte')).default })
 });
+
+/** Source control (2c): a changes page with a plus badge — the activity-bar
+ *  counterpart of the explorer's git bar. */
+export const ICON_SOURCE_CONTROL = `<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M14 3.5v6h5M8.5 13h7M8.5 16.5h4"/><circle cx="17" cy="17" r="3.2" fill="#6c93ff" fill-opacity="0.32"/><path d="M17 15.4v3.2M15.4 17h3.2"/>`;
+
+registerModule({
+	id: 'core.scm',
+	name: 'Source Control',
+	version: '0.1.0',
+	description:
+		'Source control: changed files with stage/unstage, diff viewer, commit box, branch switcher and pull/push for the open workspace.',
+	surface: 'sidebar',
+	icon: ICON_SOURCE_CONTROL,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/SourceControlView.svelte')).default })
+});

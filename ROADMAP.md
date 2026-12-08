@@ -393,12 +393,22 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       is stronger than a source grep; the frontend never holds a token
 
 ### 2c — Commit / push / pull / diff + branch switcher · 0.13.0
-- [ ] `git_diff` (hunk-bounded, size-capped), stage/unstage, commit
+- [x] `git_diff` (hunk-bounded, size-capped), stage/unstage, commit
       (message-capped), pull (merge, never rebase), push (never force),
       branch list + checkout (dirty-tree conflict refused + listed)
-- [ ] Source-control sidebar section: changed files, diff viewer, commit
+- [x] Source-control sidebar section: changed files, diff viewer, commit
       box, branch switcher in the explorer header, sync buttons
-- [ ] Fixture-repo tests incl. push/pull against a local bare repo
+- [x] Fixture-repo tests incl. push/pull against a local bare repo
+- Deviations (2026-12-08): the diff viewer lives inside the SCM sidebar pane
+      (resizable 180–720 px), not the main area; the branch switcher replaces
+      the git-bar branch label only when the repo has more than one local
+      branch (single-branch repos keep the plain label). libgit2's safe
+      checkout strategy silently updates nothing once HEAD has moved, so
+      checkout force-checks out AFTER the dirty-tree pre-check (which now also
+      covers untracked files colliding with branch-added paths); libgit2's
+      merge only stages a result, so pull writes its own merge commit on both
+      parents (fast-forwards move the ref directly); the first push only
+      requires `branch.<name>.remote` and records the merge ref itself.
 
 ### 2d — Graphical repository page (commit graph) · 0.14.0
 - [ ] `git_log` (topological revwalk, paged 500), `git_commit_files`,
