@@ -3,10 +3,11 @@
  * CodeMirror 6 host component.
  *
  * Wraps EditorView for the Norn Studio editor: language detection by file
- * extension, theme sync with the app theme (the view is rebuilt on theme
- * change because CM6 themes are state-level, not CSS-level), change
- * reporting, and a Mod+S save binding. Callers should key this component on
- * the open file path so switching tabs remounts it with the new document.
+ * extension, theme sync with the app theme, change reporting, and a Mod+S
+ * save binding. The CM6 theme reads CSS custom properties (P4), so flipping
+ * the app theme repaints through the document attribute — the view is never
+ * rebuilt for a theme change. Callers should key this component on the open
+ * file path so switching tabs remounts it with the new document.
  */
 import { onDestroy, untrack } from 'svelte';
 import { EditorState, type Extension } from '@codemirror/state';
@@ -17,8 +18,7 @@ import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
 import { rust } from '@codemirror/lang-rust';
 import { python } from '@codemirror/lang-python';
-import { oneDark } from '@codemirror/theme-one-dark';
-import { settings } from '../stores/settings.svelte';
+import { classExt } from '../media';
 
 let {
 	doc = '',
@@ -35,9 +35,24 @@ let {
 let host = $state<HTMLDivElement | undefined>(undefined);
 let view: EditorView | undefined;
 
-/** Picks a CM6 language extension from the file extension; plain text otherwise. */
+/** Editor chrome tied to the app palette (P4): var() references resolve
+ *  against the document, so a theme flip needs no CM6 rebuild. Token colours
+ *  for dark mode live in the :global block at the bottom. */
+const nornTheme = EditorView.theme({
+	'&': { backgroundColor: 'var(--bg-main)', color: 'var(--fg)' },
+	'.cm-content': { caretColor: 'var(--fg)' },
+	'.cm-cursor': { borderLeftColor: 'var(--fg)' },
+	'&.cm-focused': { outline: 'none' },
+	'.cm-selectionBackground': { backgroundColor: 'var(--bg-hover)' },
+	'&.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--bg-hover)' },
+	'.cm-gutters': { backgroundColor: 'var(--bg-main)', color: 'var(--fg-muted)', border: 'none' },
+	'.cm-activeLineGutter': { backgroundColor: 'var(--bg-hover)' },
+	'.cm-activeLine': { backgroundColor: 'var(--bg-hover)' }
+});
+
+/** Picks a CM6 language extension from the file name; plain text otherwise. */
 function languageExtension(name: string): Extension {
-	const ext = name.split('.').pop()?.toLowerCase() ?? '';
+	const ext = classExt(name);
 	switch (ext) {
 		case 'ts':
 		case 'tsx':
@@ -71,8 +86,7 @@ function build(): void {
 	const extensions: Extension[] = [
 		basicSetup,
 		languageExtension(filename),
-		// CM6 themes live in state, so the dark theme applies via rebuild.
-		settings.resolvedTheme === 'dark' ? oneDark : [],
+		nornTheme,
 		EditorView.updateListener.of((update) => {
 			if (update.docChanged) onChange(update.state.doc.toString());
 		}),
@@ -93,11 +107,11 @@ function build(): void {
 	});
 }
 
-// One reactive build path: runs after mount (host bound) and again whenever
-// the resolved theme flips. `doc` is read untracked inside build().
+// One reactive build path: runs once the host element is bound. Theme flips
+// do not rebuild (the theme reads CSS variables); `doc` is read untracked
+// inside build().
 $effect(() => {
-	const theme = settings.resolvedTheme;
-	void theme;
+	if (!host) return;
 	build();
 });
 
@@ -128,5 +142,30 @@ onDestroy(() => view?.destroy());
 	}
 	.cm-host :global(.cm-editor.cm-focused) {
 		outline: none;
+	}
+	/* Dark syntax tokens (P4): CM6 tag classes repainted from CSS, no state
+	   rebuild — the document attribute flips everything at once. */
+	:global(html[data-theme='dark'] .cm-editor .tok-keyword) {
+		color: #c678dd;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-string) {
+		color: #98c379;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-comment) {
+		color: #5c6370;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-number) {
+		color: #d19a66;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-atom) {
+		color: #d19a66;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-function),
+	:global(html[data-theme='dark'] .cm-editor .tok-variableName) {
+		color: #61afef;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-typeName),
+	:global(html[data-theme='dark'] .cm-editor .tok-builtin) {
+		color: #e5c07b;
 	}
 </style>

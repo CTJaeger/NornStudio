@@ -8,6 +8,7 @@ pub mod exec;
 pub mod file_tools;
 pub mod fs;
 pub mod keys;
+pub mod lifecycle;
 pub mod rules;
 pub mod skills;
 pub mod subscription;

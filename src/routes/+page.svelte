@@ -281,6 +281,15 @@ const skillsModule = allModules().find((m) => m.id === 'core.skills');
 		{/if}
 		{#if ui.statusMessage}
 			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'}>{ui.statusMessage}</span>
+			<!-- C11: errors stay until replaced — give the user the dismiss
+			     click instead of a message they cannot clear. -->
+			<button
+				type="button"
+				class="status-dismiss"
+				title={t('shell.dismissStatus')}
+				aria-label={t('shell.dismissStatus')}
+				onclick={() => ui.setStatus(null)}>×</button
+			>
 		{/if}
 		<span class="spacer"></span>
 		{#if info}<span>{info.name} {info.version}</span>{/if}
@@ -436,6 +445,18 @@ const skillsModule = allModules().find((m) => m.id === 'core.skills');
 		color: var(--fg-success);
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.status-dismiss {
+		border: none;
+		background: transparent;
+		color: var(--fg-muted);
+		cursor: pointer;
+		padding: 0 2px;
+		font-size: 12px;
+		line-height: 1;
+	}
+	.status-dismiss:hover {
+		color: var(--fg);
 	}
 	.status-activity {
 		display: inline-flex;

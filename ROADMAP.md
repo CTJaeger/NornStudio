@@ -234,13 +234,15 @@ bus — no external service, no API keys.
       (page → markdown-ish text via `scraper` + own extractor), with the same
       size-cap/timeout posture as `commands/fs.rs` *(live smoke test
       `cargo test --lib web_live -- --ignored` verified fetch end-to-end)*
-- [ ] **Tool-call loop per wire protocol**: Anthropic tool use, OpenAI
+- [x] **Tool-call loop per wire protocol**: Anthropic tool use, OpenAI
       `tools`, and llama.cpp server tool calls (gx10 jinja template) so the
       model can decide to look things up; results re-enter the turn as tool
       results *(the loop plumbing itself landed in 0.7.0 for the workspace
       file tools — openai_compat + anthropic map, bounded rounds, results
       re-enter as tool messages; 1d reuses it for the web tools; the gx10
-      jinja template path still needs its own live verification)*
+      jinja template path live-verified 2026-12-08: models on gx10 llama.cpp
+      issued web_fetch and run_command calls that the loop dispatched and the
+      user confirmed working)*
 - [x] **Default on for every provider**, with a per-conversation toggle in
       the composer bar (next to auto-compact) and an explicit opt-out in
       Settings; Rust fails closed — the frontend computes the flag, an
@@ -256,7 +258,11 @@ bus — no external service, no API keys.
       closing the rebind window), manual redirects capped at 3 with every
       hop re-guarded, download/text/result caps, request timeout, no cookie
       store, no auth leakage
-- [ ] Security review pass on the web module before it ships (global rule §5)
+- [x] Security review pass on the web module before it ships (global rule §5)
+      (2026-12-08: no HIGH findings — SSRF guard, DNS pinning, per-hop
+      re-guard, caps and parse isolation all confirmed sound; two MEDIUMs
+      fixed: page-supplied title/URL head fields now capped at 1 KiB, and
+      guard-time DNS resolution got a 10 s timeout)
 
 ## Phase 1e — Rules (global / project / provider instructions)
 
@@ -381,25 +387,44 @@ C3 (symlinked dirs unreadable), C7 (lazy-load failures cached & stale view),
 S3 read-side (bounded reads via `take`), C8 (sorted cap + truncation flag),
 C10 (Windows path separators in tab names).
 
-Still open — schedule into Phase 1+:
+Landed in the 2026-12-08 follow-up batch (unreleased):
 
-- [ ] S4: remove unused `opener:default` capability (live URL-open/reveal surface, zero users)
-- [ ] S5: replace `core:default`/`dialog:default` with narrow per-feature permissions
-- [ ] S7: symlink-loop guard when expanding trees on Windows (reparse points)
-- [ ] S8: IPC rate limiting / in-flight guard for rapid saves (global rule §5C)
-- [ ] S9: external-change detection before save (last-writer-wins today)
-- [ ] S10: rename app identifier away from `dev.` prefix before first ship (config dir + updater)
-- [ ] C5: apply theme before first paint (module-scope init) — kills dark-mode white flash
-- [ ] C6: confirm (or refuse) closing dirty tabs; window-close guard
-- [ ] C9: validate localStorage shape per field, not just version
-- [ ] C11/C12: status message dismiss + correct close tooltip
-- [ ] C13: extension sniffing for dotfiles/Makefile/multi-suffix names
-- [ ] C14: guard `persist()` against QuotaExceededError
-- [ ] C15: shell reads the settings icon from the manifest instead of duplicating it
-- [ ] P2: virtualize explorer tree (1000-row directories stall)
-- [ ] P3: debounce settings persistence (~250 ms)
-- [ ] P4: apply CM6 theme via `EditorView.theme()` (no rebuild on theme flip)
-- [ ] P5: async fs commands (`spawn_blocking`) for slow network filesystems
+- [x] S4: remove unused `opener:default` capability — already satisfied: no
+      opener plugin or capability exists anywhere in the crate
+- [x] S5: capabilities narrowed to `core:event` + `dialog:allow-open/save`
+      (the frontend uses no other core API); runtime check on next dev run
+- [x] S7: cyclic-symlink flag in `list_dir`; the explorer refuses to expand
+      such nodes instead of growing an infinite tree
+- [x] S8: in-flight guard per path in `write_text_file` — a second save for
+      the same path is rejected while one runs
+- [x] S9: saves carry the mtime they read; Rust refuses when the disk moved
+      in between, and returns the fresh mtime for the next save
+- [x] S10: identifier `dev.aistudio.app` → `app.nornstudio`, with a one-time
+      config-dir copy of anything the new dir lacks
+- [x] C5: theme attribute applied at module scope, before the first paint
+- [x] C6: dirty-tab confirm on tab close + Rust-side window-close guard
+      (`app://confirm-close` → confirm → `close_window_confirmed`)
+- [x] C9: localStorage validated per field; one corrupt field falls back
+      alone, the rest of the settings survive
+- [x] C11/C12: status-bar dismiss button; tab close tooltip reflects dirty state
+- [x] C13: shared `classExt` handles dotfiles, Makefile-style names and
+      multi-suffix names for mime + editor language detection
+- [x] C14: `persist()` catches quota errors (settings stay in memory, dev log)
+- [x] C15: already satisfied — the shell imports the same `ICON_SETTINGS`
+      constant the manifest registers, no duplicated markup
+- [x] P2: explorer tree windowed (fixed 24 px rows + overscan); 1000-row
+      directories render only the visible slice
+- [x] P3: settings writes debounced 250 ms, flushed on `pagehide`
+- [x] P4: CM6 chrome themed via `EditorView.theme()` over CSS variables +
+      dark token colours from CSS — theme flips no longer rebuild the view
+- [x] P5: all fs commands run their blocking bodies on `spawn_blocking`
+
+Extra hardening found while gating this batch: `web_fetch` now refuses
+pathological pages before parsing — a linear nesting pre-scan (refusal above
+200 levels) plus a 10 s parse bound on a blocking thread. html5ever's parser
+and the DOM drop both recurse per nesting level, so deeply-nested hostile
+pages could hang or abort the process beyond the download cap; the walker is
+additionally depth-capped with an iterative text collector.
 
 ## Working Agreements
 

@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Phase 0 review follow-ups** — the specialist review of 2026-12-05 is now
+  fully landed (see ROADMAP "Phase 0 Review Follow-ups"): narrowed Tauri
+  capabilities, cyclic-symlink tree guard, save in-flight guard, save
+  conflict detection against external edits, quota-safe settings persistence,
+  per-field localStorage validation.
+- **Web module security review** (global rule §5, 2026-12-08): no HIGH
+  findings — the SSRF guard, DNS pinning, per-hop redirect re-guard and
+  parse isolation were confirmed sound. Two MEDIUM findings fixed: the
+  page-supplied title/source head fields are now capped at 1 KiB (a crafted
+  `<title>` could otherwise push ~2 MB past the 64 KiB text cap into the
+  model's context), and guard-time DNS resolution got a 10 s timeout.
+
+### Changed
+
+- **App identifier** renamed from `dev.aistudio.app` to `app.nornstudio`
+  ahead of the first ship; a one-time migration copies anything the new
+  config dir lacks from the old one (existing entries win).
+- **Explorer tree** is now windowed: 1000-row directories render only the
+  visible slice (24 px rows + overscan) instead of the whole list.
+- **Editor theme** flips no longer rebuild the CodeMirror view — the chrome
+  reads the app CSS variables and dark syntax tokens come from CSS.
+- **Settings writes** are debounced (250 ms, flushed on page close).
+- **All filesystem IPC** runs on blocking-thread-pool tasks, so a slow
+  network filesystem can no longer stall the IPC threads.
+
+### Fixed
+
+- **Dark-mode white flash** gone: the theme attribute is applied before the
+  first paint.
+- **Closing dirty tabs** now asks before discarding, and closing the window
+  with unsaved tabs asks first (Rust-side close guard).
+- **Saves never clobber external edits**: a file changed on disk since it was
+  opened is refused instead of overwritten silently.
+- **web_fetch pathological-page guards**: html5ever is quadratic in nesting
+  depth and the DOM drop recurses per level, so a hostile deeply-nested page
+  could hang or abort the process; extraction now pre-scans nesting (refusing
+  above 200 levels), bounds parse time (10 s, blocking thread), and the DOM
+  walk is depth-capped with an iterative text collector.
+- **Tab close tooltip** shows the dirty state instead of always saying
+  "unsaved changes"; status messages can be dismissed from the bar.
+- **Extension sniffing** handles dotfiles, Makefile-style names and
+  multi-suffix names for mime type and editor language.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

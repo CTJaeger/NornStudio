@@ -3,9 +3,19 @@
  * tabs. Only the recent-folders list is persisted (welcome-screen shortcut);
  * tabs are rebuilt from disk on demand.
  */
-import { listDir, readImageFile, readTextFile, watchWorkspace, writeTextFile, type DirEntry } from '../ipc';
+import {
+	closeWindowConfirmed,
+	listDir,
+	readImageFile,
+	readTextFile,
+	setDirtyTabs,
+	watchWorkspace,
+	writeTextFile,
+	type DirEntry
+} from '../ipc';
 import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
+import { t } from '../i18n';
 
 /** One open file in the editor. */
 export interface EditorTab {
@@ -13,6 +23,10 @@ export interface EditorTab {
 	name: string;
 	content: string;
 	dirty: boolean;
+	/** The disk mtime this tab's content was read with (or last saved at);
+	 *  saves compare against it so an external edit is never clobbered (S9).
+	 *  Null = unknown (e.g. a tab restored before the mtime existed). */
+	baseMtime: number | null;
 }
 
 /**
@@ -68,6 +82,13 @@ class UiStore {
 				void this.reloadWorkspace();
 			}, 400);
 		}).catch(() => undefined);
+		// Rust refuses the window close while a tab is dirty (C6) and asks
+		// here; confirming arms the one-shot close on the Rust side.
+		void listen('app://confirm-close', () => {
+			if (window.confirm(t('app.closeConfirm'))) {
+				void closeWindowConfirmed().catch(() => undefined);
+			}
+		}).catch(() => undefined);
 	}
 
 	/** Module id shown in the main area; null = welcome screen. */
@@ -97,6 +118,8 @@ class UiStore {
 	activities = $state<{ id: string; label: string }[]>([]);
 	/** In-flight file reads, keyed by path (duplicate-open guard). */
 	private opening = new Map<string, Promise<void>>();
+	/** Debounced timer for the dirty-tab sync to Rust (C6). */
+	private dirtySyncTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Monotonic request counter so the latest open click wins. */
 	private openSeq = 0;
 	/** Image currently shown in the viewer, if any. */
@@ -194,11 +217,15 @@ class UiStore {
 		if (!pending) {
 			pending = (async () => {
 				try {
-					const content = await readTextFile(path);
+					const { content, mtime_ms } = await readTextFile(path);
 					// Re-check after the await: a concurrent open may have won.
 					if (!this.tabs.some((tab) => tab.path === path)) {
 						const name = path.split(/[/\\]/).pop() ?? path;
-						this.tabs = [...this.tabs, { path, name, content, dirty: false }];
+						this.tabs = [
+							...this.tabs,
+							{ path, name, content, dirty: false, baseMtime: mtime_ms }
+						];
+						this.syncDirtySoon();
 					}
 					if (seq === this.openSeq) {
 						this.activeTabPath = path;
@@ -215,10 +242,27 @@ class UiStore {
 		await pending;
 	}
 
+	/** C6: tell Rust whether any tab is dirty (the window-close guard reads
+	 *  it). Debounced — typing flips dirty on every keystroke and must not
+	 *  cost an IPC round per keystroke. */
+	private syncDirtySoon(): void {
+		if (this.dirtySyncTimer) clearTimeout(this.dirtySyncTimer);
+		this.dirtySyncTimer = setTimeout(() => {
+			this.dirtySyncTimer = null;
+			const dirty = this.tabs.some((tab) => tab.dirty);
+			void setDirtyTabs(dirty).catch(() => undefined);
+		}, 300);
+	}
+
 	closeTab(path: string): void {
 		const idx = this.tabs.findIndex((tab) => tab.path === path);
 		if (idx === -1) return;
+		// C6: a dirty tab asks before it goes — closing is the one click that
+		// cannot be undone.
+		const tab = this.tabs[idx];
+		if (tab.dirty && !window.confirm(t('editor.discardTab'))) return;
 		this.tabs = this.tabs.filter((tab) => tab.path !== path);
+		this.syncDirtySoon();
 		if (this.activeTabPath === path) {
 			const next = this.tabs[idx] ?? this.tabs[idx - 1];
 			this.activeTabPath = next?.path ?? null;
@@ -231,6 +275,7 @@ class UiStore {
 		if (tab && tab.content !== content) {
 			tab.content = content;
 			tab.dirty = true;
+			this.syncDirtySoon();
 		}
 	}
 
@@ -239,8 +284,12 @@ class UiStore {
 		const tab = this.activeTab;
 		if (!tab || !tab.dirty) return false;
 		try {
-			await writeTextFile(tab.path, tab.content);
+			// S9: hand over the mtime this content came from; a conflict
+			// surfaces as an error status and keeps the tab dirty. The fresh
+			// mtime becomes the base for the next save.
+			tab.baseMtime = await writeTextFile(tab.path, tab.content, tab.baseMtime);
 			tab.dirty = false;
+			this.syncDirtySoon();
 			this.setStatus(null);
 			return true;
 		} catch (err) {
@@ -262,7 +311,7 @@ class UiStore {
 		void watchWorkspace(path).catch(() => undefined);
 		const name = path.split('/').filter(Boolean).pop() ?? path;
 		const root: TreeNode = {
-			entry: { name, path, is_dir: true, is_symlink: false },
+			entry: { name, path, is_dir: true, is_symlink: false, cyclic: false },
 			expanded: true,
 			children: null,
 			loading: true,
@@ -342,6 +391,12 @@ class UiStore {
 	/** Toggles a directory node, lazy-loading its children on first expand. */
 	async toggleNode(node: TreeNode): Promise<void> {
 		if (!node.entry.is_dir) return;
+		// S7: a symlink resolving into its own ancestor would grow an infinite
+		// tree — the node stays collapsed and says why.
+		if (node.entry.cyclic) {
+			this.setStatus(t('explorer.cyclicLink'));
+			return;
+		}
 		node.expanded = !node.expanded;
 		if (node.expanded && node.children === null) {
 			await this.loadChildren(node);

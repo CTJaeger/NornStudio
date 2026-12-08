@@ -12,6 +12,16 @@ export interface DirEntry {
 	path: string;
 	is_dir: boolean;
 	is_symlink: boolean;
+	/** Symlink resolving into its own ancestor: expanding would grow an
+	 *  infinite tree — the explorer refuses to expand these. */
+	cyclic: boolean;
+}
+
+/** A text file plus the mtime the save conflict check compares against
+ *  (mirrors Rust `FileRead`). */
+export interface FileRead {
+	content: string;
+	mtime_ms: number;
 }
 
 /** Directory listing with truncation flag (mirrors Rust `DirListing`). */
@@ -31,9 +41,10 @@ export function listDir(path: string): Promise<DirListing> {
 	return invoke<DirListing>('list_dir', { path });
 }
 
-/** Reads a text file (max 5 MiB, UTF-8); binary/oversized files are rejected. */
-export function readTextFile(path: string): Promise<string> {
-	return invoke<string>('read_text_file', { path });
+/** Reads a text file (max 5 MiB, UTF-8); binary/oversized files are rejected.
+ *  Carries the disk mtime so a later save can detect external edits. */
+export function readTextFile(path: string): Promise<FileRead> {
+	return invoke<FileRead>('read_text_file', { path });
 }
 
 /**
@@ -44,14 +55,36 @@ export function readImageFile(path: string): Promise<ArrayBuffer> {
 	return invoke<ArrayBuffer>('read_image_file', { path });
 }
 
-/** Writes text back (atomic temp+rename); same size cap as reading. */
-export function writeTextFile(path: string, content: string): Promise<void> {
-	return invoke<void>('write_text_file', { path, content });
+/** Writes text back (atomic temp+rename); same size cap as reading.
+ *  `expectedMtimeMs` is the mtime the file was read with — Rust refuses the
+ *  save when the disk moved in between (external editor). Returns the new
+ *  mtime so the next save compares against it. */
+export function writeTextFile(
+	path: string,
+	content: string,
+	expectedMtimeMs: number | null
+): Promise<number> {
+	return invoke<number>('write_text_file', { path, content, expectedMtimeMs });
 }
 
 /** App name + version, straight from the crate manifest. */
 export function appInfo(): Promise<AppInfo> {
 	return invoke<AppInfo>('app_info');
+}
+
+// ---------------------------------------------------------------------------
+// Window lifecycle (Phase 0 follow-up C6)
+// ---------------------------------------------------------------------------
+
+/** Tells Rust whether any editor tab is dirty; with dirty tabs Rust refuses
+ *  the window close and asks the frontend (`app://confirm-close`). */
+export function setDirtyTabs(dirty: boolean): Promise<void> {
+	return invoke<void>('set_dirty_tabs', { dirty });
+}
+
+/** The user confirmed closing with dirty tabs — Rust lets the window close. */
+export function closeWindowConfirmed(): Promise<void> {
+	return invoke<void>('close_window_confirmed');
 }
 
 // ---------------------------------------------------------------------------

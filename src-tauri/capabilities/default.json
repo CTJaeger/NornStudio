@@ -6,7 +6,8 @@
     "main"
   ],
   "permissions": [
-    "core:default",
-    "dialog:default"
+    "core:event:default",
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

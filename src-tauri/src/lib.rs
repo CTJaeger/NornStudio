@@ -17,6 +17,12 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(commands::chat::ChatState::default())
         .manage(commands::watch::WatchState::default())
+        .manage(commands::lifecycle::LifecycleState::default())
+        .on_window_event(commands::lifecycle::on_window_event)
+        .setup(|app| {
+            commands::lifecycle::migrate_config_dir(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_info,
             commands::fs::list_dir,
@@ -47,7 +53,9 @@ pub fn run() {
             commands::skills::skills_add_source,
             commands::skills::skills_remove_source,
             commands::skills::skills_set_enabled,
-            commands::skills::skills_read
+            commands::skills::skills_read,
+            commands::lifecycle::set_dirty_tabs,
+            commands::lifecycle::close_window_confirmed
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

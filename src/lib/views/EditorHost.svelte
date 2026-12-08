@@ -26,7 +26,7 @@ const active = $derived(ui.activeTab);
 					<button
 						type="button"
 						class="close"
-						title={t('editor.unsaved')}
+						title={tab.dirty ? t('editor.closeTabDirty') : t('editor.closeTab')}
 						onclick={() => ui.closeTab(tab.path)}>×</button
 					>
 				</div>

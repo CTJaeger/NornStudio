@@ -32,8 +32,12 @@ interface PersistedSettings {
 
 const STORAGE_KEY = 'ai-studio.settings';
 
-function load(): PersistedSettings {
-	const fallback: PersistedSettings = {
+/** Settings writes are debounced (P3): a slider drag or a module toggle
+ *  storm would otherwise hit localStorage on every keystroke-equivalent. */
+const PERSIST_DEBOUNCE_MS = 250;
+
+function fallbackSettings(): PersistedSettings {
+	return {
 		version: 1,
 		theme: 'system',
 		language: 'system',
@@ -42,45 +46,100 @@ function load(): PersistedSettings {
 		modules: {},
 		moduleConfig: {}
 	};
+}
+
+// C9: validate every field on its own — one corrupt field (a hand-edited
+// localStorage blob, an older write with a different shape) must not throw
+// away the whole settings set, and an invalid field must never reach the
+// UI as a malformed value.
+function isTheme(v: unknown): v is ThemeMode {
+	return v === 'system' || v === 'light' || v === 'dark';
+}
+function isLanguage(v: unknown): v is LanguageMode {
+	return v === 'system' || v === 'en' || v === 'de';
+}
+function isFlagMap(v: unknown): v is Record<string, boolean> {
+	if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+	return Object.values(v).every((x) => typeof x === 'boolean');
+}
+function isConfigMap(v: unknown): v is Record<string, Record<string, string | boolean | number>> {
+	if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+	return Object.values(v).every(
+		(cfg) =>
+			typeof cfg === 'object' &&
+			cfg !== null &&
+			!Array.isArray(cfg) &&
+			Object.values(cfg).every(
+				(x) => typeof x === 'string' || typeof x === 'boolean' || typeof x === 'number'
+			)
+	);
+}
+
+function load(): PersistedSettings {
+	const fallback = fallbackSettings();
 	if (!browser) return fallback;
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
 		if (!raw) return fallback;
-		const parsed = JSON.parse(raw) as PersistedSettings;
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== 'object' || parsed === null) return fallback;
+		const p = parsed as Record<string, unknown>;
 		// Version gate: unknown shapes fall back instead of crashing the shell.
-		if (parsed.version !== 1) return fallback;
-		return { ...fallback, ...parsed };
+		if (p.version !== 1) return fallback;
+		return {
+			version: 1,
+			theme: isTheme(p.theme) ? p.theme : fallback.theme,
+			language: isLanguage(p.language) ? p.language : fallback.language,
+			webTools: typeof p.webTools === 'boolean' ? p.webTools : fallback.webTools,
+			commandTools:
+				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
+			modules: isFlagMap(p.modules) ? p.modules : fallback.modules,
+			moduleConfig: isConfigMap(p.moduleConfig) ? p.moduleConfig : fallback.moduleConfig
+		};
 	} catch {
 		return fallback;
 	}
 }
 
-class SettingsStore {
-	theme = $state<PersistedSettings['theme']>('system');
-	language = $state<PersistedSettings['language']>('system');
-	webTools = $state<PersistedSettings['webTools']>(true);
-	commandTools = $state<PersistedSettings['commandTools']>(true);
-	modules = $state<Record<string, boolean>>({});
-	moduleConfig = $state<Record<string, Record<string, string | boolean | number>>>({});
+/** The persisted settings as they are at module load — the class fields and
+ *  the pre-paint theme bootstrap below both read this, so one parse serves
+ *  the whole startup path. */
+const persisted = load();
 
-	/** Resolved theme after applying the 'system' override. */
-	resolvedTheme = $state<'light' | 'dark'>('light');
+/** Theme resolution without the store (the pre-paint bootstrap needs it
+ *  before any instance state exists). */
+function resolveThemeNow(mode: ThemeMode): 'light' | 'dark' {
+	return mode === 'system'
+		? window.matchMedia('(prefers-color-scheme: dark)').matches
+			? 'dark'
+			: 'light'
+		: mode;
+}
+
+class SettingsStore {
+	theme = $state<PersistedSettings['theme']>(persisted.theme);
+	language = $state<PersistedSettings['language']>(persisted.language);
+	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
+	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
+	modules = $state<Record<string, boolean>>(persisted.modules);
+	moduleConfig = $state<Record<string, Record<string, string | boolean | number>>>(
+		persisted.moduleConfig
+	);
+
+	/** Resolved theme after applying the 'system' override; starts at the
+	 *  pre-paint bootstrap value so the first render never disagrees with
+	 *  the document attribute. */
+	resolvedTheme = $state<'light' | 'dark'>(browser ? resolveThemeNow(persisted.theme) : 'light');
 	/** Resolved locale code after applying the 'system' override. */
 	resolvedLanguage = $state<string>('en');
 
 	private mediaQuery: MediaQueryList | null = null;
+	/** Pending debounced write (P3); null when nothing is queued. */
+	private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 	/** Reads persisted state and subscribes to system theme changes. */
 	init(): void {
 		if (!browser) return;
-		const s = load();
-		this.theme = s.theme;
-		this.language = s.language;
-		this.webTools = s.webTools;
-		this.commandTools = s.commandTools;
-		this.modules = s.modules;
-		this.moduleConfig = s.moduleConfig;
-
 		this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
 		this.mediaQuery.addEventListener('change', () => this.recompute());
 		this.recompute();
@@ -98,7 +157,26 @@ class SettingsStore {
 				: this.language;
 	}
 
+	/** Queues a debounced write (P3): settings changes are cheap state flips
+	 *  that must not each cost a localStorage serialisation. */
 	private persist(): void {
+		if (!browser) return;
+		if (this.persistTimer) clearTimeout(this.persistTimer);
+		this.persistTimer = setTimeout(() => {
+			this.persistTimer = null;
+			this.writePersist();
+		}, PERSIST_DEBOUNCE_MS);
+	}
+
+	/** Writes any queued settings change out right now (pagehide flush). */
+	flushPersist(): void {
+		if (this.persistTimer === null) return;
+		clearTimeout(this.persistTimer);
+		this.persistTimer = null;
+		this.writePersist();
+	}
+
+	private writePersist(): void {
 		if (!browser) return;
 		const data: PersistedSettings = {
 			version: 1,
@@ -109,7 +187,14 @@ class SettingsStore {
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
 		};
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+		try {
+			localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+		} catch (err) {
+			// C14: a full quota must not throw into the caller's click handler;
+			// settings stay in memory for this session and the failure is
+			// visible in the dev log.
+			console.warn('[settings] could not persist (quota?):', err);
+		}
 	}
 
 	setTheme(mode: ThemeMode): void {
@@ -159,3 +244,13 @@ class SettingsStore {
 }
 
 export const settings = new SettingsStore();
+
+// C5: the theme attribute must be on the document BEFORE the first paint,
+// otherwise a dark-mode user gets a white flash while the shell boots. The
+// module scope runs when the bundle loads, ahead of any component render;
+// `init()` later re-applies it with the live media query attached.
+if (browser) {
+	document.documentElement.dataset.theme = resolveThemeNow(persisted.theme);
+	// A debounced write queued a few ms before a fast close must not be lost.
+	window.addEventListener('pagehide', () => settings.flushPersist());
+}
