@@ -360,6 +360,20 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// The first existing default ssh identity key — the files ssh falls back to
+/// when the agent holds nothing. Only the PATH is handed to libgit2; the
+/// private key never enters app code, logs or IPC.
+fn default_identity_key_in(dir: &Path) -> Option<PathBuf> {
+    ["id_ed25519", "id_rsa", "id_ecdsa"]
+        .iter()
+        .map(|name| dir.join(".ssh").join(name))
+        .find(|p| p.is_file())
+}
+
+fn default_identity_key() -> Option<PathBuf> {
+    default_identity_key_in(&home_dir())
+}
+
 /// Runs `gh auth token` with a cleared env (only HOME/XDG_/LC_/DBUS_ survive),
 /// stdout and stderr captured SEPARATELY and capped, killed after a short
 /// timeout. Keeping stdout alone means the token can never share a string with
@@ -516,13 +530,19 @@ pub fn token_callbacks(token: Option<&str>, allowed_host: &str) -> RemoteCallbac
     let host = allowed_host.to_string();
     let mut cbs = RemoteCallbacks::new();
     cbs.credentials(move |req_url, username_from_url, _cred_type| {
-        // SSH transport (ssh://… or git@host:path): authenticate through the
-        // user's ssh-agent — the same keys the command-line git uses. The app
-        // never reads key files or passphrases itself.
+        // SSH transport (ssh://… or git@host:path): the user's identity key,
+        // or the agent when no default key file exists — the same pair of
+        // sources the command-line ssh falls back through. An empty agent
+        // alone answers nothing usable, so libgit2 offers no key at all and
+        // the remote drops the connection ("Failed getting response").
         let ssh = req_url.starts_with("ssh://")
             || (username_from_url.is_some() && !req_url.starts_with("http"));
         if ssh {
-            return Cred::ssh_key_from_agent(username_from_url.unwrap_or("git"));
+            let user = username_from_url.unwrap_or("git");
+            if let Some(key) = default_identity_key() {
+                return Cred::ssh_key(user, None, &key, None);
+            }
+            return Cred::ssh_key_from_agent(user);
         }
         let token = owned.as_deref().unwrap_or("");
         let matches_host = reqwest::Url::parse(req_url)
@@ -1110,6 +1130,26 @@ fn parse_origin_owner_repo(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_key_prefers_the_first_existing_default_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing yet: no key, the agent stays the fallback.
+        assert!(default_identity_key_in(dir.path()).is_none());
+        std::fs::create_dir(dir.path().join(".ssh")).unwrap();
+        std::fs::write(dir.path().join(".ssh").join("id_ecdsa"), "").unwrap();
+        assert!(
+            default_identity_key_in(dir.path())
+                .unwrap()
+                .ends_with("id_ecdsa")
+        );
+        std::fs::write(dir.path().join(".ssh").join("id_ed25519"), "").unwrap();
+        assert!(
+            default_identity_key_in(dir.path())
+                .unwrap()
+                .ends_with("id_ed25519")
+        );
+    }
 
     #[test]
     fn sanitize_token_rejects_paste_accidents_without_echoing_it() {
