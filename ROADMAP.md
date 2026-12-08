@@ -492,6 +492,15 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
 - [ ] i18n en/de; gates green; single version bump covering the whole
       post-2f finding batch (SCM op feedback, PR 422 detail, this phase)
 
+### 2.6 — Welcome screen: recent project folders (user request 2026-12-08)
+- [x] Heading renamed to "Recent project folders" / "Zuletzt geöffnete
+      Projektordner" (i18n, rides the post-2f batch)
+- [ ] Each entry shows its folder path under the name in a smaller, muted
+      font — the markup (`.recent-path`) has existed since 4556088 and the
+      dev bundle serves it, but the 2026-12-08 welcome screenshot showed
+      names only (stale view?); verify after a full restart and fix if it
+      truly does not render
+
 ## Phase 3 — Agent Workflows
 
 - [ ] Tool-use loop per provider (read file, write file, run command, search)

@@ -48,6 +48,13 @@
 	let creating = $state(false);
 	let createError = $state<string | null>(null);
 
+	/** True when the remote offers no branch other than base: head and base
+	 *  can then never differ, so the dead end gets an explanation instead of
+	 *  a silently disabled button. */
+	const noOtherBranch = $derived(
+		branchesLoaded && base !== '' && !branches.some((b) => b !== base)
+	);
+
 	async function loadBranches(): Promise<void> {
 		const token = ++branchToken;
 		branchesFailure = null;
@@ -203,6 +210,10 @@
 			</div>
 			{#if branchesFailure}
 				<p class="hint">{branchesFailure}</p>
+			{:else if noOtherBranch}
+				<p class="hint">
+					{t('git.prNoOtherBranch').replace('{branch}', base)}
+				</p>
 			{:else if head.trim() !== '' && head.trim() === base.trim()}
 				<p class="hint">{t('git.prSameBranch')}</p>
 			{/if}

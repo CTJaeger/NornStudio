@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it was pushed); a head/base that does not exist on the remote is
   rejected by GitHub with 422 "head invalid", and free text invited
   exactly that.
+- **PR create card explains a one-branch remote** — when the remote offers
+  no branch other than base, head and base can never differ; a hint now
+  says to push a feature branch first instead of leaving Create silently
+  disabled.
+- **Welcome screen** — the heading reads "Recent project folders", and
+  each entry shows its folder path under the name in a smaller, muted font
+  (the path line was already in the code; the heading rename lands here).
 
 ## [0.16.0] - 2026-12-08
 
