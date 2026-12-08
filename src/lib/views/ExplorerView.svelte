@@ -221,6 +221,12 @@ $effect(() => {
 		</div>
 	{/if}
 
+	{#if ui.workspacePath && git.refreshError}
+		<!-- A failed status refresh keeps the last bar visible (best effort),
+		     so say that it is stale instead of pretending tracking works. -->
+		<p class="git-error" title={git.refreshError}>{t('git.statusUnavailable')}</p>
+	{/if}
+
 	{#if git.status?.is_repo}
 		<!-- 2a git bar: branch (or detached sha), sync counts against the
 		     LOCAL upstream ref, honest caps — submodules/truncated are said,

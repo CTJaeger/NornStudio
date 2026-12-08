@@ -19,6 +19,11 @@ const REFRESH_DEBOUNCE_MS = 800;
 class GitStore {
 	status = $state<GitStatus | null>(null);
 
+	/** Last refresh failure, if any. The best-effort contract keeps the last
+	 *  status on failure, which once hid a vanished `.git` behind a stale git
+	 *  bar; the explorer shows this so the silence is never silent. */
+	refreshError = $state<string | null>(null);
+
 	/** Repo-relative file status, for exact-path tree rows. */
 	entryStatus = $derived.by(
 		() =>
@@ -71,9 +76,14 @@ class GitStore {
 		const seq = ++this.seq;
 		try {
 			const next = await gitStatus(path);
-			if (seq === this.seq) this.status = next;
-		} catch {
-			// Intentionally silent — see above.
+			if (seq === this.seq) {
+				this.status = next;
+				this.refreshError = null;
+			}
+		} catch (err) {
+			// Status keeps its last value (stale markers beat an error storm),
+			// but the failure is recorded for the UI to show.
+			this.refreshError = String(err);
 		}
 	}
 }

@@ -31,6 +31,7 @@ export default {
 	'git.detachedHead': 'Detached HEAD',
 	'git.syncTitle': '{ahead} ahead of, {behind} behind the upstream branch (local refs only — nothing was fetched)',
 	'git.submodulesHint': 'This repository contains submodules — their state is not shown yet.',
+	'git.statusUnavailable': 'Git status unavailable — the folder may not be a repository anymore.',
 	'git.truncatedHint': 'Too many changes to list — the status is capped.',
 	'git.statusModified': 'Modified',
 	'git.statusAdded': 'Added',

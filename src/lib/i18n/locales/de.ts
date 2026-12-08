@@ -32,6 +32,7 @@ export default {
 	'git.syncTitle': '{ahead} ahead, {behind} behind dem Upstream-Zweig (nur lokale Refs — es wurde nichts geladen)',
 	'git.submodulesHint': 'Dieses Repository enthält Submodule — ihr Status wird noch nicht angezeigt.',
 	'git.truncatedHint': 'Zu viele Änderungen zum Listen — der Status ist begrenzt.',
+	'git.statusUnavailable': 'Git-Status nicht verfügbar — der Ordner ist vielleicht kein Repository mehr.',
 	'git.statusModified': 'Geändert',
 	'git.statusAdded': 'Hinzugefügt',
 	'git.statusDeleted': 'Gelöscht',
