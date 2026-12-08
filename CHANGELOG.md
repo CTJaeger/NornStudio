@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-08
+
+### Added
+
+- **Commit graph (Phase 2d)** — a new Repository page in the activity bar:
+  the open repository's history drawn as lanes with merge curves, ref chips
+  (branches, tags, HEAD) and rows that window as you scroll (500 commits per
+  page, loaded on demand). Selecting a commit opens a detail pane with the
+  full message, author, date, sha, the tags on it and its changed files
+  against the first parent. The graph walks all local branch heads, so side
+  branches render as their own lanes; remote refs stay out (the graph is
+  local history). The lane layout is a pure, fixture-tested function; the
+  frontend test suite runs under `npm test` (node --test, no framework).
+
+### Fixed
+
+- **GitHub and Source Control panes scroll** — the sidebar clips overflow and
+  both panes had no scroll of their own, so long repository lists were cut
+  off at the viewport edge. Both panes now fill the sidebar height and
+  scroll inside it.
+
 ## [0.13.0] - 2026-12-08
 
 ### Added

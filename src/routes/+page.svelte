@@ -10,7 +10,7 @@
 import { onMount, type Component } from 'svelte';
 // Side-effect import registers the built-in modules; the icon constants are
 // the single source for the fixed chat/tools/skills/settings entries below.
-import { ICON_CHAT, ICON_SETTINGS, ICON_SKILLS, ICON_TOOLS } from '../lib/modules/builtin';
+import { ICON_CHAT, ICON_GIT, ICON_SETTINGS, ICON_SKILLS, ICON_TOOLS } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
@@ -94,6 +94,8 @@ const sidebars = $derived(sidebarModules());
 const toolsModule = allModules().find((m) => m.id === 'core.tools');
 // Skills library (Phase 1c): same fixed-entry pattern as the tools.
 const skillsModule = allModules().find((m) => m.id === 'core.skills');
+// Commit graph (Phase 2d): the repository page, same fixed-entry pattern.
+const gitModule = allModules().find((m) => m.id === 'core.git');
 </script>
 
 <div
@@ -185,6 +187,27 @@ const skillsModule = allModules().find((m) => m.id === 'core.skills');
 				>
 					<!-- Strato-set inner markup (assets/icons/strato). -->
 					{@html ICON_SKILLS}
+				</svg>
+			</button>
+		{/if}
+		{#if gitModule && isActive(gitModule)}
+			<button
+				class:active={ui.mainView === 'core.git'}
+				title={gitModule.name}
+				onclick={() => (ui.mainView = ui.mainView === 'core.git' ? null : 'core.git')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_GIT}
 				</svg>
 			</button>
 		{/if}

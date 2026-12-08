@@ -411,12 +411,21 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       requires `branch.<name>.remote` and records the merge ref itself.
 
 ### 2d — Graphical repository page (commit graph) · 0.14.0
-- [ ] `git_log` (topological revwalk, paged 500), `git_commit_files`,
+- [x] `git_log` (topological revwalk, paged 500), `git_commit_files`,
       `git_tag_list`
-- [ ] `core.git` module: virtualized commit rows (lane bubble column +
+- [x] `core.git` module: virtualized commit rows (lane bubble column +
       subject/author/date/SHA/refs/comment chip) + SVG lane overlay +
       detail pane (message, changed files, tags); Strato icons
-- [ ] Lane algorithm as a pure TS function (linear, branch+merge fixtures)
+- [x] Lane algorithm as a pure TS function (linear, branch+merge fixtures)
+
+      Deviations: the comment chip slot renders with 2e's comment data (no
+      comment source exists yet); the graph decorates LOCAL refs only (local
+      branches, peeled tags, HEAD — remote names would repaint every fetch);
+      virtualization is dependency-free windowing over a fixed 26px row; the
+      activity-bar entry reuses the existing Strato git mark instead of a new
+      icon; lane tests run under `npm test` via node --test (native TS
+      stripping, no framework dep). `git_log` walks all local branch heads +
+      HEAD so side branches render as lanes.
 
 ### 2e — PRs + issues via REST, comments on the graph · 0.15.0
 - [ ] `github_pr_list/create`, `github_issue_list/comment`,

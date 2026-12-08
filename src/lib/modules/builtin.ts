@@ -164,3 +164,20 @@ registerModule({
 	settingsSchema: [],
 	load: async () => ({ component: (await import('../views/SourceControlView.svelte')).default })
 });
+
+/** Repository graph (2d): the Strato git mark — a trunk with a side branch —
+ *  reused as the activity-bar entry for the commit-graph page. */
+export const ICON_GIT = `<circle cx="6.5" cy="5" r="2.1" fill="#6c93ff" fill-opacity="0.32"/><circle cx="6.5" cy="19" r="2.1" fill="#6c93ff" fill-opacity="0.32"/><circle cx="17.5" cy="9.5" r="2.1" fill="#6c93ff" fill-opacity="0.32"/><path d="M6.5 7.1v9.8"/><path d="M17.5 11.6c0 3.2-2.6 4.6-5.6 5-1.9.3-3.2 1-4.1 1.9"/>`;
+
+registerModule({
+	id: 'core.git',
+	name: 'Repository',
+	version: '0.1.0',
+	description:
+		'Commit graph of the open repository: lanes, merge curves, refs and a detail pane with the message, changed files and tags.',
+	surface: 'main',
+	icon: ICON_GIT,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/GitGraphView.svelte')).default })
+});

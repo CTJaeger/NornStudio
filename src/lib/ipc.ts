@@ -721,3 +721,54 @@ export function gitPull(path: string, baseUrl: string): Promise<GitPullResult> {
 export function gitPush(path: string, baseUrl: string): Promise<string> {
 	return invoke<string>('git_push', { path, baseUrl });
 }
+
+// -- Phase 2d: commit history -------------------------------------------------
+
+export interface GitCommitInfo {
+	oid: string;
+	summary: string;
+	body: string;
+	author: string;
+	email: string;
+	/** Unix seconds of the commit date. */
+	time: number;
+	/** First parent = the line the commit continues; the rest are merged in. */
+	parents: string[];
+	/** Local branch names, tag names and the HEAD marker on this commit. */
+	refs: string[];
+}
+
+export interface GitLogPage {
+	commits: GitCommitInfo[];
+	has_more: boolean;
+}
+
+export interface GitCommitFile {
+	path: string;
+	status: string;
+}
+
+export interface GitCommitFiles {
+	files: GitCommitFile[];
+	truncated: boolean;
+}
+
+export interface GitTagInfo {
+	name: string;
+	/** The commit the tag resolves to (annotated tags peeled). */
+	oid: string;
+}
+
+/** One page of topological history, newest first; `skip` pages deeper. */
+export function gitLog(path: string, skip: number): Promise<GitLogPage> {
+	return invoke<GitLogPage>('git_log', { path, skip });
+}
+
+/** Files a commit changed against its first parent (root: against empty). */
+export function gitCommitFiles(path: string, oid: string): Promise<GitCommitFiles> {
+	return invoke<GitCommitFiles>('git_commit_files', { path, oid });
+}
+
+export function gitTagList(path: string): Promise<GitTagInfo[]> {
+	return invoke<GitTagInfo[]>('git_tag_list', { path });
+}

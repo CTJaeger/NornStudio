@@ -9,6 +9,7 @@ pub mod file_tools;
 pub mod fs;
 pub mod git;
 pub mod github;
+pub mod history;
 pub mod keys;
 pub mod lifecycle;
 pub mod rules;
