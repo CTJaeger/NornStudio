@@ -150,6 +150,9 @@ onMount(() => {
 		gap: 8px;
 		padding: 10px;
 		font-size: 12px;
+		/* Same as the GitHub pane: the sidebar clips, the pane scrolls. */
+		height: 100%;
+		overflow-y: auto;
 	}
 	.scm-head {
 		display: flex;

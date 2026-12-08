@@ -255,6 +255,10 @@ onMount(() => {
 		gap: 10px;
 		padding: 10px;
 		font-size: 12px;
+		/* The sidebar container clips (overflow: hidden); a long repo list
+		   must scroll inside the pane, not vanish at the viewport edge. */
+		height: 100%;
+		overflow-y: auto;
 	}
 	.gh-head {
 		display: flex;
