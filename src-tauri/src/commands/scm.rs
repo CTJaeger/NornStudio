@@ -189,9 +189,25 @@ fn stage_blocking(raw: &str, files: &[String]) -> Result<(), String> {
         .index()
         .map_err(|e| format!("opening the index failed: {e}"))?;
     for f in files {
-        index
-            .add_path(&rel_path(f)?)
-            .map_err(|e| format!("staging `{f}` failed: {e}"))?;
+        let rel = rel_path(f)?;
+        // A deleted worktree file cannot be added — libgit2 stats the path
+        // and fails with NotFound — yet a rename or a plain delete must be
+        // stageable or its deletion stays a dead leftover forever. Staging
+        // such a deletion is exactly dropping the index entry.
+        let exists = repo
+            .workdir()
+            .map(|wd| wd.join(&rel).exists())
+            .unwrap_or(false);
+        if exists {
+            index
+                .add_path(&rel)
+                .map_err(|e| format!("staging `{f}` failed: {e}"))?;
+        } else {
+            // stage 0: the deletion lives in the plain (non-conflict) entry.
+            index
+                .remove(&rel, 0)
+                .map_err(|e| format!("staging `{f}` failed: {e}"))?;
+        }
     }
     index
         .write()
@@ -833,6 +849,37 @@ mod tests {
             .unwrap()
             .iter()
             .any(|s| s.path().ok() == Some(file) && s.status().contains(flag))
+    }
+
+    #[test]
+    fn staging_a_deleted_file_records_the_deletion() {
+        let (_dir, _repo, root) = fixture();
+        fs::remove_file(root.join("tracked.txt")).unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        // The deletion is staged: no index entry left, and the status reads
+        // as a staged delete instead of an unstaged leftover.
+        let repo = Repository::open(&root).unwrap();
+        assert!(
+            repo.index()
+                .unwrap()
+                .get_path(Path::new("tracked.txt"), 0)
+                .is_none()
+        );
+        assert!(has_index_change(
+            &root,
+            "tracked.txt",
+            git2::Status::INDEX_DELETED
+        ));
+        // A rename is delete + add; both sides stage cleanly now.
+        fs::write(root.join("renamed.txt"), "new\n").unwrap();
+        stage_blocking(&root_str(&root), &["renamed.txt".to_string()]).unwrap();
+        let repo = Repository::open(&root).unwrap();
+        assert!(
+            repo.index()
+                .unwrap()
+                .get_path(Path::new("renamed.txt"), 0)
+                .is_some()
+        );
     }
 
     #[test]
