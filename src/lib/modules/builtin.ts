@@ -122,3 +122,28 @@ registerModule({
 	settingsSchema: [],
 	load: async () => ({ component: (await import('../views/SkillsView.svelte')).default })
 });
+// GitHub: a hub mark — one filled core node with spokes to satellite nodes
+// (Strato grammar: a single fill shape plus stroke paths, 24x24).
+export const ICON_GITHUB = `<circle cx="12" cy="12" r="2.7" fill="#6c93ff" fill-opacity="0.32"/><path d="M12 9.3V4.6M12 14.7v4.7M9.6 10.6 5.6 8.3M14.4 10.6l4-2.3M9.6 13.4l-4 2.3M14.4 13.4l4 2.3"/>`;
+
+registerModule({
+	id: 'core.github',
+	name: 'GitHub',
+	version: '0.1.0',
+	description:
+		'GitHub connection: token vault, gh credential import, repository list and one-click clone into the open workspace.',
+	surface: 'sidebar',
+	icon: ICON_GITHUB,
+	defaultActive: true,
+	settingsSchema: [
+		{
+			key: 'baseUrl',
+			label: 'API base URL',
+			type: 'string',
+			default: 'https://github.com',
+			description:
+				'github.com, or the base URL of your GitHub Enterprise server; /api/v3 is appended when the base does not name an API path.'
+		}
+	],
+	load: async () => ({ component: (await import('../views/GitHubView.svelte')).default })
+});

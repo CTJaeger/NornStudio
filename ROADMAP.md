@@ -376,14 +376,21 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       update live
 
 ### 2b — GitHub auth + clone · 0.12.0
-- [ ] PAT storage via the existing vault (provider `github`; no new secret
+- [x] PAT storage via the existing vault (provider `github`; no new secret
       IPC); one-shot `gh` credential import (best-effort, manual fallback)
-- [ ] Auth status/health probe (`/user` + rate limit); `core.github` module
-      with GHE base-URL setting
-- [ ] Discovery-first repo list + one-click clone into the open workspace;
+- [x] Auth status/health probe (`/user` + rate limit); `core.github` module
+      with GHE base-URL setting — deviation: `/user` runs as the save-time
+      verification gate (a 401 deletes the dead token); rate limits map to
+      one stable error message, no persisted counter (the probe cadence
+      would need a UI surface worth the noise)
+- [x] Discovery-first repo list + one-click clone into the open workspace;
       git2 credential callback (token never in argv/env/logs/error strings)
-- [ ] Offline clone test from a local file:// fixture; secret-leak grep of
-      new error paths
+      — the callback offers the token only to the exact configured https
+      host; http/ssh clone URLs are refused
+- [x] Offline clone test from a local file:// fixture; secret-leak grep of
+      new error paths — deviation: the leak check is a unit assertion on
+      every error-producing path (sanitize_token + a failed clone), which
+      is stronger than a source grep; the frontend never holds a token
 
 ### 2c — Commit / push / pull / diff + branch switcher · 0.13.0
 - [ ] `git_diff` (hunk-bounded, size-capped), stage/unstage, commit

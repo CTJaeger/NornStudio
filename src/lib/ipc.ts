@@ -599,3 +599,56 @@ export interface GitStatus {
 export function gitStatus(path: string): Promise<GitStatus> {
 	return invoke<GitStatus>('git_status', { path });
 }
+
+// -- GitHub (Phase 2b) -------------------------------------------------------
+
+/** Presence-only auth state: the token itself never crosses IPC. */
+export interface GithubAuthStatus {
+	token_present: boolean;
+	/** The `gh` CLI is on PATH — offers one-click credential import. */
+	gh_present: boolean;
+}
+
+/** The verified account behind a stored token (login + display name). */
+export interface GithubUser {
+	login: string;
+	name: string | null;
+}
+
+export interface GithubRepo {
+	name: string;
+	full_name: string;
+	private: boolean;
+	clone_url: string;
+	default_branch: string | null;
+	updated_at: string | null;
+}
+
+export function githubAuthStatus(): Promise<GithubAuthStatus> {
+	return invoke<GithubAuthStatus>('github_auth_status');
+}
+
+/** Stores a pasted PAT and verifies it against /user; the login comes back,
+ *  the token does not. */
+export function githubSaveToken(baseUrl: string, token: string): Promise<GithubUser> {
+	return invoke<GithubUser>('github_save_token', { baseUrl, token });
+}
+
+/** One-click import of the `gh` CLI credential — read, stored and verified
+ *  inside Rust; the token never crosses IPC. */
+export function ghImportToken(baseUrl: string): Promise<GithubUser> {
+	return invoke<GithubUser>('gh_import_token', { baseUrl });
+}
+
+export function githubDisconnect(): Promise<void> {
+	return invoke<void>('github_disconnect');
+}
+
+export function githubListRepos(baseUrl: string): Promise<GithubRepo[]> {
+	return invoke<GithubRepo[]>('github_list_repos', { baseUrl });
+}
+
+/** Clones `url` into `target` (absolute, must not exist yet). */
+export function gitClone(baseUrl: string, url: string, target: string): Promise<string> {
+	return invoke<string>('git_clone', { baseUrl, url, target });
+}

@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **GitHub connection (Phase 2b)** — a new GitHub pane: paste a personal
+  access token (stored in the same vault as provider keys, never leaving
+  the machine, never crossing IPC) or import the `gh` CLI credential in one
+  click; the verified login is confirmed against the API before the token
+  is kept. The pane lists the account's most recently pushed repositories
+  with a one-click clone into the open workspace. GitHub Enterprise servers
+  are supported through a base-URL setting. Clones authenticate through a
+  git credential callback that offers the token only to the configured
+  https host; http and ssh clone URLs are refused.
+- **Chat: per-chat toggles from the first open** — the Auto-compact / Web /
+  Cmd chips no longer vanish when no conversation exists yet: they render
+  from the first open and set persisted new-chat defaults that new
+  conversations seed from.
+
 - **Git status in the explorer (Phase 2a)** — opening a folder detects a git
   repository: the pane header shows the branch (or the detached HEAD sha)
   with ↑/↓ sync counts against the local upstream ref (nothing is fetched),
