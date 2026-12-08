@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page-supplied title/source head fields are now capped at 1 KiB (a crafted
   `<title>` could otherwise push ~2 MB past the 64 KiB text cap into the
   model's context), and guard-time DNS resolution got a 10 s timeout.
+- **Guarded link opener**: citation chips now open their URL in the default
+  browser through a Rust command that runs the same outbound guard as
+  `web_fetch` (http/https only, no embedded credentials, no blocked address
+  ranges) before handing the URL to the desktop environment. No Tauri
+  capability widening — the guard lives in our own command.
 
 ### Changed
 
@@ -33,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings writes** are debounced (250 ms, flushed on page close).
 - **All filesystem IPC** runs on blocking-thread-pool tasks, so a slow
   network filesystem can no longer stall the IPC threads.
+- **README** reworked for the 0.10.0 reality (features, gates, status); it
+  still described the Phase 0 skeleton before.
+- **17 dead i18n keys** removed from both locales (verified against every
+  dynamic `t(\`...\`)` construction before deletion).
 
 ### Fixed
 
@@ -51,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "unsaved changes"; status messages can be dismissed from the bar.
 - **Extension sniffing** handles dotfiles, Makefile-style names and
   multi-suffix names for mime type and editor language.
+- **Skills no longer scan twice at startup**: the shell's startup scan and
+  the chat view's `/name` picker preload both walked every source; the
+  preload (pruning included) is now the single startup scan.
 
 ## [0.10.0] - 2026-12-08
 

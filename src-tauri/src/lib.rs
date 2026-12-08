@@ -55,7 +55,8 @@ pub fn run() {
             commands::skills::skills_set_enabled,
             commands::skills::skills_read,
             commands::lifecycle::set_dirty_tabs,
-            commands::lifecycle::close_window_confirmed
+            commands::lifecycle::close_window_confirmed,
+            commands::web::open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

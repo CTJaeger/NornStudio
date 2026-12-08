@@ -200,10 +200,13 @@ packages — and use them with **whatever model is active**, cloud or local.
       sort by group/name
 - [x] Registry: per-skill **activate/deactivate toggle** (persisted); disabled skills
       never reach a model (batch toggles; default-on per the rules precedent)
-- [x] **Deletion sync:** on rescan (manual button + automatic on app start; FS-watcher
-      via `notify` crate later), skills whose source file no longer exists are removed
-      from the registry automatically — no stale entries (pruning skips entries under
-      uncleanly-scanned sources, so a transient failure never re-enables them)
+- [x] **Deletion sync:** on rescan (manual button + automatic on app start — the
+      chat view's `/name` picker preload is the single startup scan, a duplicate
+      shell scan was removed 2026-12-08; FS-watcher via `notify` crate stays
+      deferred per user decision 2026-12-08), skills whose source file no
+      longer exists are removed from the registry automatically — no stale
+      entries (pruning skips entries under uncleanly-scanned sources, so a
+      transient failure never re-enables them)
 - [x] Model-agnostic delivery: enabled skills are exposed to the provider bus and
       injected into the active model's context (system-prompt section or skill tool
       call) — identical behavior for Claude/OpenAI/Gemini/Ollama/local
@@ -230,7 +233,9 @@ bus — no external service, no API keys.
 - [x] **Web tool on the provider bus** (Rust, `commands/web.rs`):
       `web_search` (keyless DuckDuckGo HTML endpoint — user decision
       2026-12-07; the endpoint challenges some networks, and the tool then
-      degrades to a retry/fetch hint the model can act on) and `web_fetch`
+      degrades to a retry/fetch hint the model can act on — confirmed as the
+      final fallback posture on 2026-12-08: no configurable endpoint, no
+      keyed API) and `web_fetch`
       (page → markdown-ish text via `scraper` + own extractor), with the same
       size-cap/timeout posture as `commands/fs.rs` *(live smoke test
       `cargo test --lib web_live -- --ignored` verified fetch end-to-end)*
@@ -248,9 +253,13 @@ bus — no external service, no API keys.
       Settings; Rust fails closed — the frontend computes the flag, an
       absent flag means no web tools
 - [x] **Citations**: URLs named in an answer render as host chips under the
-      bubble (click copies the URL — no opener plugin yet, so chips never
-      navigate the webview); the tool descriptions instruct the model to
-      cite fetched/searched URLs and never invent them
+      bubble; the tool descriptions instruct the model to cite
+      fetched/searched URLs and never invent them. Chip click opens the URL
+      in the default browser through `open_external_url`, which runs the
+      SAME outbound guard as fetch before handing the URL to the desktop
+      environment (user decision 2026-12-08: guarded opener over
+      copy-on-click; no capability widening — the guard lives in our own
+      command)
 - [x] **Safety**: outbound URL guard (http/https only, no embedded
       credentials, DNS-resolved and every answer checked against
       loopback/private/link-local/CGNAT/metadata/documentation/multicast/

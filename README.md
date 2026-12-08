@@ -1,9 +1,11 @@
 # Norn Studio
 
-A fast, standalone desktop development environment that integrates AI agents
-and LLM models from multiple providers — Claude, OpenAI, Gemini, Ollama, and
-any OpenAI-compatible endpoint (including remote llama.cpp hosts) — with
-GitHub as a first-class citizen.
+A fast, standalone desktop development environment that puts AI agents and
+LLM models from multiple providers — Claude, OpenAI, Gemini, Ollama, and any
+OpenAI-compatible endpoint (including remote llama.cpp hosts) — to work on
+your code: chat turns can read and write files in an open workspace, search
+and fetch the web, run shell commands behind per-command approval, and draw
+on reusable skills and instruction rules.
 
 Built with [Tauri 2](https://tauri.app) (Rust) and
 [SvelteKit 3](https://svelte.dev) (Svelte 5, strict TypeScript). One binary,
@@ -11,10 +13,36 @@ one start: the Rust backend and the UI load together; every feature ships as
 an **extensible module** you can activate and configure in
 Settings → Modules.
 
+## What's in it
+
+- **Provider registry & chat** — per-conversation provider/model selection,
+  streaming answers, a live slot/throughput strip, per-conversation context
+  windows probed from local servers, and auto-compaction that keeps long
+  conversations inside the window.
+- **Workspace file tools** — with a folder open, the model can list, read and
+  write files through a tool loop; every change shows up live in the explorer
+  tree. Writes are guarded against clobbering external edits.
+- **Local AI tools discovery** — scans the machine (and registered hosts) for
+  Ollama, llama.cpp, LM Studio and Imagination Studio endpoints, probes their
+  capabilities, and registers them as providers in one click.
+- **Web access** — `web_search` and `web_fetch` tools behind a strict
+  outbound guard: http/https only, no embedded credentials, every DNS answer
+  checked against loopback/private/link-local/metadata/reserved space, the
+  chosen address pinned on the connection, redirects re-guarded hop by hop.
+  Citation chips under answers open through the same guard.
+- **Command tooling** — the model can propose shell commands; each one waits
+  for your explicit approval in a card before it runs.
+- **Skills** — Markdown skill documents from registered sources, delivered to
+  any model and invocable in chat with `/name`.
+- **Rules** — global, project and provider instruction files injected into
+  every turn, with a per-scope toggle in the chat strip.
+
 ## Status
 
-Phase 0 (app skeleton) complete — see [ROADMAP.md](ROADMAP.md) for the full
-plan and progress.
+Version 0.10.0 — Phases 0 through 1f complete (skeleton, provider registry &
+chat, local tools discovery, skills, web access, rules, command tooling),
+plus the full specialist-review follow-up batch. GitHub integration and agent
+workflows are next; see [ROADMAP.md](ROADMAP.md) for the plan and progress.
 
 ## Development
 
@@ -28,8 +56,8 @@ npm run tauri build  # release bundle (.deb / .AppImage / .rpm on Linux)
 Quality gates (run before every commit):
 
 ```sh
-cd src-tauri && cargo check && cargo clippy -- -D warnings && cargo audit
-npm audit --audit-level=high
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo audit
+npm run check && npm audit --audit-level=high
 ```
 
 ## Branches & releases

@@ -17,7 +17,7 @@ import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
-import { rulesGlobalEnsure, skillsScan, type RulesEnabled } from '../ipc';
+import { rulesGlobalEnsure, skillsScan, openExternalUrl, type RulesEnabled } from '../ipc';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
 import Icon from '../components/Icon.svelte';
@@ -163,23 +163,14 @@ let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
 let showRulesMenu = $state(false);
 
-/** Citation chips (Phase 1d): click copies the URL. The app ships no opener
- *  plugin, so chips never navigate the webview — the full URL is the tooltip
- *  and the clipboard payload, the chip shows the host. */
-let copiedUrl = $state<string | null>(null);
-let copyTimer: ReturnType<typeof setTimeout> | null = null;
-function copyCitation(url: string): void {
-	// Clipboard can be denied or absent (insecure context): a rejected write
-	// must not become an unhandled rejection, and the chip simply stays put.
-	const pending = navigator.clipboard?.writeText(url);
-	if (!pending) return;
-	pending
-		.then(() => {
-			copiedUrl = url;
-			if (copyTimer) clearTimeout(copyTimer);
-			copyTimer = setTimeout(() => (copiedUrl = null), 1500);
-		})
-		.catch(() => undefined);
+/** Citation chips (Phase 1d): click opens the URL in the default browser
+ *  through the Rust guard (http/https only, no blocked ranges). The chip shows
+ *  the host; the full URL is the tooltip. Opening is best-effort — a refusal
+ *  surfaces in the status bar rather than navigating the webview. */
+function openCitation(url: string): void {
+	openExternalUrl(url).catch((err: unknown) => {
+		ui.setStatus(`link: ${String(err)}`);
+	});
 }
 
 /** Short label for a citation chip: the URL's host keeps chips scannable. */
@@ -490,11 +481,10 @@ function newChat(): void {
 								{#each citations as url (url)}
 									<button
 										class="source-chip"
-										class:copied={copiedUrl === url}
 										title={url}
-										onclick={() => copyCitation(url)}
+										onclick={() => openCitation(url)}
 									>
-										{copiedUrl === url ? t('chat.copied') : citationHost(url)}
+										{citationHost(url)}
 									</button>
 								{/each}
 							</div>
@@ -1022,10 +1012,6 @@ function newChat(): void {
 	.source-chip:hover {
 		color: var(--fg);
 		border-color: var(--accent);
-	}
-	.source-chip.copied {
-		color: var(--fg-success);
-		border-color: var(--fg-success);
 	}
 	.tool-log {
 		display: flex;

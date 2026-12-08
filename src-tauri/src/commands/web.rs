@@ -821,6 +821,25 @@ fn decode_ddg_href(raw: &str) -> String {
     String::new()
 }
 
+// ---------------------------------------------------------------------------
+// open_external_url (citation chips)
+// ---------------------------------------------------------------------------
+
+/// Opens a URL in the user's default browser after the SAME guard a fetch
+/// gets: http/https only, no embedded credentials, no blocked address range.
+/// Handing a URL to the desktop environment can block on a slow session bus,
+/// so the open runs off the async runtime.
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let guarded = guard(&url).await?;
+    let target = guarded.url.to_string();
+    tokio::task::spawn_blocking(move || open::that(&target))
+        .await
+        .map_err(|e| format!("open task failed: {e}"))?
+        .map_err(|e| format!("could not open the URL: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

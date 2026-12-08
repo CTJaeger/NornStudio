@@ -13,7 +13,7 @@ import { onMount, type Component } from 'svelte';
 import { ICON_CHAT, ICON_SETTINGS, ICON_SKILLS, ICON_TOOLS } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
-import { appInfo, skillsScan, type AppInfo } from '../lib/ipc';
+import { appInfo, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
 
 let info = $state<AppInfo | null>(null);
@@ -29,16 +29,9 @@ onMount(async () => {
 	info = await appInfo();
 	const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
 	if (saved >= 180 && saved <= 720) sidebarWidth = saved;
-	// Phase 1c: the startup rescan prunes registry entries whose skill
-	// files were deleted (deletion sync). Fire-and-forget: a slow or broken
-	// source must not hold up the shell, and the library view re-scans on
-	// demand anyway. Skipped when the module is deactivated — the view
-	// cannot be opened, so the scan would be invisible work.
-	if (skillsModule && isActive(skillsModule)) {
-		void skillsScan().catch((err: unknown) => {
-			console.warn('[skills] startup scan failed:', err);
-		});
-	}
+	// No skills scan here: ChatView's mount preload runs the same scan
+	// (pruning included) to fill the /name picker — a second scan at startup
+	// would just walk every source twice.
 });
 
 // The native webview context menu offers "Reload", which reloads the WHOLE

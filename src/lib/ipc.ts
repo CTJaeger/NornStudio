@@ -555,3 +555,11 @@ export function skillsSetEnabled(changes: SkillEnableChange[]): Promise<SkillsRe
 export function skillsRead(path: string): Promise<SkillBody> {
 	return invoke<SkillBody>('skills_read', { path });
 }
+
+/** Opens a URL in the user's default browser. Rust applies the same guard a
+ *  web_fetch gets (http/https only, no embedded credentials, no blocked
+ *  address ranges), so a chip click can never hand a dangerous scheme or a
+ *  localhost/metadata target to the desktop environment. */
+export function openExternalUrl(url: string): Promise<void> {
+	return invoke<void>('open_external_url', { url });
+}
