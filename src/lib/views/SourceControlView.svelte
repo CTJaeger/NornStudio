@@ -137,6 +137,10 @@ onMount(() => {
 			</button>
 		</section>
 
+		{#if scm.lastResult}
+			<p class="op-result">{scm.lastResult}</p>
+		{/if}
+
 		{#if scm.error}
 			<p class="error">{scm.error}</p>
 		{/if}
@@ -265,6 +269,11 @@ onMount(() => {
 	}
 	.error {
 		color: var(--fg-error);
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+	.op-result {
+		color: var(--fg-success);
 		margin: 0;
 		overflow-wrap: anywhere;
 	}

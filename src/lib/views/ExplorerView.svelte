@@ -170,6 +170,15 @@ $effect(() => {
 				<Icon name="refresh" size={13} />
 			</button>
 		</div>
+		<!-- The op result lives here, not only in the auto-clearing status bar:
+		     push/pull are pressed from this bar, and the SCM pane (where the
+		     pane-level error row lives) is a different sidebar view. -->
+		{#if scm.lastResult}
+			<p class="git-result">{scm.lastResult}</p>
+		{/if}
+		{#if scm.error}
+			<p class="git-error">{scm.error}</p>
+		{/if}
 	{/if}
 
 	{#if ui.rootNode}
@@ -224,6 +233,18 @@ $effect(() => {
 		border-bottom: 1px solid var(--border);
 		font-size: 12px;
 		color: var(--fg-muted);
+	}
+	.git-result {
+		color: var(--fg-success);
+		font-size: 11px;
+		margin: 4px 10px 0;
+		overflow-wrap: anywhere;
+	}
+	.git-error {
+		color: var(--fg-error);
+		font-size: 11px;
+		margin: 4px 10px 0;
+		overflow-wrap: anywhere;
 	}
 	.git-bar .branch {
 		overflow: hidden;

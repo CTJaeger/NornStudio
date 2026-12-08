@@ -99,16 +99,26 @@ class ScmStore {
 		if (!p || this.busy !== null) return null;
 		this.busy = label;
 		this.error = null;
+		this.lastResult = null;
 		try {
 			return await fn(p);
 		} catch (err) {
 			this.error = String(err);
+			// The push/pull buttons live in the explorer's git bar, so the
+			// SCM pane's error row is not always on screen — the status bar
+			// is. Errors stay until replaced (no auto-clear for 'error').
+			ui.setStatus(String(err));
 			return null;
 		} finally {
 			this.busy = null;
 			await git.refresh();
 		}
 	}
+
+	/** The last successful write op's note, rendered inline in the SCM pane:
+	 *  the bottom status bar auto-clears after a few seconds, this row stays
+	 *  until the next op runs. */
+	lastResult = $state<string | null>(null);
 
 	async stage(file: string): Promise<void> {
 		await this.run('stage', (p) => gitStage(p, [file]));
@@ -125,7 +135,9 @@ class ScmStore {
 		if (sha !== null) {
 			this.commitMsg = '';
 			this.conflicts = null;
-			ui.setStatus(t('scm.committed').replace('{sha}', sha), 'ok');
+			const note = t('scm.committed').replace('{sha}', sha);
+			ui.setStatus(note, 'ok');
+			this.lastResult = note;
 		}
 	}
 
@@ -135,6 +147,7 @@ class ScmStore {
 			this.selected = null;
 			this.diff = null;
 			await this.refreshBranches();
+			this.lastResult = t('scm.checkedOut').replace('{branch}', branch);
 		}
 	}
 
@@ -144,15 +157,19 @@ class ScmStore {
 		this.conflicts = res.outcome === 'conflicts' ? res.conflicts : null;
 		if (res.outcome === 'up-to-date') {
 			ui.setStatus(t('scm.upToDate'), 'ok');
+			this.lastResult = t('scm.upToDate');
 		} else if (res.outcome === 'merged') {
 			ui.setStatus(t('scm.pulled'), 'ok');
+			this.lastResult = t('scm.pulled');
 		}
 	}
 
 	async push(): Promise<void> {
 		const branch = await this.run('push', (p) => gitPush(p, this.githubBaseUrl()));
 		if (branch !== null) {
-			ui.setStatus(t('scm.pushed').replace('{branch}', branch), 'ok');
+			const note = t('scm.pushed').replace('{branch}', branch);
+			ui.setStatus(note, 'ok');
+			this.lastResult = note;
 		}
 	}
 }

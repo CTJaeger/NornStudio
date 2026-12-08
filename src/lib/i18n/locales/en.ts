@@ -309,6 +309,7 @@ export default {
 	'scm.pulled': 'Pulled and merged.',
 	'scm.upToDate': 'Already up to date.',
 	'scm.pushed': 'Pushed {branch}.',
+	'scm.checkedOut': 'Switched to {branch}.',
 	'scm.switchBranch': 'Switch branch',
 	'scm.binaryNote': 'Binary file — no text diff.',
 }
