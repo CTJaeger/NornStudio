@@ -19,16 +19,19 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
+  // 2. tauri expects a fixed port, fail if that port is not available.
+  // 1420 is the Tauri template default and another local app (Ogmara
+  // Desktop) owns it — a webview that resolves localhost into the other
+  // server loads the wrong UI, so this app stays on its own port.
   server: {
-    port: 1420,
+    port: 1424,
     strictPort: true,
     host: host || "127.0.0.1",
     hmr: host
       ? {
           protocol: "ws",
           host,
-          port: 1421,
+          port: 1425,
         }
       : undefined,
     watch: {
