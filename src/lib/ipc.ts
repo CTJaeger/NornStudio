@@ -41,6 +41,23 @@ export function listDir(path: string): Promise<DirListing> {
 	return invoke<DirListing>('list_dir', { path });
 }
 
+/** 2.5 explorer file management: create / rename / permanent delete. */
+export function fsCreateDir(path: string): Promise<void> {
+	return invoke('fs_create_dir', { path });
+}
+
+export function fsCreateFile(path: string): Promise<void> {
+	return invoke('fs_create_file', { path });
+}
+
+export function fsRename(from: string, to: string): Promise<void> {
+	return invoke('fs_rename', { from, to });
+}
+
+export function fsDelete(path: string): Promise<void> {
+	return invoke('fs_delete', { path });
+}
+
 /** Reads a text file (max 5 MiB, UTF-8); binary/oversized files are rejected.
  *  Carries the disk mtime so a later save can detect external edits. */
 export function readTextFile(path: string): Promise<FileRead> {

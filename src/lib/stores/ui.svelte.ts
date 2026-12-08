@@ -5,6 +5,10 @@
  */
 import {
 	closeWindowConfirmed,
+	fsCreateDir,
+	fsCreateFile,
+	fsDelete,
+	fsRename,
 	listDir,
 	readImageFile,
 	readTextFile,
@@ -54,6 +58,11 @@ export interface ImageDoc {
 /** How long a transient 'ok' status message stays in the status bar before
  *  it auto-clears (a completed-action note, not something to keep around). */
 const OK_STATUS_MS = 6000;
+
+/** Last path segment of an absolute POSIX path. */
+function baseName(path: string): string {
+	return path.slice(path.lastIndexOf('/') + 1);
+}
 
 /** Welcome-screen shortcut list: the most recently opened folders. */
 const RECENT_FOLDERS_KEY = 'norn.recentFolders';
@@ -112,6 +121,13 @@ class UiStore {
 	statusKind = $state<'error' | 'ok'>('error');
 	/** Auto-clear timer for a transient 'ok' status message. */
 	private statusTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Inline rename in progress (2.5): the row's path and the draft text. */
+	renamingPath = $state<string | null>(null);
+	renameDraft = $state('');
+	/** HTML5 drag & drop (2.5): the dragged row's path and the current drop
+	 *  target directory row, for the highlight. */
+	dragSource = $state<string | null>(null);
+	dragOverPath = $state<string | null>(null);
 	/** Active long-running operations, each with a stable id and the label the
 	 *  status bar shows. Non-empty = the app is working; the bar names them so a
 	 *  long operation never looks like a freeze. The
@@ -404,6 +420,143 @@ class UiStore {
 		if (node.expanded && node.children === null) {
 			await this.loadChildren(node);
 		}
+	}
+
+	/** Finds the tree node for an absolute path, or null when the path is
+	 *  under a collapsed ancestor (the tree is lazy, so it may not exist). */
+	private findNode(path: string): TreeNode | null {
+		const walk = (node: TreeNode): TreeNode | null => {
+			if (node.entry.path === path) return node;
+			for (const child of node.children ?? []) {
+				const hit = walk(child);
+				if (hit) return hit;
+			}
+			return null;
+		};
+		return this.rootNode ? walk(this.rootNode) : null;
+	}
+
+	/** Reloads one directory node in place; falls back to the full reload when
+	 *  the directory is not in the loaded tree (collapsed ancestors). */
+	private async refreshNode(path: string): Promise<void> {
+		const node = this.findNode(path);
+		if (node) await this.reloadNode(node);
+		else await this.reloadWorkspace();
+	}
+
+	/** Explorer file management (2.5): create a file or folder in a directory.
+	 *  The child name is validated and refused twice by Rust (already exists,
+	 *  in-flight); here it only guards the empty/separator-free name. */
+	async createEntry(parentPath: string, name: string, isDir: boolean): Promise<void> {
+		if (name === '' || name.includes('/')) {
+			this.setStatus(t('explorer.invalidName'));
+			return;
+		}
+		try {
+			if (isDir) await fsCreateDir(`${parentPath}/${name}`);
+			else await fsCreateFile(`${parentPath}/${name}`);
+		} catch (err) {
+			this.setStatus(String(err));
+			return;
+		}
+		this.setStatus(t('explorer.created').replace('{name}', name), 'ok');
+		await this.refreshNode(parentPath);
+		void git.refresh();
+	}
+
+	/** Renames a tree entry to `newName` in the same directory; open tabs that
+	 *  point at the entry follow the new path so saving keeps working. */
+	async renameEntry(oldPath: string, newName: string): Promise<void> {
+		if (newName === '' || newName.includes('/')) {
+			this.setStatus(t('explorer.invalidName'));
+			return;
+		}
+		const parentPath = oldPath.slice(0, oldPath.lastIndexOf('/'));
+		const target = `${parentPath}/${newName}`;
+		try {
+			await fsRename(oldPath, target);
+		} catch (err) {
+			this.setStatus(String(err));
+			return;
+		}
+		this.tabs = this.tabs.map((tab) =>
+			tab.path === oldPath ? { ...tab, path: target, name: newName } : tab
+		);
+		if (this.activeTabPath === oldPath) this.activeTabPath = target;
+		this.setStatus(t('explorer.renamed').replace('{name}', newName), 'ok');
+		await this.refreshNode(parentPath);
+		void git.refresh();
+	}
+
+	/** Moves an entry into another directory (drag & drop). Own-subtree moves
+	 *  are refused client-side and again by Rust; tabs under the moved entry
+	 *  are rewritten to keep their editor state. */
+	async moveEntry(sourcePath: string, targetDir: string): Promise<void> {
+		const name = baseName(sourcePath);
+		const target = `${targetDir}/${name}`;
+		if (targetDir === sourcePath || target.startsWith(`${sourcePath}/`)) {
+			this.setStatus(t('explorer.moveIntoSelf'));
+			return;
+		}
+		const oldParent = sourcePath.slice(0, sourcePath.lastIndexOf('/'));
+		try {
+			await fsRename(sourcePath, target);
+		} catch (err) {
+			this.setStatus(String(err));
+			return;
+		}
+		const prefix = `${sourcePath}/`;
+		this.tabs = this.tabs.map((tab) =>
+			tab.path === sourcePath
+				? { ...tab, path: target }
+				: tab.path.startsWith(prefix)
+					? { ...tab, path: targetDir + tab.path.slice(sourcePath.length) }
+					: tab
+		);
+		if (this.activeTabPath) {
+			if (this.activeTabPath === sourcePath) this.activeTabPath = target;
+			else if (this.activeTabPath.startsWith(prefix)) {
+				this.activeTabPath = targetDir + this.activeTabPath.slice(sourcePath.length);
+			}
+		}
+		this.setStatus(t('explorer.moved').replace('{name}', name), 'ok');
+		await this.refreshNode(targetDir);
+		if (oldParent !== targetDir) await this.refreshNode(oldParent);
+		void git.refresh();
+	}
+
+	/** Deletes a tree entry PERMANENTLY (no trash — the user's decision for
+	 *  2.5). Directories go with everything inside; open tabs in the subtree
+	 *  are closed first, after the usual dirty-tab confirm. */
+	async deleteEntry(path: string): Promise<void> {
+		const name = baseName(path);
+		if (!window.confirm(t('explorer.deleteConfirm').replace('{name}', name))) return;
+		const prefix = `${path}/`;
+		const doomed = this.tabs.filter((tab) => tab.path === path || tab.path.startsWith(prefix));
+		if (doomed.some((tab) => tab.dirty) && !window.confirm(t('editor.discardTabsConfirm'))) {
+			return;
+		}
+		try {
+			await fsDelete(path);
+		} catch (err) {
+			this.setStatus(String(err));
+			return;
+		}
+		this.tabs = this.tabs.filter((tab) => !doomed.includes(tab));
+		this.syncDirtySoon();
+		if (this.activeTabPath && doomed.some((tab) => tab.path === this.activeTabPath)) {
+			this.activeTabPath = this.tabs[this.tabs.length - 1]?.path ?? null;
+			if (!this.activeTabPath) this.mainView = null;
+		}
+		const parentPath = path.slice(0, path.lastIndexOf('/'));
+		const parent = this.findNode(parentPath);
+		if (parent?.children) {
+			parent.children = parent.children.filter((c) => c.entry.path !== path);
+		} else {
+			await this.reloadWorkspace();
+		}
+		this.setStatus(t('explorer.deleted').replace('{name}', name), 'ok');
+		void git.refresh();
 	}
 }
 

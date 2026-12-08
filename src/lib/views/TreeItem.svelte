@@ -11,6 +11,7 @@ import { ui } from '../stores/ui.svelte';
 import { git } from '../stores/git.svelte';
 import { isImageName } from '../media';
 import { t } from '../i18n';
+import Icon from '../components/Icon.svelte';
 
 let {
 	node,
@@ -36,6 +37,13 @@ const marker = $derived.by(() => {
 	return node.entry.is_dir
 		? (git.dirStatus.get(rel) ?? null)
 		: (git.entryStatus.get(rel) ?? null);
+});
+
+/** The rename input element; focused per rename session instead of an
+ *  autofocus attribute (a11y: focus moves with the row, not on load). */
+let renameInput = $state<HTMLInputElement | null>(null);
+$effect(() => {
+	if (ui.renamingPath === node?.entry.path && renameInput) renameInput.focus();
 });
 
 function markerLabel(status: string): string {
@@ -68,20 +76,88 @@ function onClick(): void {
 		void ui.openFile(node.entry.path);
 	}
 }
+
+/** 2.5 row actions + drag & drop */
+function startRename(): void {
+	if (!node) return;
+	ui.renamingPath = node.entry.path;
+	ui.renameDraft = node.entry.name;
+}
+
+function commitRename(): void {
+	const path = ui.renamingPath;
+	const draft = ui.renameDraft.trim();
+	ui.renamingPath = null;
+	if (path && draft !== '' && draft !== node?.entry.name) void ui.renameEntry(path, draft);
+}
+
+function onDragStart(e: DragEvent): void {
+	if (!node) return;
+	ui.dragSource = node.entry.path;
+	e.dataTransfer?.setData('text/plain', node.entry.path);
+	if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+}
+
+function onDragOver(e: DragEvent): void {
+	if (!node?.entry.is_dir || ui.dragSource === null) return;
+	const src = ui.dragSource;
+	// A folder never drops onto itself or into its own subtree.
+	if (src === node.entry.path || node.entry.path.startsWith(src + '/')) return;
+	e.preventDefault();
+	if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+	ui.dragOverPath = node.entry.path;
+}
+
+function onDrop(e: DragEvent): void {
+	if (!node?.entry.is_dir) return;
+	e.preventDefault();
+	const from = e.dataTransfer?.getData('text/plain') || ui.dragSource;
+	ui.dragSource = null;
+	ui.dragOverPath = null;
+	if (from && from !== node.entry.path) void ui.moveEntry(from, node.entry.path);
+}
 </script>
 
 {#if node}
 	<div
 		class="row"
+		class:drag-over={ui.dragOverPath === node.entry.path}
 		style="--depth: {depth}"
 		role="treeitem"
 		aria-selected={ui.activeTabPath === node.entry.path}
 		tabindex="0"
+		draggable={ui.renamingPath !== node.entry.path}
+		ondragstart={onDragStart}
+		ondragend={() => {
+			ui.dragSource = null;
+			ui.dragOverPath = null;
+		}}
+		ondragover={onDragOver}
+		ondragleave={() => {
+			if (ui.dragOverPath === node.entry.path) ui.dragOverPath = null;
+		}}
+		ondrop={onDrop}
 		onkeydown={(e) => e.key === 'Enter' && onClick()}
 		onclick={onClick}
 	>
 		<span class="caret">{node.entry.is_dir ? (node.expanded ? '▾' : '▸') : ' '}</span>
-		<span class="name" class:deleted={marker === 'deleted'}>{node.entry.name}</span>
+		{#if ui.renamingPath === node.entry.path}
+			<input
+				class="rename-input"
+				bind:this={renameInput}
+				value={ui.renameDraft}
+				oninput={(e) => (ui.renameDraft = e.currentTarget.value)}
+				onkeydown={(e) => {
+					e.stopPropagation();
+					if (e.key === 'Enter') commitRename();
+					if (e.key === 'Escape') ui.renamingPath = null;
+				}}
+				onblur={commitRename}
+				onclick={(e) => e.stopPropagation()}
+			/>
+		{:else}
+			<span class="name" class:deleted={marker === 'deleted'}>{node.entry.name}</span>
+		{/if}
 		{#if node.loading}<span class="muted">…</span>{/if}
 		{#if node.error}<span class="error">{node.error}</span>{/if}
 		{#if marker}
@@ -90,6 +166,32 @@ function onClick(): void {
 				title={markerLabel(marker)}
 				aria-hidden="true"
 			></span>
+		{/if}
+		{#if ui.renamingPath !== node.entry.path}
+			<span class="row-actions">
+				<button
+					class="icon-only"
+					title={t('explorer.rename')}
+					aria-label={t('explorer.rename')}
+					onclick={(e) => {
+						e.stopPropagation();
+						startRename();
+					}}
+				>
+					<Icon name="rename" size={12} />
+				</button>
+				<button
+					class="icon-only"
+					title={t('explorer.delete')}
+					aria-label={t('explorer.delete')}
+					onclick={(e) => {
+						e.stopPropagation();
+						void ui.deleteEntry(node.entry.path);
+					}}
+				>
+					<Icon name="trash" size={12} />
+				</button>
+			</span>
 		{/if}
 	</div>
 {:else}
@@ -166,5 +268,45 @@ function onClick(): void {
 	.name.deleted {
 		color: var(--fg-error);
 		text-decoration: line-through;
+	}
+	/* 2.5: drop target highlight while dragging over a valid directory row. */
+	.row.drag-over {
+		outline: 1px dashed var(--accent);
+		outline-offset: -1px;
+	}
+	/* 2.5: hover action buttons (rename / permanent delete), shown on hover. */
+	.row-actions {
+		display: none;
+		gap: 2px;
+		margin-left: 4px;
+		flex-shrink: 0;
+	}
+	.row:hover .row-actions {
+		display: flex;
+	}
+	.row-actions button {
+		background: none;
+		border: none;
+		padding: 2px;
+		margin: 0;
+		color: var(--fg-muted);
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+	}
+	.row-actions button:hover {
+		color: var(--fg);
+	}
+	/* 2.5: inline rename input — fills the row like the name span it replaces. */
+	.rename-input {
+		flex: 1;
+		min-width: 0;
+		height: 18px;
+		font: inherit;
+		color: inherit;
+		background: var(--bg-input, rgba(255, 255, 255, 0.04));
+		border: 1px solid var(--accent);
+		border-radius: 3px;
+		padding: 0 4px;
 	}
 </style>

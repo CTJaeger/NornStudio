@@ -65,6 +65,26 @@ async function pickFolder(): Promise<void> {
 	}
 }
 
+/** 2.5: inline create row — null = hidden, otherwise the kind being named.
+ *  New entries land in the workspace root (drag & drop moves them after). */
+let creating = $state<'file' | 'dir' | null>(null);
+let createName = $state('');
+/** The create input element; focused per session instead of an autofocus
+ *  attribute (a11y: focus moves with the row, not on load). */
+let createInput = $state<HTMLInputElement | null>(null);
+$effect(() => {
+	if (creating !== null && createInput) createInput.focus();
+});
+
+function submitCreate(): void {
+	const name = createName.trim();
+	const isDir = creating === 'dir';
+	const root = ui.rootNode;
+	creating = null;
+	createName = '';
+	if (root && name !== '') void ui.createEntry(root.entry.path, name, isDir);
+}
+
 // Catch-up on mount: changes that happened while the explorer wasn't
 // mounted (or a watcher that failed to start) show up without a manual
 // collapse/expand.
@@ -92,6 +112,28 @@ $effect(() => {
 				manually collapsing and re-expanding. -->
 			<button
 				class="icon-only"
+				onclick={() => {
+					creating = 'file';
+					createName = '';
+				}}
+				title={t('explorer.newFile')}
+				aria-label={t('explorer.newFile')}
+			>
+				<Icon name="file-plus" size={15} />
+			</button>
+			<button
+				class="icon-only"
+				onclick={() => {
+					creating = 'dir';
+					createName = '';
+				}}
+				title={t('explorer.newFolder')}
+				aria-label={t('explorer.newFolder')}
+			>
+				<Icon name="folder-plus" size={15} />
+			</button>
+			<button
+				class="icon-only"
 				onclick={() => void ui.reloadWorkspace()}
 				title={t('explorer.refresh')}
 				aria-label={t('explorer.refresh')}
@@ -100,6 +142,32 @@ $effect(() => {
 			</button>
 		{/if}
 	</div>
+
+	{#if creating && ui.rootNode}
+		<div class="create-row">
+			<input
+				class="create-input"
+				bind:this={createInput}
+				bind:value={createName}
+				placeholder={creating === 'dir' ? t('explorer.folderName') : t('explorer.fileName')}
+				onkeydown={(e) => {
+					if (e.key === 'Enter') submitCreate();
+					if (e.key === 'Escape') {
+						creating = null;
+						createName = '';
+					}
+				}}
+			/>
+			<button
+				class="icon-only"
+				onclick={submitCreate}
+				title={t('explorer.create')}
+				aria-label={t('explorer.create')}
+			>
+				<Icon name="check" size={13} />
+			</button>
+		</div>
+	{/if}
 
 	{#if git.status?.is_repo}
 		<!-- 2a git bar: branch (or detached sha), sync counts against the
@@ -287,5 +355,29 @@ $effect(() => {
 		color: var(--fg-muted);
 		font-size: 13px;
 		padding: 12px;
+	}
+	/* 2.5: inline create row (new file / new folder name input). */
+	.create-row {
+		display: flex;
+		gap: 6px;
+		align-items: center;
+		padding: 6px 8px;
+		border-bottom: 1px solid var(--border);
+	}
+	.create-row .create-input {
+		flex: 1;
+		min-width: 0;
+		font: inherit;
+		color: inherit;
+		background: var(--bg-input, rgba(255, 255, 255, 0.04));
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 4px 7px;
+	}
+	.create-row button {
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: center;
 	}
 </style>

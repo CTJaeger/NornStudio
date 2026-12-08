@@ -41,19 +41,42 @@ const MAX_DIR_ENTRIES: usize = 1_000;
 /// empty in statics) is enough — the set holds one path per in-flight save.
 static IN_FLIGHT_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Releases one path from the in-flight set on every exit path (including a
-/// `?`-early return), the only reliable release point.
+/// Releases the reserved paths from the in-flight set on every exit path
+/// (including a `?`-early return), the only reliable release point. Rename
+/// reserves source and target together, so the set holds several paths.
 struct InFlightGuard<'a> {
     set: MutexGuard<'a, Vec<PathBuf>>,
-    path: PathBuf,
+    paths: Vec<PathBuf>,
 }
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
-        if let Some(pos) = self.set.iter().position(|p| p == &self.path) {
-            self.set.remove(pos);
+        for path in &self.paths {
+            if let Some(pos) = self.set.iter().position(|p| p == path) {
+                self.set.remove(pos);
+            }
         }
     }
+}
+
+/// Reserves paths for one operation; a path already in flight (a save or
+/// another op) is refused instead of interleaved.
+fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard<'static>, String> {
+    let mut set = IN_FLIGHT_WRITES
+        .lock()
+        .map_err(|_| "save guard lock poisoned".to_string())?;
+    for path in &paths {
+        if set.contains(path) {
+            return Err(format!(
+                "an operation on {} is already in flight",
+                path.display()
+            ));
+        }
+    }
+    for path in &paths {
+        set.push(path.clone());
+    }
+    Ok(InFlightGuard { set, paths })
 }
 
 /// One entry of a directory listing.
@@ -298,23 +321,9 @@ fn write_text_file_blocking(
         ));
     }
     // S8: one save per path at a time; a rapid second Ctrl+S must not
-    // interleave with the first temp-write/rename sequence.
-    let mut set = IN_FLIGHT_WRITES
-        .lock()
-        .map_err(|_| "save guard lock poisoned".to_string())?;
-    if set.contains(&file) {
-        return Err(format!(
-            "a save for {} is already in flight",
-            file.display()
-        ));
-    }
-    set.push(file.clone());
-    // The guard releases the slot on every exit path below, including the
-    // conflict error and the atomic write's failures.
-    let _guard = InFlightGuard {
-        set,
-        path: file.clone(),
-    };
+    // interleave with the first temp-write/rename sequence. The same set
+    // also blocks explorer ops (2.5) from racing a save on one path.
+    let _guard = reserve_in_flight(vec![file.clone()])?;
     // S9: the editor hands over the mtime it read the file with; if the disk
     // moved in between (external tool, another window), refuse instead of
     // silently clobbering (last-writer-wins was the old behaviour).
@@ -348,6 +357,136 @@ pub async fn write_text_file(
     tokio::task::spawn_blocking(move || write_text_file_blocking(path, content, expected_mtime_ms))
         .await
         .map_err(|e| format!("save task failed: {e}"))?
+}
+
+/// Validates a path for operations that CREATE an entry: absolute, parent
+/// exists and canonicalises, and the entry itself does not exist yet (a
+/// dangling symlink counts as existing — create_new must not clobber it).
+/// Returns the child joined onto the canonical parent, so the in-flight set
+/// and the filesystem agree on one identity.
+fn validate_new_path(raw: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(format!("path must be absolute: {raw}"));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("path has no file name: {raw}"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("path has no parent directory: {raw}"))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve parent {}: {e}", parent.display()))?;
+    let child = parent.join(name);
+    if child.symlink_metadata().is_ok() {
+        return Err(format!("already exists: {}", child.display()));
+    }
+    Ok(child)
+}
+
+/// Validates an absolute path that must exist WITHOUT following symlinks:
+/// rename sources and delete targets are the link itself, never its target.
+/// (validate_path canonicalises, which would rename/delete the target.)
+fn validate_existing_raw(raw: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(format!("path must be absolute: {raw}"));
+    }
+    if path.symlink_metadata().is_err() {
+        return Err(format!("cannot resolve path {raw}: no such file"));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Creates one directory; the parent must exist (no implicit mkdir -p).
+fn create_dir_blocking(path: String) -> Result<(), String> {
+    let dir = validate_new_path(&path)?;
+    let _guard = reserve_in_flight(vec![dir.clone()])?;
+    fs::create_dir(&dir).map_err(|e| format!("cannot create directory {}: {e}", dir.display()))
+}
+
+/// Creates an empty file; an existing path (even a dangling symlink) is
+/// refused instead of truncated.
+fn create_file_blocking(path: String) -> Result<(), String> {
+    let file = validate_new_path(&path)?;
+    let _guard = reserve_in_flight(vec![file.clone()])?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .map(|_| ())
+        .map_err(|e| format!("cannot create file {}: {e}", file.display()))
+}
+
+/// Moves one entry; a directory may not be moved into its own subtree.
+fn rename_entry_blocking(from: String, to: String) -> Result<(), String> {
+    let source = validate_existing_raw(&from)?;
+    let target = validate_new_path(&to)?;
+    if source.is_dir() && target.starts_with(&source) {
+        return Err(format!(
+            "cannot move {} into its own subtree: {}",
+            source.display(),
+            target.display()
+        ));
+    }
+    let _guard = reserve_in_flight(vec![source.clone(), target.clone()])?;
+    fs::rename(&source, &target).map_err(|e| {
+        format!(
+            "cannot rename {} to {}: {e}",
+            source.display(),
+            target.display()
+        )
+    })
+}
+
+/// Deletes one entry PERMANENTLY (2.5: no trash system). A symlink is
+/// unlinked itself, never followed into its target; the filesystem root is
+/// refused.
+fn delete_entry_blocking(path: String) -> Result<(), String> {
+    let target = validate_existing_raw(&path)?;
+    if target.parent().is_none() {
+        return Err("refusing to delete the filesystem root".to_string());
+    }
+    let _guard = reserve_in_flight(vec![target.clone()])?;
+    let meta = target
+        .symlink_metadata()
+        .map_err(|e| format!("cannot stat {}: {e}", target.display()))?;
+    if meta.is_dir() && !meta.is_symlink() {
+        fs::remove_dir_all(&target).map_err(|e| format!("cannot delete {}: {e}", target.display()))
+    } else {
+        fs::remove_file(&target).map_err(|e| format!("cannot delete {}: {e}", target.display()))
+    }
+}
+
+/// 2.5 explorer file management: create / rename / delete entries under the
+/// opened workspace. Permanent by design — no trash system.
+#[tauri::command]
+pub async fn fs_create_dir(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || create_dir_blocking(path))
+        .await
+        .map_err(|e| format!("create dir task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fs_create_file(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || create_file_blocking(path))
+        .await
+        .map_err(|e| format!("create file task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fs_rename(from: String, to: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || rename_entry_blocking(from, to))
+        .await
+        .map_err(|e| format!("rename task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fs_delete(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || delete_entry_blocking(path))
+        .await
+        .map_err(|e| format!("delete task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -413,5 +552,61 @@ mod tests {
         .unwrap();
         assert!(new_mtime > 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explorer_ops_create_rename_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let p = |s: &str| root.join(s).to_string_lossy().into_owned();
+
+        // Create an empty file and a directory; a second create is refused.
+        create_file_blocking(p("new.txt")).unwrap();
+        assert!(root.join("new.txt").exists());
+        assert!(
+            create_file_blocking(p("new.txt"))
+                .unwrap_err()
+                .contains("already exists")
+        );
+        create_dir_blocking(p("sub")).unwrap();
+        assert!(root.join("sub").is_dir());
+        // A missing parent fails loudly instead of mkdir -p-ing.
+        assert!(create_file_blocking(p("ghost/x.txt")).is_err());
+
+        // Rename moves the entry; an existing target is refused.
+        rename_entry_blocking(p("new.txt"), p("moved.txt")).unwrap();
+        assert!(!root.join("new.txt").exists());
+        assert!(root.join("moved.txt").exists());
+        assert!(
+            rename_entry_blocking(p("moved.txt"), p("moved.txt"))
+                .unwrap_err()
+                .contains("already exists")
+        );
+
+        // A directory cannot be moved into its own subtree.
+        let err = rename_entry_blocking(p("sub"), p("sub/inner")).unwrap_err();
+        assert!(err.contains("own subtree"), "{err}");
+
+        // Delete: files, recursive dirs, and symlinks unlinked not followed.
+        std::fs::write(root.join("gone.txt"), "x").unwrap();
+        delete_entry_blocking(p("gone.txt")).unwrap();
+        assert!(!root.join("gone.txt").exists());
+        std::fs::create_dir_all(root.join("tree/a")).unwrap();
+        std::fs::write(root.join("tree/a/b.txt"), "y").unwrap();
+        delete_entry_blocking(p("tree")).unwrap();
+        assert!(!root.join("tree").exists());
+        #[cfg(unix)]
+        {
+            std::fs::write(root.join("real.txt"), "z").unwrap();
+            std::os::unix::fs::symlink(root.join("real.txt"), root.join("link")).unwrap();
+            delete_entry_blocking(p("link")).unwrap();
+            assert!(!root.join("link").exists());
+            assert!(
+                root.join("real.txt").exists(),
+                "unlink must not follow the link"
+            );
+        }
+        // The filesystem root is refused.
+        assert!(delete_entry_blocking("/".to_string()).is_err());
     }
 }
