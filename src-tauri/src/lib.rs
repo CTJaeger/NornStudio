@@ -76,6 +76,7 @@ pub fn run() {
             commands::history::git_commit_files,
             commands::history::git_tag_list,
             commands::github::github_pr_list,
+            commands::github::github_branch_list,
             commands::github::github_pr_create,
             commands::github::github_issue_list,
             commands::github::github_issue_comment,

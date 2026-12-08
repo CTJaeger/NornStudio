@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (e.g. "Validation Failed — base missing") are appended, capped. The PR
   create card also refuses head = base up front instead of letting the API
   answer 422.
+- **PR card picks head/base from the remote's branches** — the two fields
+  became dropdowns of existing remote branches (`github_branch_list`),
+  prefilled automatically (base = remote main, head = the current branch
+  when it was pushed); a head/base that does not exist on the remote is
+  rejected by GitHub with 422 "head invalid", and free text invited
+  exactly that.
 
 ## [0.16.0] - 2026-12-08
 

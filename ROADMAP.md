@@ -447,6 +447,12 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       (lazy per selection — no request per visible row); comment bodies are
       display-capped at 2000 chars and lists at 50 rows.
 
+      Live-test finding (2026-12-08): the PR card's head/base became
+      dropdowns of the remote's branches (`github_branch_list`) with
+      automatic prefill (base = remote main, head = the current branch when
+      pushed) — GitHub answers 422 "head invalid" for a head/base that does
+      not exist on the remote, and free text invited exactly that.
+
 ### 2f — Correctness + security review pass · 0.16.0
 - [x] Specialist review of every git/credential path (vault interactions,
       git2 credential callback, clone target path traversal, symlink

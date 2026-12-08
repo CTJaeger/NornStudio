@@ -720,6 +720,16 @@ export function githubPrList(
 	return invoke<GithubPull[]>('github_pr_list', { baseUrl, owner, repo });
 }
 
+/** Remote branch names — a PR head/base must be one of these (GitHub rejects
+ *  anything else with "head invalid"). */
+export function githubBranchList(
+	baseUrl: string,
+	owner: string,
+	repo: string
+): Promise<string[]> {
+	return invoke<string[]>('github_branch_list', { baseUrl, owner, repo });
+}
+
 export function githubPrCreate(
 	baseUrl: string,
 	owner: string,

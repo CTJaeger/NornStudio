@@ -7,6 +7,7 @@
 	 */
 	import {
 		githubPrList,
+		githubBranchList,
 		githubPrCreate,
 		openExternalUrl,
 		asGithubFailure,
@@ -31,6 +32,14 @@
 	/** Guards against a slow list landing after a repository switch. */
 	let loadToken = 0;
 
+	// GitHub rejects a PR whose head or base does not exist on the remote, so
+	// the create card offers only the remote's branches instead of free text.
+	let branches = $state<string[]>([]);
+	let branchesLoaded = $state(false);
+	let branchesFailure = $state<string | null>(null);
+	/** Same guard for the branch list. */
+	let branchToken = 0;
+
 	let showCreate = $state(false);
 	let title = $state('');
 	let body = $state('');
@@ -38,6 +47,40 @@
 	let base = $state('main');
 	let creating = $state(false);
 	let createError = $state<string | null>(null);
+
+	async function loadBranches(): Promise<void> {
+		const token = ++branchToken;
+		branchesFailure = null;
+		try {
+			const result = await githubBranchList(baseUrl, owner, repo);
+			if (token !== branchToken) return;
+			branches = result;
+			branchesLoaded = true;
+			prefillBranches();
+		} catch (err) {
+			if (token === branchToken) {
+				branchesFailure = asGithubFailure(err).message;
+				branches = [];
+				branchesLoaded = false;
+			}
+		}
+	}
+
+	/** Discovery-first: base is the remote's main branch when it exists, head
+	 *  is the branch the user is on when it was pushed — otherwise the first
+	 *  branch that differs from base. */
+	function prefillBranches(): void {
+		if (!branchesLoaded) return;
+		if (!branches.includes(base)) {
+			base = branches.includes('main') ? 'main' : branches[0] ?? '';
+		}
+		if (!branches.includes(head)) {
+			const current = git.status?.branch ?? '';
+			head = branches.includes(current)
+				? current
+				: branches.find((b) => b !== base) ?? '';
+		}
+	}
 
 	async function load(): Promise<void> {
 		const token = ++loadToken;
@@ -62,13 +105,18 @@
 		void baseUrl;
 		void origin;
 		void load();
+		void loadBranches();
 	});
 
 	function toggleCreate(): void {
 		showCreate = !showCreate;
 		createError = null;
-		// Discovery-first: the head branch is the one the user is on.
-		if (showCreate && head === '') head = git.status?.branch ?? '';
+		// Discovery-first: the head branch is the one the user is on; with the
+		// branch list loaded the dropdown values are the safe ones.
+		if (showCreate) {
+			if (head === '') head = git.status?.branch ?? '';
+			prefillBranches();
+		}
 	}
 
 	async function create(): Promise<void> {
@@ -130,14 +178,32 @@
 			<div class="branch-row">
 				<label>
 					<span>{t('git.prHeadLabel')}</span>
-					<input bind:value={head} required />
+					{#if branches.length > 0}
+						<select bind:value={head} required>
+							{#each branches as b (b)}
+								<option value={b}>{b}</option>
+							{/each}
+						</select>
+					{:else}
+						<input bind:value={head} required />
+					{/if}
 				</label>
 				<label>
 					<span>{t('git.prBaseLabel')}</span>
-					<input bind:value={base} required />
+					{#if branches.length > 0}
+						<select bind:value={base} required>
+							{#each branches as b (b)}
+								<option value={b}>{b}</option>
+							{/each}
+						</select>
+					{:else}
+						<input bind:value={base} required />
+					{/if}
 				</label>
 			</div>
-			{#if head.trim() !== '' && head.trim() === base.trim()}
+			{#if branchesFailure}
+				<p class="hint">{branchesFailure}</p>
+			{:else if head.trim() !== '' && head.trim() === base.trim()}
 				<p class="hint">{t('git.prSameBranch')}</p>
 			{/if}
 			{#if createError}
@@ -241,7 +307,8 @@
 		font-size: 11px;
 	}
 	.create input,
-	.create textarea {
+	.create textarea,
+	.create select {
 		font: inherit;
 		color: inherit;
 		background: var(--bg-input, rgba(255, 255, 255, 0.04));
@@ -249,6 +316,9 @@
 		border-radius: 4px;
 		padding: 5px 7px;
 		resize: vertical;
+	}
+	.create select {
+		resize: none;
 	}
 	.branch-row {
 		display: flex;

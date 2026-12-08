@@ -774,6 +774,21 @@ fn parse_list<T>(v: &serde_json::Value, parse: fn(&serde_json::Value) -> T) -> V
         .unwrap_or_default()
 }
 
+/// The branches endpoint answers with objects carrying `name`; a PR head or
+/// base must be an existing remote branch, so the create card offers only
+/// these (a name the API did not return would fail with "head invalid").
+fn parse_branch_names(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_LIST_ITEMS)
+                .filter_map(|b| b.get("name").and_then(|n| n.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_rate_limit(v: &serde_json::Value) -> GithubRateLimit {
     let core = v.get("resources").and_then(|r| r.get("core"));
     GithubRateLimit {
@@ -813,6 +828,29 @@ pub async fn github_pr_list(
     .await
     .map_err(map_failure)?;
     Ok(parse_list(&v, parse_pull))
+}
+
+#[tauri::command]
+pub async fn github_branch_list(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+) -> Result<Vec<String>, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/branches?per_page={MAX_LIST_ITEMS}"),
+        None,
+        MAX_LIST_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_branch_names(&v))
 }
 
 #[tauri::command]
@@ -1278,5 +1316,19 @@ mod tests {
         // A missing resources block must not panic or fabricate numbers.
         let empty = parse_rate_limit(&serde_json::json!({}));
         assert_eq!((empty.limit, empty.remaining, empty.reset), (0, 0, 0));
+
+        // The branch list keeps only the documented `name` field and is
+        // capped like every other list endpoint.
+        let branches = parse_branch_names(&serde_json::json!([
+            {"name": "main"}, {"name": "feature/x"}, {"nope": 1}, "stray"
+        ]));
+        assert_eq!(branches, vec!["main".to_string(), "feature/x".to_string()]);
+        let many: Vec<serde_json::Value> = (0..MAX_LIST_ITEMS + 5)
+            .map(|i| serde_json::json!({"name": format!("b{i}")}))
+            .collect();
+        assert_eq!(
+            parse_branch_names(&serde_json::json!(many)).len(),
+            MAX_LIST_ITEMS
+        );
     }
 }
