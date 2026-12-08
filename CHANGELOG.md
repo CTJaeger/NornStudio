@@ -67,6 +67,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meta and comments (the issue-comments endpoint answers for PRs as well);
   the globe icon stays as the browser link, next to the clickable row.
 
+### Fixed
+
+- **Push/pull over SSH authenticates through the ssh-agent** — the credential
+  callbacks only ever offered the vault token for https, so an SSH remote
+  reached libgit2 without credentials and the push failed with
+  "authentication required but no callback set; class=Ssh". SSH URLs now
+  authenticate with the agent's keys (the same keys the command-line git
+  uses; the app never reads key files or passphrases), https keeps the token
+  for the configured host, everything else stays anonymous.
+
 ## [0.16.0] - 2026-12-08
 
 ### Security

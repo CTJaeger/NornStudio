@@ -508,13 +508,22 @@ pub async fn github_list_repos(
 }
 
 /// Credential callbacks shared by clone, fetch and push: the vault token is
-/// offered to libgit2 only for the exact https host named here. Anything
-/// else — a foreign URL, a redirect, a file transport — clones anonymously.
+/// offered to libgit2 only for the exact https host named here; SSH URLs
+/// authenticate through the user's ssh-agent. Anything else — a foreign URL,
+/// a redirect, a file transport — clones anonymously.
 pub fn token_callbacks(token: Option<&str>, allowed_host: &str) -> RemoteCallbacks<'static> {
     let owned = token.map(str::to_string);
     let host = allowed_host.to_string();
     let mut cbs = RemoteCallbacks::new();
     cbs.credentials(move |req_url, username_from_url, _cred_type| {
+        // SSH transport (ssh://… or git@host:path): authenticate through the
+        // user's ssh-agent — the same keys the command-line git uses. The app
+        // never reads key files or passphrases itself.
+        let ssh = req_url.starts_with("ssh://")
+            || (username_from_url.is_some() && !req_url.starts_with("http"));
+        if ssh {
+            return Cred::ssh_key_from_agent(username_from_url.unwrap_or("git"));
+        }
         let token = owned.as_deref().unwrap_or("");
         let matches_host = reqwest::Url::parse(req_url)
             .map(|u| u.scheme() == "https" && u.host_str() == Some(host.as_str()))
