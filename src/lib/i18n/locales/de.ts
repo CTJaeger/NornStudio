@@ -58,6 +58,7 @@ export default {
 	'git.prCreate': 'Pull Request erstellen',
 	'git.prCreating': 'Erstelle…',
 	'git.prCreated': 'Pull Request #{n} erstellt',
+	'git.prSameBranch': 'Head- und Base-Branch müssen verschieden sein.',
 	'git.issueCommentOpen': 'Kommentieren',
 	'git.issueCommentPlaceholder': 'Kommentar schreiben…',
 	'git.issueCommentSend': 'Senden',

@@ -298,10 +298,45 @@ async fn api_request(
                 msg,
             })
         }
-        other => Err(ApiError {
-            status: Some(other),
-            msg: format!("the API returned HTTP {other}"),
-        }),
+        other => {
+            // A 4xx carries the reason in the body ("Validation Failed",
+            // field/code pairs); a bare status number is useless to the user.
+            // GitHub's body never repeats the bearer token.
+            let mut msg = format!("the API returned HTTP {other}");
+            if let Some(m) = value.get("message").and_then(|v| v.as_str()) {
+                let m = m.chars().take(200).collect::<String>();
+                if !m.is_empty() {
+                    msg.push_str(": ");
+                    msg.push_str(&m);
+                }
+            }
+            let fields: Vec<String> = value
+                .get("errors")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(3)
+                        .filter_map(|e| {
+                            let field = e.get("field").and_then(|v| v.as_str()).unwrap_or("");
+                            let code = e.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                            let pair = format!("{field} {code}").trim().to_string();
+                            if pair.is_empty() {
+                                None
+                            } else {
+                                Some(pair)
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !fields.is_empty() {
+                msg.push_str(&format!(" — {}", fields.join(", ")));
+            }
+            Err(ApiError {
+                status: Some(other),
+                msg,
+            })
+        }
     }
 }
 

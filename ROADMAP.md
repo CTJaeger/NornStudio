@@ -372,8 +372,9 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       strikethrough (24 px rows untouched, colors from theme vars incl. the
       new `--fg-warning`), pane git bar with branch/detached sha, ↑↓ sync
       counts, submodules/truncated hints, Strato `git` icon
-- [ ] i18n en/de (224/224); gates green; manual: edit a file, markers
-      update live
+- [x] i18n en/de (224/224); gates green; manual: edit a file, markers
+      update live (verified during the 2026-12-08 git live test: the
+      orange status dot appeared beside the edited file without refresh)
 
 ### 2b — GitHub auth + clone · 0.12.0
 - [x] PAT storage via the existing vault (provider `github`; no new secret
@@ -473,6 +474,17 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       hard gates, so there is nothing to document with a re-check date.
       Deviation: the review ran inline rather than via specialist subagents
       (the inference gateway 500'd on agent context size twice).
+
+### 2.5 — Explorer file management (user request 2026-12-08)
+- [ ] Backend `fs_create_dir`, `fs_create_file`, `fs_rename`, `fs_delete`:
+      shared `validate_path`, in-flight-write guard; delete is PERMANENT
+      (no trash system) with a UI confirmation
+- [ ] Explorer UI: new file / new folder actions, inline rename, delete with
+      confirm; git status refresh after every op so markers update live
+- [ ] Drag & drop move: drop a row onto a directory → `fs_rename`; refusing
+      drops into a row's own subtree; same guards
+- [ ] i18n en/de; gates green; single version bump covering the whole
+      post-2f finding batch (SCM op feedback, PR 422 detail, this phase)
 
 ## Phase 3 — Agent Workflows
 

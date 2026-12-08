@@ -58,6 +58,7 @@ export default {
 	'git.prCreate': 'Create pull request',
 	'git.prCreating': 'Creating…',
 	'git.prCreated': 'Pull request #{n} created',
+	'git.prSameBranch': 'Head and base must be different branches.',
 	'git.issueCommentOpen': 'Comment',
 	'git.issueCommentPlaceholder': 'Write a comment…',
 	'git.issueCommentSend': 'Send',

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SCM operation feedback** — push/pull/commit/branch-switch results now
+  show as a persistent row under the explorer's git bar and in the source
+  control pane (the bottom status bar alone auto-cleared after six seconds,
+  and the error row only existed in a pane the push buttons are not in);
+  write-op errors also go to the status bar, which stays until replaced.
+
+### Changed
+
+- **GitHub API errors carry their reason** — a 4xx no longer reports a bare
+  status number: GitHub's body message and the first field/code pairs
+  (e.g. "Validation Failed — base missing") are appended, capped. The PR
+  create card also refuses head = base up front instead of letting the API
+  answer 422.
+
 ## [0.16.0] - 2026-12-08
 
 ### Security

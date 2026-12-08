@@ -137,10 +137,16 @@
 					<input bind:value={base} required />
 				</label>
 			</div>
+			{#if head.trim() !== '' && head.trim() === base.trim()}
+				<p class="hint">{t('git.prSameBranch')}</p>
+			{/if}
 			{#if createError}
 				<p class="error">{createError}</p>
 			{/if}
-			<button type="submit" disabled={creating || title.trim() === ''}>
+			<button
+				type="submit"
+				disabled={creating || title.trim() === '' || head.trim() === base.trim()}
+			>
 				{creating ? t('git.prCreating') : t('git.prCreate')}
 			</button>
 		</form>
