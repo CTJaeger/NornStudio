@@ -273,10 +273,21 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 						<h2>{t('shell.recentFolders')}</h2>
 						{#each ui.recentFolders as path (path)}
 							{@const name = path.split('/').filter(Boolean).pop() ?? path}
-							<button type="button" class="recent-item" onclick={() => void ui.openWorkspace(path)}>
+							<!-- role=button, not <button>: the webview's button UA style
+								collapses/mis-sizes a flex or overflow-hidden stack (the
+								path line was invisible inside it); a div lays out predictably. -->
+							<div
+								role="button"
+								tabindex="0"
+								class="recent-item"
+								onclick={() => void ui.openWorkspace(path)}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') void ui.openWorkspace(path);
+								}}
+							>
 								<span class="recent-name">{name}</span>
 								<span class="recent-path">{path}</span>
-							</button>
+							</div>
 						{/each}
 					</div>
 				{/if}
@@ -413,10 +424,11 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 		margin: 0 0 2px;
 		text-align: center;
 	}
+	/* Block layout, NOT flex: a flex item with overflow:hidden (the ellipsis
+	   below) collapses to zero height inside a <button> — the path line was
+	   invisible because of it. Block spans ellipsize the same way. */
 	.recent-item {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
+		display: block;
 		padding: 8px 12px;
 		border: 1px solid var(--border);
 		border-radius: 8px;
@@ -429,10 +441,13 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 		background: var(--bg-hover);
 	}
 	.recent-name {
+		display: block;
 		font-size: 13px;
 		font-weight: 500;
 	}
 	.recent-path {
+		display: block;
+		margin-top: 2px;
 		font-size: 11px;
 		color: var(--fg-muted);
 		overflow: hidden;

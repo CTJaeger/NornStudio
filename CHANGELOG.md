@@ -43,7 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disabled.
 - **Welcome screen** — the heading reads "Recent project folders", and
   each entry shows its folder path under the name in a smaller, muted font
-  (the path line was already in the code; the heading rename lands here).
+  with an ellipsis for long paths. The path line existed but never rendered:
+  the card was a `<button>` with `display: flex` and the path span carried
+  `overflow: hidden` for the ellipsis — inside a webview button that stack
+  collapses the span to zero height. The card is now a `role="button"` div
+  with block spans, which lays out predictably in every engine.
 - **Issue rows open an inline detail** — clicking the row shows the issue
   body and its comments (new `github_issue_comments` read path) with the
   comment box inside; previously the only affordance was a tiny icon and

@@ -505,11 +505,12 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
 ### 2.6 — Welcome screen: recent project folders (user request 2026-12-08)
 - [x] Heading renamed to "Recent project folders" / "Zuletzt geöffnete
       Projektordner" (i18n, rides the post-2f batch)
-- [ ] Each entry shows its folder path under the name in a smaller, muted
-      font — the markup (`.recent-path`) has existed since 4556088 and the
-      dev bundle serves it, but the 2026-12-08 welcome screenshot showed
-      names only (stale view?); verify after a full restart and fix if it
-      truly does not render
+- [x] Each entry shows its folder path under the name in a smaller, muted
+      font — resolved 2026-12-08: the markup existed since 4556088 but the
+      card was a `<button>` with `display: flex` and the path span carried
+      `overflow: hidden`; inside a webview button that stack collapsed the
+      span to zero height (reproduced headless, height 0 → 12 after the
+      fix). Card is now a `role="button"` div with block spans
 
 ## Phase 3 — Agent Workflows
 
