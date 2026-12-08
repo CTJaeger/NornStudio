@@ -457,7 +457,9 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       Live-test finding (2026-12-08, later in the session): issue rows became
       click targets opening an inline detail (body + comments via the new
       `github_issue_comments`) — the tiny comment icon was hard to hit, and
-      posted comments were never displayed because no read path existed.
+      posted comments were never displayed because no read path existed. PR
+      rows got the same treatment (click the text for body + comments, the
+      globe icon stays as the browser link).
 
 ### 2f — Correctness + security review pass · 0.16.0
 - [x] Specialist review of every git/credential path (vault interactions,

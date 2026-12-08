@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comment box inside; previously the only affordance was a tiny icon and
   comments were never displayed at all (live test 2026-12-08: a comment
   posted from the app stayed invisible).
+- **PR rows open an inline detail too** — clicking the PR text shows body,
+  meta and comments (the issue-comments endpoint answers for PRs as well);
+  the globe icon stays as the browser link, next to the clickable row.
 
 ## [0.16.0] - 2026-12-08
 

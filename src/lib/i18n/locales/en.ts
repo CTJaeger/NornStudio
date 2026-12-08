@@ -59,6 +59,7 @@ export default {
 	'git.prCreating': 'Creating…',
 	'git.prCreated': 'Pull request #{n} created',
 	'git.prSameBranch': 'Head and base must be different branches.',
+	'git.prCommentsEmpty': 'No comments on this PR.',
 	'git.prNoOtherBranch': 'The remote only has "{branch}" — push a feature branch first; it will then appear here.',
 	'git.issueComments': 'Comments',
 	'git.issueCommentsEmpty': 'No comments on this issue.',

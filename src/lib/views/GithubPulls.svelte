@@ -9,9 +9,11 @@
 		githubPrList,
 		githubBranchList,
 		githubPrCreate,
+		githubIssueComments,
 		openExternalUrl,
 		asGithubFailure,
 		type GithubPull,
+		type GithubComment,
 		type GithubApiFailure
 	} from '../ipc';
 	import { git } from '../stores/git.svelte';
@@ -31,6 +33,39 @@
 	let loading = $state(false);
 	/** Guards against a slow list landing after a repository switch. */
 	let loadToken = 0;
+
+	/** The PR whose detail is open (by number), null when closed. */
+	let openFor = $state<number | null>(null);
+	/** Comments per PR number (the issue-comments endpoint answers for PRs
+	 *  too), fetched lazily when a row is opened. */
+	let commentCache = $state<Record<number, GithubComment[]>>({});
+	let commentsLoading = $state(false);
+	let commentsFailure = $state<GithubApiFailure | null>(null);
+	let commentsToken = 0;
+
+	async function loadComments(number: number): Promise<void> {
+		if (commentCache[number] !== undefined) return;
+		const token = ++commentsToken;
+		commentsLoading = true;
+		commentsFailure = null;
+		try {
+			const result = await githubIssueComments(baseUrl, owner, repo, number);
+			if (token === commentsToken) commentCache[number] = result;
+		} catch (err) {
+			if (token === commentsToken) commentsFailure = asGithubFailure(err);
+		} finally {
+			if (token === commentsToken) commentsLoading = false;
+		}
+	}
+
+	function toggleDetail(number: number): void {
+		if (openFor === number) {
+			openFor = null;
+		} else {
+			openFor = number;
+			void loadComments(number);
+		}
+	}
 
 	// GitHub rejects a PR whose head or base does not exist on the remote, so
 	// the create card offers only the remote's branches instead of free text.
@@ -93,6 +128,9 @@
 		const token = ++loadToken;
 		loading = true;
 		failure = null;
+		openFor = null;
+		commentCache = {};
+		commentsFailure = null;
 		try {
 			const result = await githubPrList(baseUrl, owner, repo);
 			if (token === loadToken) pulls = result;
@@ -237,17 +275,63 @@
 		<ul class="list">
 			{#each pulls as pr (pr.number)}
 				<li>
-					<button
-						class="link"
-						title={pr.html_url}
-						onclick={() => void openExternalUrl(pr.html_url)}
-					>
-						<Icon name="web" size={12} />
-					</button>
-					<span class="num mono">#{pr.number}</span>
-					<span class="title" title={pr.title}>{pr.title}</span>
-					<span class="meta">{pr.author}</span>
-					<span class="meta mono">{pr.head} → {pr.base}</span>
+					<div class="row">
+						<button
+							type="button"
+							class="row-line"
+							aria-expanded={openFor === pr.number}
+							onclick={() => toggleDetail(pr.number)}
+						>
+							<span class="num mono">#{pr.number}</span>
+							<span class="title" title={pr.title}>{pr.title}</span>
+							<span class="meta">{pr.author}</span>
+							<span class="meta mono">{pr.head} → {pr.base}</span>
+						</button>
+						<button
+							class="link"
+							title={pr.html_url}
+							onclick={() => void openExternalUrl(pr.html_url)}
+						>
+							<Icon name="web" size={12} />
+						</button>
+					</div>
+					{#if openFor === pr.number}
+						<div class="detail">
+							<p class="pr-meta mono">{pr.created_at} · {pr.state}</p>
+							{#if pr.body.trim() !== ''}
+								<p class="pr-body">{pr.body}</p>
+							{/if}
+							<h4>{t('git.issueComments')}</h4>
+							{#if commentsLoading}
+								<p class="hint">{t('github.loading')}</p>
+							{:else if commentsFailure?.code === 'auth'}
+								<p class="banner">{t('git.ghAuthRejected')}</p>
+							{:else if commentsFailure?.code === 'rate'}
+								<p class="banner">{t('git.ghRateLimited')}</p>
+							{:else if commentsFailure}
+								<p class="error">{commentsFailure.message}</p>
+							{:else if (commentCache[pr.number] ?? []).length === 0}
+								<p class="hint">{t('git.prCommentsEmpty')}</p>
+							{:else}
+								<ul class="comments">
+									{#each commentCache[pr.number] ?? [] as c (c.id)}
+										<li>
+											<span class="meta">{c.author}</span>
+											<span class="meta mono">{c.created_at}</span>
+											<p class="comment-body">{c.body}</p>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+							<button
+								class="link-row"
+								onclick={() => void openExternalUrl(pr.html_url)}
+							>
+								<Icon name="web" size={12} />
+								<span class="mono">{pr.html_url}</span>
+							</button>
+						</div>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -358,14 +442,88 @@
 		padding: 0;
 	}
 	.list li {
-		display: flex;
-		align-items: center;
-		gap: 8px;
 		padding: 6px 12px;
 		min-width: 0;
 	}
 	.list li:hover {
 		background: var(--bg-hover);
+	}
+	.row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	/* The row text is the click target for the inline detail; the globe stays
+	   a separate button for the browser link. */
+	.row-line {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: none;
+		border: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		padding: 2px 0;
+	}
+	.detail {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin: 6px 0 4px 14px;
+		padding-left: 10px;
+		border-left: 2px solid var(--border);
+	}
+	.detail h4 {
+		margin: 0;
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--fg-muted);
+	}
+	.pr-meta {
+		color: var(--fg-muted);
+	}
+	.pr-body,
+	.comment-body {
+		margin: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.comments {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.comments li {
+		padding: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		align-items: baseline;
+	}
+	.comments li:hover {
+		background: none;
+	}
+	.link-row {
+		align-self: flex-start;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		background: none;
+		border: none;
+		color: var(--fg-muted);
+		cursor: pointer;
+		padding: 2px 0;
+		font: inherit;
 	}
 	.link {
 		background: none;

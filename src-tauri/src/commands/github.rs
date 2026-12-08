@@ -688,6 +688,9 @@ pub struct GithubPull {
     pub head: String,
     pub base: String,
     pub html_url: String,
+    /// Display-capped PR body; the row click opens it inline.
+    pub body: String,
+    pub created_at: String,
 }
 
 #[derive(serde::Serialize)]
@@ -735,6 +738,8 @@ fn parse_pull(v: &serde_json::Value) -> GithubPull {
         head: jstr(v.get("head").unwrap_or(v), "ref", 200),
         base: jstr(v.get("base").unwrap_or(v), "ref", 200),
         html_url: jstr(v, "html_url", 500),
+        body: jstr(v, "body", MAX_COMMENT_DISPLAY_CHARS),
+        created_at: jstr(v, "created_at", 40),
     }
 }
 
@@ -1320,7 +1325,8 @@ mod tests {
         let pull = serde_json::json!({
             "number": 7, "title": "Add graph", "state": "open",
             "user": {"login": "maik"}, "head": {"ref": "feature/x"}, "base": {"ref": "main"},
-            "html_url": "https://github.com/me/repo/pull/7"
+            "html_url": "https://github.com/me/repo/pull/7",
+            "body": "the body", "created_at": "2026-12-08T16:00:00Z"
         });
         let p = parse_pull(&pull);
         assert_eq!(
@@ -1329,9 +1335,19 @@ mod tests {
                 p.title.as_str(),
                 p.author.as_str(),
                 p.head.as_str(),
-                p.base.as_str()
+                p.base.as_str(),
+                p.body.as_str(),
+                p.created_at.as_str()
             ),
-            (7, "Add graph", "maik", "feature/x", "main")
+            (
+                7,
+                "Add graph",
+                "maik",
+                "feature/x",
+                "main",
+                "the body",
+                "2026-12-08T16:00:00Z"
+            )
         );
 
         // The issues endpoint also returns PRs; split_issues must drop them.

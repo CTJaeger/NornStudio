@@ -59,6 +59,7 @@ export default {
 	'git.prCreating': 'Erstelle…',
 	'git.prCreated': 'Pull Request #{n} erstellt',
 	'git.prSameBranch': 'Head- und Base-Branch müssen verschieden sein.',
+	'git.prCommentsEmpty': 'Keine Kommentare zu diesem PR.',
 	'git.prNoOtherBranch': 'Das Remote hat nur "{branch}" — pushe zuerst einen Feature-Branch; er erscheint dann hier.',
 	'git.issueComments': 'Kommentare',
 	'git.issueCommentsEmpty': 'Keine Kommentare zu diesem Issue.',

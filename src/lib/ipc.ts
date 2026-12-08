@@ -688,6 +688,9 @@ export interface GithubPull {
 	head: string;
 	base: string;
 	html_url: string;
+	/** Display-capped PR body, shown when the row is opened. */
+	body: string;
+	created_at: string;
 }
 
 export interface GithubIssue {
