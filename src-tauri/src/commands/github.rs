@@ -989,6 +989,40 @@ pub async fn github_issue_comment(
     Ok(parse_comment(&v))
 }
 
+/// Post a review comment on one commit. Only meaningful for commits the
+/// remote knows about; GitHub rejects the rest with its own 404, which
+/// map_failure turns into the usual failure state.
+#[tauri::command]
+pub async fn github_commit_comment(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+    sha: String,
+    body: String,
+) -> Result<GithubComment, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let sha = validate_sha(&sha).map_err(input_failure)?;
+    let body = validate_text(&body, MAX_BODY_CHARS, "the comment").map_err(input_failure)?;
+    if body.trim().is_empty() {
+        return Err(input_failure("the comment is empty".to_string()));
+    }
+    let token = read_token(&app).await?;
+    let payload = serde_json::json!({ "body": body });
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}/commits/{sha}/comments"),
+        Some(&payload),
+        MAX_OBJECT_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_comment(&v))
+}
+
 /// The comment list of one issue; the row detail shows body + comments.
 #[tauri::command]
 pub async fn github_issue_comments(

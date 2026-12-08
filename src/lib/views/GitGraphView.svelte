@@ -16,6 +16,7 @@ import {
 	gitCommitFiles,
 	gitTagList,
 	githubCommitComments,
+	githubCommitComment,
 	asGithubFailure,
 	type GitCommitInfo,
 	type GitCommitFile,
@@ -24,6 +25,7 @@ import {
 	type GithubApiFailure
 } from '../ipc';
 import { git } from '../stores/git.svelte';
+import { ui } from '../stores/ui.svelte';
 import { computeLanes, type LaneEdge } from '../git/lanes';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
@@ -85,6 +87,9 @@ let commentCache = $state<Record<string, GithubComment[]>>({});
 let commentsLoading = $state(false);
 let commentsFailure = $state<GithubApiFailure | null>(null);
 let commentsToken = 0;
+/** Draft of the commit comment box; cleared once the comment is posted. */
+let commitComment = $state('');
+let commentSending = $state(false);
 
 /** The graph follows the repository, which may be an ancestor of the
  *  workspace folder — repo_root is the only correct path. */
@@ -235,6 +240,27 @@ async function loadComments(oid: string): Promise<void> {
 		if (token === commentsToken) commentsFailure = asGithubFailure(err);
 	} finally {
 		if (token === commentsToken) commentsLoading = false;
+	}
+}
+
+/** Posts the draft to GitHub and drops the cache entry so the refetch shows
+ *  the new comment — the same loop the Issues tab runs for its comment box. */
+async function sendCommitComment(): Promise<void> {
+	const commit = selectedCommit;
+	if (!commit || !commit.pushed || commentSending) return;
+	const body = commitComment.trim();
+	if (body === '') return;
+	commentSending = true;
+	try {
+		await githubCommitComment(baseUrl, ghOwner, ghRepo, commit.oid, body);
+		ui.setStatus(t('git.commitCommented'), 'ok');
+		commitComment = '';
+		delete commentCache[commit.oid];
+		void loadComments(commit.oid);
+	} catch (err) {
+		ui.setStatus(asGithubFailure(err).message);
+	} finally {
+		commentSending = false;
 	}
 }
 
@@ -429,6 +455,29 @@ $effect(() => {
 					</ul>
 				{:else}
 					<p class="hint">{t('git.commitCommentsEmpty')}</p>
+				{/if}
+				{#if selectedCommit.pushed}
+					<form
+						class="comment-box"
+						onsubmit={(e) => {
+							e.preventDefault();
+							void sendCommitComment();
+						}}
+					>
+						<textarea
+							bind:value={commitComment}
+							rows={3}
+							placeholder={t('git.commitCommentPlaceholder')}
+						></textarea>
+						<button
+							type="submit"
+							disabled={commentSending || commitComment.trim() === ''}
+						>
+							{commentSending
+								? t('git.commitCommentSending')
+								: t('git.commitCommentSend')}
+						</button>
+					</form>
 				{/if}
 			{/if}
 		{:else}
@@ -644,5 +693,35 @@ $effect(() => {
 		margin: 2px 0 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	/* Commit comment box — same grammar as the Issues tab's box. */
+	.comment-box {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin-top: 6px;
+	}
+	.comment-box textarea {
+		font: inherit;
+		color: inherit;
+		background: var(--bg-input, rgba(255, 255, 255, 0.04));
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 5px 7px;
+		resize: vertical;
+	}
+	.comment-box button {
+		align-self: flex-start;
+		font: inherit;
+		color: inherit;
+		background: var(--bg-hover);
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 4px 12px;
+		cursor: pointer;
+	}
+	.comment-box button:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 </style>

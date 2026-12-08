@@ -825,6 +825,24 @@ export function githubCommitComments(
 	});
 }
 
+/** Posts a review comment on one commit; the detail pane refetches the
+ *  list afterwards so the new comment shows up immediately. */
+export function githubCommitComment(
+	baseUrl: string,
+	owner: string,
+	repo: string,
+	sha: string,
+	body: string
+): Promise<GithubComment> {
+	return invoke<GithubComment>('github_commit_comment', {
+		baseUrl,
+		owner,
+		repo,
+		sha,
+		body
+	});
+}
+
 export function githubRateLimit(baseUrl: string): Promise<GithubRateLimit> {
 	return invoke<GithubRateLimit>('github_rate_limit', { baseUrl });
 }
