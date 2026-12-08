@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-08
+
+### Security
+
+- **Symlink escape closed in the model file tools** — the chat file tools
+  (`read_file`/`write_file`/`list_dir`) resolved model-supplied paths
+  lexically only, so a symlink planted inside the workspace (e.g.
+  `docs/secret -> /etc/passwd`) could carry a model-guided read or write
+  outside the opened folder. Paths now go through a filesystem guard:
+  symlink targets — including dangling ones — are refused, and the deepest
+  existing ancestor of a write target must resolve inside the workspace.
+- **Clone targets are never symlinks** — a symlink at the clone target
+  (even pointing at an empty directory) would have let libgit2 clone
+  through it; such targets are now refused up front.
+
+### Changed
+
+- **Phase 2f review pass** — specialist review of every git/credential path
+  (vault, git2 credential callbacks, clone target validation, log-leak
+  grep, network-path unwrap audit, rate-limit abuse). Everything else came
+  back clean; README rolled up to the completed Phase 2.
+
 ## [0.15.0] - 2026-12-08
 
 ### Added

@@ -164,6 +164,11 @@ fn validate_target(raw: &str) -> Result<PathBuf, String> {
         .filter(|parent| parent.is_dir())
         .ok_or_else(|| format!("the clone target's parent does not exist: {}", p.display()))?;
     let _ = parent;
+    // A symlink at the target must never be cloned through: a link planted in
+    // the workspace could point libgit2's writes outside it.
+    if p.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Err(format!("the clone target is a symlink: {}", p.display()));
+    }
     // An existing non-empty target is refused with a clear message instead of
     // libgit2's generic "already exists and is not an empty directory".
     if p.symlink_metadata().is_ok() && p.read_dir().map(|mut d| d.next().is_some()).unwrap_or(true)
@@ -1071,6 +1076,14 @@ mod tests {
         assert!(validate_target(&dir.path().join("full").to_string_lossy()).is_err());
         std::fs::create_dir(dir.path().join("empty")).unwrap();
         assert!(validate_target(&dir.path().join("empty").to_string_lossy()).is_ok());
+        // A symlink at the target is never cloned through, even pointing at
+        // an empty directory.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("empty"), dir.path().join("linked"))
+                .unwrap();
+            assert!(validate_target(&dir.path().join("linked").to_string_lossy()).is_err());
+        }
     }
 
     #[test]

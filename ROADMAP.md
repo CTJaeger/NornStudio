@@ -447,11 +447,32 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
       display-capped at 2000 chars and lists at 50 rows.
 
 ### 2f — Correctness + security review pass · 0.16.0
-- [ ] Specialist review of every git/credential path (vault interactions,
+- [x] Specialist review of every git/credential path (vault interactions,
       git2 credential callback, clone target path traversal, symlink
       escape, log-leak grep, network-path unwrap audit, rate-limit abuse)
-- [ ] README/ROADMAP/version roll-up; audit allowlist entries documented
+- [x] README/ROADMAP/version roll-up; audit allowlist entries documented
       with why + re-check date
+
+      Findings fixed: (1) the model-facing file tools resolved paths
+      lexically only — a symlink planted inside the workspace (`docs/secret
+      -> /etc`) could carry a model-supplied read or write outside it;
+      `resolve_in_root` now refuses symlink targets (including dangling
+      ones) and requires the deepest existing ancestor to canonicalise
+      inside the workspace. (2) A clone target that was a symlink to an
+      empty directory passed validation and libgit2 would clone through it;
+      `validate_target` now refuses symlink targets. Clean: vault (atomic
+      0600 write before rename, no plaintext on disk, no IPC command
+      returns a secret), the git2 credential callback and `token_for_url`
+      (exact https host match, double-guarded), the `gh` subprocess (cleared
+      env, stdout/stderr captured separately so the token never shares a
+      string with error text), log-leak grep (no secret-bearing log
+      statement; provider error bodies are server-generated and capped),
+      network-path unwrap audit (unwraps only in tests), rate-limit abuse
+      (per-endpoint byte caps, no retry loops). No audit allowlist entries
+      exist — CI runs `cargo audit` and `npm audit --audit-level=high` as
+      hard gates, so there is nothing to document with a re-check date.
+      Deviation: the review ran inline rather than via specialist subagents
+      (the inference gateway 500'd on agent context size twice).
 
 ## Phase 3 — Agent Workflows
 

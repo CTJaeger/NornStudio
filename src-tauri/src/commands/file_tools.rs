@@ -4,8 +4,11 @@
 //!
 //! Path safety: every model-supplied path is resolved LEXICALLY against the
 //! workspace root — absolute paths and `..` components are rejected before
-//! any filesystem call — so a turn can never read or write outside the
-//! folder the user opened.
+//! any filesystem call — and then checked against the filesystem: the target
+//! (or, for a write target that does not exist yet, its deepest existing
+//! ancestor) must resolve inside the workspace, and the target itself must
+//! not be a symlink. A planted link like `docs/secret -> /etc` therefore
+//! cannot make a turn read or write outside the folder the user opened.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -69,8 +72,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 }
 
 /// Resolve a model-supplied relative path inside the workspace root.
-/// Lexical only (no symlink resolution): `..` and absolute paths are
-/// rejected outright, so nothing leaves the opened folder.
+/// Lexical first (`..` and absolute paths are rejected outright), then a
+/// filesystem guard: the target — or its deepest existing ancestor when the
+/// target does not exist yet — must canonicalise inside the workspace, and
+/// the target itself must not be a symlink.
 fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let given = Path::new(rel);
     if given.is_absolute() {
@@ -85,7 +90,50 @@ fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
             _ => return Err("unsupported path component".to_string()),
         }
     }
-    Ok(out)
+    // A symlink target is refused outright: following it would let a planted
+    // link inside the workspace read or write through it. (The root itself
+    // may be a symlink — the user chose to open it that way.)
+    if out != root
+        && out
+            .symlink_metadata()
+            .map(|m| m.is_symlink())
+            .unwrap_or(false)
+    {
+        return Err(format!(
+            "path {rel} is a symlink — symlinks are not followed"
+        ));
+    }
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve the workspace root: {e}"))?;
+    let mut probe = out.as_path();
+    loop {
+        if let Ok(canon) = probe.canonicalize() {
+            if !canon.starts_with(&root_canon) {
+                return Err(format!("path {rel} leaves the workspace"));
+            }
+            return Ok(out);
+        }
+        // Not on disk yet (a write target): check the deepest existing
+        // ancestor instead, which is where create_dir_all would start.
+        match probe.parent() {
+            Some(parent) if parent != probe => {
+                // A symlink component on the way — even a dangling one — is
+                // refused: writes through it could land outside the workspace.
+                if probe
+                    .symlink_metadata()
+                    .map(|m| m.is_symlink())
+                    .unwrap_or(false)
+                {
+                    return Err(format!(
+                        "path {rel} is a symlink — symlinks are not followed"
+                    ));
+                }
+                probe = parent;
+            }
+            _ => return Err(format!("cannot resolve path {rel}")),
+        }
+    }
 }
 
 fn arg_path(args: &Value) -> Result<&str, String> {
@@ -181,17 +229,78 @@ mod tests {
     /// disk: pin the rejects and the accepts.
     #[test]
     fn traversal_and_absolute_paths_are_rejected() {
-        let root = Path::new("/workspace");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         assert!(resolve_in_root(root, "../etc/passwd").is_err());
         assert!(resolve_in_root(root, "/etc/passwd").is_err());
         assert!(resolve_in_root(root, "a/../../b").is_err());
         assert_eq!(
             resolve_in_root(root, "src/app.js").unwrap(),
-            PathBuf::from("/workspace/src/app.js")
+            root.join("src/app.js")
         );
+        assert_eq!(resolve_in_root(root, ".").unwrap(), PathBuf::from(root));
+    }
+
+    /// A symlink planted inside the workspace must never carry a model-supplied
+    /// path outside it — read, list or write (Phase 2f review).
+    #[test]
+    #[cfg(unix)]
+    fn planted_symlinks_cannot_escape_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "crown jewels").unwrap();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("docs/leak")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("docs/dirlink")).unwrap();
+        // Dangling symlink: refused even though it does not resolve yet.
+        std::os::unix::fs::symlink("/nope/nowhere", root.join("docs/dangling")).unwrap();
+
+        assert!(
+            execute(
+                "read_file",
+                &json!({ "path": "docs/leak" }).to_string(),
+                &root
+            )
+            .unwrap_err()
+            .contains("symlink")
+        );
+        assert!(
+            execute(
+                "list_dir",
+                &json!({ "path": "docs/dirlink" }).to_string(),
+                &root
+            )
+            .is_err()
+        );
+        assert!(
+            execute(
+                "write_file",
+                &json!({ "path": "docs/dirlink/evil.sh", "content": "#!/bin/sh" }).to_string(),
+                &root
+            )
+            .is_err()
+        );
+        assert!(
+            execute(
+                "write_file",
+                &json!({ "path": "docs/dangling/x", "content": "x" }).to_string(),
+                &root
+            )
+            .is_err()
+        );
+        // Inside the workspace still works through the same call shape.
+        std::fs::write(root.join("docs/ok.txt"), "fine").unwrap();
         assert_eq!(
-            resolve_in_root(root, ".").unwrap(),
-            PathBuf::from("/workspace")
+            execute(
+                "read_file",
+                &json!({ "path": "docs/ok.txt" }).to_string(),
+                &root
+            )
+            .unwrap(),
+            "fine"
         );
     }
 

@@ -36,13 +36,20 @@ Settings → Modules.
   any model and invocable in chat with `/name`.
 - **Rules** — global, project and provider instruction files injected into
   every turn, with a per-scope toggle in the chat strip.
+- **Source control** — a GitHub-style SCM pane (stage/unstage, commit,
+  diff viewer, branch switcher, pull/push) and a Repository page: the commit
+  graph with lanes and merge curves, plus the origin repo's open pull
+  requests and issues with inline comments. GitHub credentials live in the
+  same vault as provider keys and never leave the machine.
 
 ## Status
 
-Version 0.10.0 — Phases 0 through 1f complete (skeleton, provider registry &
-chat, local tools discovery, skills, web access, rules, command tooling),
-plus the full specialist-review follow-up batch. GitHub integration and agent
-workflows are next; see [ROADMAP.md](ROADMAP.md) for the plan and progress.
+Version 0.16.0 — Phases 0 through 2f complete (skeleton, provider registry &
+chat, local tools discovery, skills, web access, rules, command tooling,
+source control, GitHub integration, commit graph and a specialist security
+review of every git/credential path), plus the full specialist-review
+follow-up batches. Agent workflows are next; see [ROADMAP.md](ROADMAP.md)
+for the plan and progress.
 
 ## Development
 
