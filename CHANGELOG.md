@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-08
+
 ### Added
 
 - **GitHub connection (Phase 2b)** — a new GitHub pane: paste a personal
@@ -41,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted names get a strikethrough. Markers refresh live off the existing
   workspace watcher. Repos with submodules or capped status say so honestly
   instead of hiding it. Read-only — commit/push/pull arrive with 2c.
+
+### Fixed
+
+- **`gh` credential import with OS-keyring tokens** — `gh auth token` now runs
+  with the session bus address forwarded, so gh builds that keep the token in
+  the OS keyring (reached over the secret-service daemon) can be imported;
+  before, the cleared environment made gh report "no oauth token found" even
+  when the user was logged in.
 
 ### Security
 
