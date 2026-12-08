@@ -12,7 +12,8 @@ in 0.6.0 (2026-12-07); workspace file tools + the chat UX set (image previews,
 recent folders, message queue, live tree refresh, open-at-end) shipped in
 0.7.0 (2026-12-07); the skills library (Phase 1c) with explicit `/name`
 delivery shipped in 0.8.0 (2026-12-07); web access tools (Phase 1d) shipped
-in 0.9.0 (2026-12-07). Phase 1f, 2 and 3 pending.
+in 0.9.0 (2026-12-07); command tooling (Phase 1f) shipped in 0.10.0
+(2026-12-08). Phase 2 and 3 pending.
 
 ---
 
@@ -301,7 +302,7 @@ directly from chat, under explicit user control.
       argv-form execution (no shell-string interpolation), stdout/stderr
       captured and re-entering the turn as a tool result; rides the 0.7.0 tool
       loop (openai_compat + anthropic), gemini wire format stays tools-less
-      for now — shipped 0.9.x-cycle (2026-12-07)
+      for now — shipped 0.10.0 (2026-12-08)
 - [x] **Explicit user approval**: the bubble shows the exact argv + cwd before
       execution; allow/deny per command, with an opt-in "always allow this
       command" per conversation (exact-argv match only) — never a silent
