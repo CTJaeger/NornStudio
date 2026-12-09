@@ -483,15 +483,19 @@ pub async fn chat_stream(
                     break;
                 }
                 if !tools_enabled || rounds >= MAX_TOOL_ROUNDS {
-                    // Close every announced-but-unrun call: the bubble's
-                    // pending chips would otherwise freeze forever. The turn
-                    // ends here either way, so nothing else needs tidying.
+                    // The turn ends with calls still unrun: announce each one
+                    // AND close it as failed, so the bubble shows what the
+                    // model asked for instead of a silent freeze.
                     let detail = if tools_enabled {
                         format!("the tool loop stopped: round limit of {MAX_TOOL_ROUNDS} reached")
                     } else {
                         "the tool loop is off for this turn".to_string()
                     };
                     for call in &outcome.tool_calls {
+                        emit(ChatEvent::ToolCall {
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        });
                         emit(ChatEvent::ToolResult {
                             name: call.name.clone(),
                             ok: false,

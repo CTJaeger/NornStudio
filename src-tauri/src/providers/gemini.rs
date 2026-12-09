@@ -222,7 +222,11 @@ fn apply_chunk(
         // can be matched back to the function on the next turn.
         if let Some(fc) = part.get("functionCall") {
             let name = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = fc.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let args = fc
+                .get("args")
+                .filter(|a| !a.is_null())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
             tool_calls.push(super::ToolCall {
                 id: format!("{name}#{call_seq}"),
                 name: name.to_string(),
