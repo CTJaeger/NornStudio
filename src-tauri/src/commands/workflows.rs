@@ -8,6 +8,7 @@
 //! live HERE — the frontend only ever sends a workflow id, never prompt
 //! text, so the review surface cannot be widened from the UI side.
 
+use std::io::Read as _;
 use std::sync::Arc;
 
 use tauri::State;
@@ -23,6 +24,9 @@ const MAX_MATERIAL_CHARS: usize = 200_000;
 /// Per-file cap inside a multi-file diff, so one generated file cannot eat
 /// the whole budget.
 const MAX_PER_FILE_CHARS: usize = 40_000;
+/// Raw bytes read from a single-file target before truncation: the read
+/// itself is bounded so a huge file never lands whole in memory.
+const MAX_RAW_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One built-in workflow, as the launch form lists it.
 #[derive(serde::Serialize)]
@@ -142,8 +146,7 @@ fn assemble_material(root: &str, target: &ReviewTarget) -> Result<String, String
     match target.kind.as_str() {
         "file" => {
             let path = target.path.as_deref().ok_or("a file target needs a path")?;
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("reading {path} failed: {e}"))?;
+            let text = read_capped(path)?;
             out.push_str(&format!("=== file: {path} ===\n"));
             out.push_str(&cap_file(&text));
         }
@@ -165,8 +168,7 @@ fn assemble_material(root: &str, target: &ReviewTarget) -> Result<String, String
                     // Untracked files have no HEAD side to diff against:
                     // the whole new file IS the change.
                     let abs = repo_join(&status, root, &entry.path);
-                    std::fs::read_to_string(&abs)
-                        .map_err(|e| format!("reading new file {abs} failed: {e}"))?
+                    read_capped(&abs)?
                 } else {
                     let diff = crate::commands::scm::diff_blocking(root, &entry.path)?;
                     if diff.binary {
@@ -195,6 +197,19 @@ fn repo_join(status: &crate::commands::git::GitStatus, root: &str, rel: &str) ->
         Some(repo_root) => format!("{repo_root}/{rel}"),
         None => format!("{root}/{rel}"),
     }
+}
+
+/// Reads at most MAX_RAW_FILE_BYTES: the read itself is bounded so a huge
+/// file never lands whole in memory before cap_file truncates it (the
+/// editor's read_text_file bounds itself the same way).
+fn read_capped(path: &str) -> Result<String, String> {
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| format!("opening {path} failed: {e}"))?
+        .take(MAX_RAW_FILE_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("reading {path} failed: {e}"))?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn cap_file(text: &str) -> String {

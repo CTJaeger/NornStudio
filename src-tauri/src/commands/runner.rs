@@ -469,27 +469,29 @@ pub fn start_turn(
                     // and could write outside any opened folder.
                     let result = if report_finding && call.name == "report_finding" {
                         // Review workflows (Phase 3c): the wire schema IS the
-                        // validation — a malformed call comes back to the
-                        // model as a tool error it can fix, and a good one
-                        // lands in the task's findings list live.
-                        let finding: agents::Finding = serde_json::from_str(&call.arguments)
-                            .map_err(|e| {
-                                format!(
-                                    "invalid finding: {e} — arguments must be a JSON object with severity, file, description and suggestion"
-                                )
-                            })?;
-                        let ack = format!(
-                            "{} finding recorded in {}:{} — the verdict paragraph closes the run",
-                            finding.severity.label(),
-                            finding.file,
-                            finding.line
-                        );
-                        let detail = format!("{}:{}", finding.file, finding.line);
-                        agents.update(&app_for_task, &channel_for_approval, |t| {
-                            t.findings.push(finding.clone());
-                            t.detail = detail;
-                        });
-                        Ok(ack)
+                        // validation. A malformed call must NOT fail the whole
+                        // turn (`?` here would): the error goes back to the
+                        // model as the tool result so it can fix the call; a
+                        // good one lands in the task's findings list live.
+                        match serde_json::from_str::<agents::Finding>(&call.arguments) {
+                            Ok(finding) => {
+                                let ack = format!(
+                                    "{} finding recorded in {}:{} — the verdict paragraph closes the run",
+                                    finding.severity.label(),
+                                    finding.file,
+                                    finding.line
+                                );
+                                let detail = format!("{}:{}", finding.file, finding.line);
+                                agents.update(&app_for_task, &channel_for_approval, |t| {
+                                    t.findings.push(finding.clone());
+                                    t.detail = detail;
+                                });
+                                Ok(ack)
+                            }
+                            Err(e) => Err(format!(
+                                "invalid finding: {e} — arguments must be a JSON object with severity, file, description and suggestion"
+                            )),
+                        }
                     } else if web_tools_on
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
                     {

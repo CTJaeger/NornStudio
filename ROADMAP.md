@@ -619,13 +619,15 @@ detail over ONE data source. The backbone 3c/3d run on.
       elapsed, live detail, tool log, per-task Stop
 
 ### 3c — Specialist review agents (→ 0.22.0)
-- [ ] Built-in workflow registry: Security, Performance, Correctness,
+- [x] Built-in workflow registry: Security, Performance, Correctness,
       Vulnerability scan (English model-facing prompts; structured findings:
       severity/file/line/description/suggestion)
-- [ ] Targets: current worktree diff (capped, reuse `scm.rs`) or a single file
-- [ ] Runs are `agent_stream` tasks on any user-picked provider, attached to
-      the active conversation
-- [ ] Findings UI: severity-chipped list, click opens the file at the line;
+- [x] Targets: current worktree diff (capped, reuse `scm.rs`) or a single file
+- [x] Runs are `agent_stream` tasks on any user-picked provider, attached to
+      the active conversation (deviation: runs reuse `start_turn` from the
+      extracted runner — same machinery as chat turns, no separate stream
+      command)
+- [x] Findings UI: severity-chipped list, click opens the file at the line;
       launch form in AgentsView
 
 ### 3d — Audit pipeline in-app (→ 0.23.0)
