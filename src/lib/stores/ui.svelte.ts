@@ -177,11 +177,20 @@ class UiStore {
 	 * removes its own entry; several can run at once and are shown together.
 	 * Callers must clear in a `finally` so no path leaves a stuck "working"
 	 * signal — a long operation must never look like a freeze.
+	 *
+	 * Idempotent on purpose: the array is only reassigned when the entry
+	 * actually changes. A no-op reassign would give the array a new identity
+	 * on every call, and callers that run inside an $effect (the agents app-bar
+	 * signal) track the read below — a fresh identity per run would retrigger
+	 * the effect forever (effect_update_depth_exceeded).
 	 */
 	setActivity(id: string, label: string | null): void {
+		const current = this.activities.find((a) => a.id === id);
 		if (label === null) {
+			if (current === undefined) return;
 			this.activities = this.activities.filter((a) => a.id !== id);
 		} else {
+			if (current !== undefined && current.label === label) return;
 			this.activities = [...this.activities.filter((a) => a.id !== id), { id, label }];
 		}
 	}
