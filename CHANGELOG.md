@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-09
+
+### Added
+
+- **Workspace search tool** — the model can regex-search the opened workspace
+  instead of reading every file: gitignore/hidden/binary-aware, capped
+  (pattern length, matches, bytes, files scanned) and read-only, so it runs
+  without an approval card. The bubble's tool log shows the pattern.
+- **Gemini function calling** — the tool loop now runs on Gemini providers:
+  tools are declared as `functionDeclarations` and answers are parsed from
+  `functionCall`/`functionResponse` parts, the same loop and approvals as
+  every other provider.
+
+### Changed
+
+- **File writes ask for approval** — `write_file` now shows the approval card
+  (target path + Write / Always allow / Deny); "Always allow" grants writes
+  for the rest of the conversation. Read-only tools and search stay
+  auto-approved; commands keep the exact-argv allow from 0.7.0.
+- **Approval cards carry a class and target** — one card shape for commands
+  and writes; the command card still shows the exact argv and cwd.
+- **The tool loop closes its own loose ends** — calls the model requested but
+  the loop never ran (round limit) are announced and closed as failed in the
+  bubble instead of leaving pending chips frozen.
+
 ## [0.19.0] - 2026-12-09
 
 ### Added
