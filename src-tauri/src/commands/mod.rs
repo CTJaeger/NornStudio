@@ -1,6 +1,7 @@
 //! IPC command modules — every Tauri command exposed to the frontend lives
 //! in a dedicated submodule.
 
+pub mod agents;
 pub mod app;
 pub mod chat;
 pub mod clipboard;

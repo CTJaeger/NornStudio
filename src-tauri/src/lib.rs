@@ -16,6 +16,7 @@ pub fn run() {
         // Remembers window size/position across sessions.
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(commands::chat::ChatState::default())
+        .manage(commands::agents::AgentState::default())
         .manage(commands::watch::WatchState::default())
         .manage(commands::lifecycle::LifecycleState::default())
         .on_window_event(commands::lifecycle::on_window_event)
@@ -41,6 +42,8 @@ pub fn run() {
             commands::keys::key_delete,
             commands::keys::key_present,
             commands::subscription::subscription_connect,
+            commands::agents::agent_tasks_snapshot,
+            commands::agents::agent_stop_task,
             commands::chat::chat_stream,
             commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,

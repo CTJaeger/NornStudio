@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 use tokio::sync::oneshot;
 
+use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
 use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
@@ -192,6 +193,14 @@ pub struct ChatState {
     approval_ids: Arc<AtomicU64>,
 }
 
+impl ChatState {
+    /// The cancel-handle map: both stop paths (chat strip, follow view) abort
+    /// through it, so they live in one place.
+    pub(crate) fn cancels(&self) -> &Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> {
+        &self.cancels
+    }
+}
+
 /// Stable identity of an argv for the "always allow" set: the JSON array
 /// string, so no argv content can forge another command's identity.
 fn argv_key(argv: &[String]) -> String {
@@ -281,6 +290,7 @@ fn short_detail(text: &str) -> String {
 pub async fn chat_stream(
     app: tauri::AppHandle,
     state: State<'_, ChatState>,
+    agents: State<'_, AgentState>,
     channel: String,
     config: ProviderConfig,
     messages: Vec<ChatMessage>,
@@ -297,6 +307,7 @@ pub async fn chat_stream(
     let allowed = state.allowed.clone();
     let allowed_classes = state.allowed_classes.clone();
     let approval_ids = state.approval_ids.clone();
+    let agents = agents.inner().clone();
 
     // Attachment boundary (Phase 1g): validate BEFORE the governor slot is
     // booked — a rejected turn must not cost capacity, and nothing reaches a
@@ -337,6 +348,23 @@ pub async fn chat_stream(
     // to the channel when the frontend sends no scope.
     let allow_key_for_task = exec_scope.unwrap_or_else(|| channel.clone());
     let instructions = config.instructions.clone();
+    // Follow-view task (Phase 3b): one entry per turn, closed by Done,
+    // Failed or a stop; the id IS the stream channel.
+    agents.register(
+        &app,
+        AgentTask {
+            id: channel.clone(),
+            parent: None,
+            conversation: Some(allow_key_for_task.clone()),
+            kind: "chat".to_string(),
+            label: config.model.clone(),
+            status: TaskStatus::Running,
+            detail: "starting".to_string(),
+            cancel_channel: Some(channel.clone()),
+            started_ms: agents::now_ms(),
+            tools: Vec::new(),
+        },
+    );
     let handle = tokio::spawn(async move {
         // The guard releases the slot on every exit path, including abort:
         // a dropped future runs Drop, not the code after the await (blocker 1).
@@ -344,7 +372,13 @@ pub async fn chat_stream(
             inflight: inflight.clone(),
             provider_id: guard_provider,
         };
-        let result = async {
+        // The inner async block moves `agents`; the failure hook below still
+        // needs a handle after it returns.
+        let agents_outcome = agents.clone();
+        // Pinned: the failure hook below borrows `message` for the registry
+        // detail, and an unannotated error type would infer as `str` through
+        // that coercion before ChatEvent::Failed pins it to String.
+        let result: Result<(), String> = async {
             // Key read first: a turn about to fail for a
             // missing key must not pay the rules' file I/O (reads plus
             // canonicalisation) before failing. Both steps are inside the
@@ -451,6 +485,9 @@ pub async fn chat_stream(
                 allowed: allowed.clone(),
                 allowed_classes: allowed_classes.clone(),
                 approval_ids: approval_ids.clone(),
+                app: app_for_task.clone(),
+                agents: agents.clone(),
+                task_id: channel_for_approval.clone(),
             };
             let mut history = messages;
             // Assigned on every loop iteration before any exit reads it.
@@ -517,6 +554,15 @@ pub async fn chat_stream(
                         name: call.name.clone(),
                         arguments: call.arguments.clone(),
                     });
+                    agents.update(&app_for_task, &channel_for_approval, |t| {
+                        let target = agents::tool_target(&call.arguments);
+                        t.detail = target.clone();
+                        t.tools.push(TaskTool {
+                            name: call.name.clone(),
+                            target,
+                            ok: None,
+                        });
+                    });
                     // Each branch is gated on the SAME flag that decided the
                     // tool specs, so a hallucinated call can never reach a
                     // tool whose surface is off this turn: a model asking for
@@ -572,6 +618,17 @@ pub async fn chat_stream(
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),
                     };
+                    agents.update(&app_for_task, &channel_for_approval, |t| {
+                        if let Some(tool) = t
+                            .tools
+                            .iter_mut()
+                            .rev()
+                            .find(|x| x.name == call.name && x.ok.is_none())
+                        {
+                            tool.ok = Some(ok);
+                        }
+                        t.detail = detail.clone();
+                    });
                     emit(ChatEvent::ToolResult {
                         name: call.name.clone(),
                         ok,
@@ -586,12 +643,19 @@ pub async fn chat_stream(
                     });
                 }
             }
+            agents.update(&app_for_task, &channel_for_approval, |t| {
+                t.status = TaskStatus::Done;
+            });
             emit(ChatEvent::Done { usage });
             Ok(())
         }
         .await;
 
         if let Err(message) = result {
+            agents_outcome.update(&app_for_task, &channel_for_approval, |t| {
+                t.status = TaskStatus::Failed;
+                t.detail = short_detail(&message);
+            });
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
         // Remove our own handle so the map does not grow one entry per turn;
@@ -625,6 +689,11 @@ struct ApprovalCtx {
     allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
     allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     approval_ids: Arc<AtomicU64>,
+    /// Registry + task so the parked card shows up in the follow view, and
+    /// the app handle to push the snapshot with.
+    app: tauri::AppHandle,
+    agents: AgentState,
+    task_id: String,
 }
 
 /// Parks the turn on a user approval card and waits for the decision. Returns
@@ -680,6 +749,10 @@ async fn await_approval(
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?
         .insert(id.clone(), (argv.clone(), tx));
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        t.status = TaskStatus::WaitingApproval;
+        t.detail = target.clone();
+    });
     emit(ChatEvent::ApprovalRequest {
         id: id.clone(),
         class,
@@ -695,6 +768,11 @@ async fn await_approval(
     if let Ok(mut map) = ctx.approvals.lock() {
         map.remove(&id);
     }
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        if t.status == TaskStatus::WaitingApproval {
+            t.status = TaskStatus::Running;
+        }
+    });
     match decision {
         ApprovalDecision::Deny => {
             let noun = match class {
@@ -808,7 +886,12 @@ pub fn chat_tool_decision(
 
 /// Aborts a running stream; the frontend shows the partial text as final.
 #[tauri::command]
-pub fn chat_cancel(state: State<'_, ChatState>, channel: String) -> Result<(), String> {
+pub fn chat_cancel(
+    app: tauri::AppHandle,
+    state: State<'_, ChatState>,
+    agents: State<'_, AgentState>,
+    channel: String,
+) -> Result<(), String> {
     let handle = state
         .cancels
         .lock()
@@ -816,6 +899,11 @@ pub fn chat_cancel(state: State<'_, ChatState>, channel: String) -> Result<(), S
         .remove(&channel);
     if let Some(handle) = handle {
         handle.abort();
+        // The follow view must not keep a dead turn as "running".
+        agents.update(&app, &channel, |t| {
+            t.status = TaskStatus::Stopped;
+            t.detail = "stopped by the user".to_string();
+        });
     }
     // Parked approvals for this channel die with the turn.
     if let Ok(mut map) = state.approvals.lock() {
