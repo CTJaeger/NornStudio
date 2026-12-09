@@ -61,6 +61,11 @@ impl Severity {
     }
 }
 
+/// Cap on the findings one task may accumulate. Every registry update pushes
+/// a full snapshot, so an uncapped findings list would inflate every event a
+/// chatty turn produces; the audit stage cap mirrors this value.
+pub const MAX_TASK_FINDINGS: usize = 200;
+
 /// One structured review finding, reported by a workflow turn through the
 /// `report_finding` tool. Lenient on the descriptive fields: a missing line
 /// or suggestion degrades to 0/"" instead of failing the call — the model

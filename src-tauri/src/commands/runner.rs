@@ -484,7 +484,12 @@ pub fn start_turn(
                                 );
                                 let detail = format!("{}:{}", finding.file, finding.line);
                                 agents.update(&app_for_task, &channel_for_approval, |t| {
-                                    t.findings.push(finding.clone());
+                                    // Capped at push time: the snapshot event
+                                    // carries the whole task, so a chatty
+                                    // reviewer must not bloat every push.
+                                    if t.findings.len() < agents::MAX_TASK_FINDINGS {
+                                        t.findings.push(finding.clone());
+                                    }
                                     t.detail = detail;
                                 });
                                 Ok(ack)

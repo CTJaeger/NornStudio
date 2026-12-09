@@ -32,7 +32,8 @@ const MAX_STREAM_BYTES: u64 = 512 * 1024;
 const TAIL_CHARS: usize = 4_000;
 /// Findings per stage: a noisy gate must not flood the registry snapshot
 /// (every change re-pushes the whole task map).
-const MAX_FINDINGS_PER_STAGE: usize = 200;
+// Mirrors the runner's push-time cap so neither side can outgrow the other.
+const MAX_FINDINGS_PER_STAGE: usize = crate::commands::agents::MAX_TASK_FINDINGS;
 /// Cap for reading an existing report before appending to it.
 const MAX_REPORT_BYTES: u64 = 1024 * 1024;
 /// Build-class stages (clippy, vet, ruff) get the long budget.
@@ -223,6 +224,8 @@ enum StageOutcome {
     /// The binary is missing (or unspawnable): a skip, never a failure.
     Skipped(String),
     TimedOut,
+    /// The user stopped the audit while the stage was running.
+    Stopped,
 }
 
 struct StageRun {
@@ -254,7 +257,7 @@ fn read_capped_stream<R: std::io::Read + Send + 'static>(
     rx
 }
 
-fn run_stage(stage: &StageDef, cwd: &str) -> StageRun {
+fn run_stage(stage: &StageDef, cwd: &str, stopped: &dyn Fn() -> bool) -> StageRun {
     let mut cmd = Command::new(stage.program);
     cmd.args(stage.args)
         .current_dir(cwd)
@@ -282,21 +285,34 @@ fn run_stage(stage: &StageDef, cwd: &str) -> StageRun {
 
     let start = Instant::now();
     let mut code: Option<i32> = None;
-    let timed_out = loop {
+    // A stop click must kill the child within one poll tick, not at the
+    // stage timeout: a 10-minute build would otherwise outlive the user's
+    // intent and keep the card (and its timer) live.
+    enum WaitEnd {
+        Exited,
+        TimedOut,
+        Stopped,
+    }
+    let end = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 code = status.code();
-                break false;
+                break WaitEnd::Exited;
             }
             Ok(None) => {
+                if stopped() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break WaitEnd::Stopped;
+                }
                 if start.elapsed() >= stage.timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break true;
+                    break WaitEnd::TimedOut;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-            Err(_) => break true,
+            Err(_) => break WaitEnd::TimedOut,
         }
     };
     // The pipes close once the child (and any grandchild holding them) is
@@ -310,10 +326,10 @@ fn run_stage(stage: &StageDef, cwd: &str) -> StageRun {
     let stdout = String::from_utf8_lossy(&stdout).into_owned();
     let stderr = String::from_utf8_lossy(&stderr).into_owned();
 
-    let findings = if timed_out {
-        Vec::new()
-    } else {
+    let findings = if matches!(end, WaitEnd::Exited) {
         parse_findings(stage.parse, &stdout, &stderr)
+    } else {
+        Vec::new()
     };
     let tail_src = if stderr.is_empty() { &stdout } else { &stderr };
     let tail: String = tail_src
@@ -321,10 +337,10 @@ fn run_stage(stage: &StageDef, cwd: &str) -> StageRun {
         .skip(tail_src.chars().count().saturating_sub(TAIL_CHARS))
         .collect();
     StageRun {
-        outcome: if timed_out {
-            StageOutcome::TimedOut
-        } else {
-            StageOutcome::Ran
+        outcome: match end {
+            WaitEnd::Exited => StageOutcome::Ran,
+            WaitEnd::TimedOut => StageOutcome::TimedOut,
+            WaitEnd::Stopped => StageOutcome::Stopped,
         },
         code,
         findings,
@@ -337,6 +353,7 @@ fn finalize(run: &StageRun) -> (&'static str, String) {
     match &run.outcome {
         StageOutcome::Skipped(d) => ("skipped", d.clone()),
         StageOutcome::TimedOut => ("timeout", "killed: the stage outlived its timeout".into()),
+        StageOutcome::Stopped => ("skipped", "stopped by user".into()),
         StageOutcome::Ran if run.code == Some(0) => {
             if run.findings.is_empty() {
                 ("ok", "exit 0".to_string())
@@ -687,15 +704,24 @@ fn write_findings_file(root: &str, mode: Option<&str>, task: &crate::commands::a
     } else {
         fresh_report_path(root)
     };
-    // Bounded read: a planted or runaway report must not spike memory or
-    // block the pool thread, and an oversized existing report is never
-    // truncated silently — the run diverts to a fresh file instead.
-    let existing = match std::fs::read_to_string(&path) {
-        Err(_) => String::new(),
-        Ok(s) if s.len() as u64 <= MAX_REPORT_BYTES => s,
-        Ok(_) => {
-            path = fresh_report_path(root);
-            String::new()
+    // Bounded read: the size is checked BEFORE reading, so a planted or
+    // runaway report never spikes memory; an oversized existing report is
+    // never truncated silently — the run diverts to a fresh file instead.
+    let oversized = std::fs::metadata(&path)
+        .map(|m| m.len() > MAX_REPORT_BYTES)
+        .unwrap_or(false);
+    let existing = if oversized {
+        path = fresh_report_path(root);
+        String::new()
+    } else {
+        match std::fs::read_to_string(&path) {
+            Err(_) => String::new(),
+            Ok(s) if s.len() as u64 <= MAX_REPORT_BYTES => s,
+            // Grew between the check and the read: divert the same way.
+            Ok(_) => {
+                path = fresh_report_path(root);
+                String::new()
+            }
         }
     };
     let content = if existing.is_empty() {
@@ -809,9 +835,13 @@ pub async fn audit_start(
         );
         let stage_def = stage.clone();
         let root_for_run = root.clone();
-        let mut run = tokio::task::spawn_blocking(move || run_stage(&stage_def, &root_for_run))
-            .await
-            .map_err(|e| e.to_string())?;
+        let agents_for_stop = agents.clone();
+        let channel_for_stop = channel.clone();
+        let mut run = tokio::task::spawn_blocking(move || {
+            run_stage(&stage_def, &root_for_run, &move || task_stopped(&agents_for_stop, &channel_for_stop))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         let (status, detail) = finalize(&run);
         let findings = std::mem::take(&mut run.findings);
         let tail = std::mem::take(&mut run.tail);
@@ -839,29 +869,35 @@ pub async fn audit_start(
             tokio::task::spawn_blocking(move || crate::commands::workflows::review_material(&root_for_mat))
                 .await
                 .map_err(|e| e.to_string())?;
+        // One clone for all reviewers: the material is up to ~200 KB and a
+        // per-workflow clone would copy it once per review stage.
+        let (material_ok, material_err) = match material {
+            Ok(m) => (Some(m), None),
+            Err(e) => (None, Some(e)),
+        };
         for def in crate::commands::workflows::review_workflows() {
             if task_stopped(&agents, &channel) {
                 break;
             }
             let stage_id = format!("review-{}", def.id);
-            let material_ok = match &material {
-                Ok(m) => m.clone(),
-                Err(e) => {
-                    push_stage(
-                        &agents,
-                        &app,
-                        &channel,
-                        AuditStage {
-                            id: stage_id.clone(),
-                            label: def.name.into(),
-                            status: "skipped",
-                            detail: format!("material: {e}"),
-                            findings: Vec::new(),
-                            tail: String::new(),
-                        },
-                    );
-                    continue;
-                }
+            let Some(material_ok) = &material_ok else {
+                push_stage(
+                    &agents,
+                    &app,
+                    &channel,
+                    AuditStage {
+                        id: stage_id.clone(),
+                        label: def.name.into(),
+                        status: "skipped",
+                        detail: format!(
+                            "material: {}",
+                            material_err.as_deref().unwrap_or("unavailable")
+                        ),
+                        findings: Vec::new(),
+                        tail: String::new(),
+                    },
+                );
+                continue;
             };
             let child_channel = format!("{channel}/review/{}", def.id);
             push_stage(
@@ -878,7 +914,7 @@ pub async fn audit_start(
                 },
             );
             let message =
-                crate::commands::workflows::review_message(def, &material_ok);
+                crate::commands::workflows::review_message(def, material_ok);
             if let Err(e) = runner::start_turn(
                 app.clone(),
                 &chat,
