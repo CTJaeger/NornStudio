@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-09
+
+### Added
+
+- **Model-managed memory notes** — chat turns get a `memory_note` tool: the
+  model itself decides what to remember and appends timestamped bullets
+  under a `## Model notes` heading in the conversation's memory doc (the one
+  the Memory button opens). Append-only by design — the model never
+  rewrites or deletes your content and corrects itself with new notes —
+  bounded (2000-char notes, 256 KiB doc cap), written atomically and
+  serialized against editor saves, with no approval card. Injection keeps
+  your doc's head and the newest notes (middle omitted past the cap) on
+  every future turn.
+
 ## [0.24.0] - 2026-12-09
 
 ### Added

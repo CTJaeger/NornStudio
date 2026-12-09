@@ -702,21 +702,21 @@ remember. Design calls (user, 2026-12-09): no approval card (like
 `report_finding`); append-only section in the memory `.md` (not a structured
 JSON store) — the model never rewrites or deletes user content and "forgets"
 by writing a correction note.
-- [ ] `memory_note {text}` tool (≤2000 chars, chat turns only): appends a
+- [x] `memory_note {text}` tool (≤2000 chars, chat turns only): appends a
       timestamped bullet under a `## Model notes` heading in the conversation's
       memory doc; heading created on first note; atomic temp+rename write;
       refusals (empty/overlong/full doc) go back to the model as the tool
       result, never fail the turn
-- [ ] Append bound: doc past 256 KiB refuses new notes until the user trims
+- [x] Append bound: doc past 256 KiB refuses new notes until the user trims
       it in the editor (the size gate runs before the read)
-- [ ] Injection two-sided when notes exist: head of the user doc + tail of
+- [x] Injection two-sided when notes exist: head of the user doc + tail of
       the newest notes (both char-boundary safe), middle-omitted marker;
       docs without notes keep the 3e head-only cut; the tail is read with a
       seek, never a full-file read
-- [ ] Tool gated like the other surfaces: offered and dispatched only on
+- [x] Tool gated like the other surfaces: offered and dispatched only on
       chat turns with a conversation scope, so a hallucinated call on any
       other turn hits the unknown-tool error
-- [ ] Tests for the note builder (heading once, newline folding, bounds) and
+- [x] Tests for the note builder (heading once, newline folding, bounds) and
       the two-sided cap; gates + cargo/npm audit + review passes before commit
 
 Deferred (not on this checklist): chat-agent git tools (`run_command` covers
