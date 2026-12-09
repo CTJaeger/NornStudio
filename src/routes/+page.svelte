@@ -10,7 +10,14 @@
 import { onMount, type Component } from 'svelte';
 // Side-effect import registers the built-in modules; the icon constants are
 // the single source for the fixed chat/tools/skills/settings entries below.
-import { ICON_CHAT, ICON_GIT, ICON_SETTINGS, ICON_SKILLS, ICON_TOOLS } from '../lib/modules/builtin';
+import {
+	ICON_AGENTS,
+	ICON_CHAT,
+	ICON_GIT,
+	ICON_SETTINGS,
+	ICON_SKILLS,
+	ICON_TOOLS
+} from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
@@ -96,6 +103,9 @@ const toolsModule = allModules().find((m) => m.id === 'core.tools');
 const skillsModule = allModules().find((m) => m.id === 'core.skills');
 // Commit graph (Phase 2d): the repository page, same fixed-entry pattern.
 const gitModule = allModules().find((m) => m.id === 'core.git');
+// Agents follow view (Phase 3b/3c): same fixed-entry pattern — the chat
+// strip segment is a shortcut while a task runs, not the only door.
+const agentsModule = allModules().find((m) => m.id === 'core.agents');
 </script>
 
 <div
@@ -148,6 +158,27 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 				{@html ICON_CHAT}
 			</svg>
 		</button>
+		{#if agentsModule && isActive(agentsModule)}
+			<button
+				class:active={ui.mainView === 'core.agents'}
+				title={agentsModule.name}
+				onclick={() => (ui.mainView = ui.mainView === 'core.agents' ? null : 'core.agents')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_AGENTS}
+				</svg>
+			</button>
+		{/if}
 		{#if toolsModule && isActive(toolsModule)}
 			<button
 				class:active={ui.mainView === 'core.tools'}
