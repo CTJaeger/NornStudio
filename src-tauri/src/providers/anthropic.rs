@@ -1,13 +1,46 @@
 //! Anthropic Messages API (streaming SSE).
 
 use super::{
-    ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, StreamOutcome, ToolCall, ToolSpec,
-    error_message, sse::SseReader,
+    Attachment, ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, StreamOutcome, ToolCall,
+    ToolSpec, error_message, fenced_file_text, sse::SseReader,
 };
+
+/// Maps one attachment to its Anthropic content block(s): images become
+/// `image` blocks, PDFs `document` blocks (the API's native document type),
+/// text files decode into fenced, named text blocks. Payload-less
+/// placeholders are skipped — the send boundary rejects them before they get
+/// this far, so the skip only ever guards a defensive path.
+fn attachment_blocks(atts: &[Attachment]) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let mut out = Vec::new();
+    for a in atts {
+        let Some(data) = a.data.as_deref() else {
+            continue;
+        };
+        if a.mime.starts_with("image/") {
+            out.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": a.mime, "data": data },
+            }));
+        } else if a.mime == "application/pdf" {
+            out.push(json!({
+                "type": "document",
+                "source": { "type": "base64", "media_type": "application/pdf", "data": data },
+            }));
+        } else {
+            out.push(json!({
+                "type": "text",
+                "text": fenced_file_text(&a.name, &a.mime, data),
+            }));
+        }
+    }
+    out
+}
 
 /// Maps one internal message to the Anthropic wire shape: tool calls become
 /// `tool_use` content blocks on the assistant turn, tool results become
-/// `tool_result` blocks in a user turn.
+/// `tool_result` blocks in a user turn, attachments become image/document/
+/// text blocks (Phase 1g).
 fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
     use serde_json::{Value, json};
     let mut out = Vec::new();
@@ -26,6 +59,9 @@ fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
         let mut blocks = Vec::new();
         if !m.content.trim().is_empty() {
             blocks.push(json!({ "type": "text", "text": m.content }));
+        }
+        if let Some(atts) = m.attachments.as_deref() {
+            blocks.extend(attachment_blocks(atts));
         }
         if let Some(calls) = &m.tool_calls {
             for c in calls {
@@ -330,4 +366,88 @@ pub async fn list_models(
                 .collect()
         })
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(content: &str, atts: Vec<Attachment>) -> ChatMessage {
+        ChatMessage {
+            role: "user".into(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: Some(atts),
+        }
+    }
+
+    fn att(kind: &str, name: &str, mime: &str, data: Option<&str>) -> Attachment {
+        Attachment {
+            kind: kind.into(),
+            name: name.into(),
+            mime: mime.into(),
+            data: data.map(Into::into),
+        }
+    }
+
+    /// An image rides as a base64 `image` block, a PDF as a `document`
+    /// block, a text file as a fenced named text block — in that order,
+    /// after the turn's own text.
+    #[test]
+    fn attachments_map_to_typed_blocks() {
+        let messages = msg(
+            "what is this?",
+            vec![
+                att("image", "shot.png", "image/png", Some("aGk=")),
+                att("file", "doc.pdf", "application/pdf", Some("aGk=")),
+                att("file", "notes.txt", "text/plain", Some("aGk=")),
+            ],
+        );
+        let out = wire_messages(&[messages]);
+        assert_eq!(out.len(), 1);
+        let blocks = out[0]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "what is this?");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[1]["source"]["data"], "aGk=");
+        assert_eq!(blocks[2]["type"], "document");
+        assert_eq!(blocks[2]["source"]["media_type"], "application/pdf");
+        assert_eq!(blocks[3]["type"], "text");
+        assert!(blocks[3]["text"].as_str().unwrap().contains("notes.txt"));
+        assert!(blocks[3]["text"].as_str().unwrap().contains("hi"));
+    }
+
+    /// A payload-less placeholder produces NO block: the send boundary
+    /// rejects those before they get here, and a defensive skip must not
+    /// invent content.
+    #[test]
+    fn payload_less_placeholders_map_to_nothing() {
+        let messages = msg("x", vec![att("image", "gone.png", "image/png", None)]);
+        let out = wire_messages(&[messages]);
+        let blocks = out[0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "text");
+    }
+
+    /// A turn WITHOUT attachments keeps the plain single-text-block shape —
+    /// the attachment path must not perturb ordinary traffic.
+    #[test]
+    fn plain_turns_are_untouched() {
+        let messages = vec![ChatMessage {
+            role: "user".into(),
+            content: "hello".into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: None,
+        }];
+        let out = wire_messages(&messages);
+        let blocks = out[0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            blocks[0],
+            serde_json::json!({ "type": "text", "text": "hello" })
+        );
+    }
 }

@@ -72,6 +72,14 @@ export function readImageFile(path: string): Promise<ArrayBuffer> {
 	return invoke<ArrayBuffer>('read_image_file', { path });
 }
 
+/** Reads the system clipboard's image as PNG bytes (Phase 1g). The webview
+ *  cannot see the clipboard's image selection on its own, so Rust grabs it
+ *  (arboard), re-encodes RGBA→PNG, and returns the bytes. Rejects when the
+ *  clipboard holds no image or the platform clipboard is unreadable. */
+export function clipboardReadImage(): Promise<ArrayBuffer> {
+	return invoke<ArrayBuffer>('clipboard_read_image', {});
+}
+
 /** Writes text back (atomic temp+rename); same size cap as reading.
  *  `expectedMtimeMs` is the mtime the file was read with — Rust refuses the
  *  save when the disk moved in between (external editor). Returns the new
@@ -152,6 +160,13 @@ export interface ProviderConfig {
 	 *  stamps it, e.g. `llamacpp`, `ollama`) — picks a dedicated provider
 	 *  icon instead of the generic kind icon. Rust ignores unknown fields. */
 	tool_flavor?: string | null;
+	/** Phase 1g capability override for image attachments: `true` forces
+	 *  images allowed, `false` forces them refused, regardless of the static
+	 *  vision table — for local servers whose vision support the model id
+	 *  does not reveal (llama.cpp builds with/without mmproj share one id).
+	 *  Absent/null = follow the table. Read by BOTH the composer gating and
+	 *  the Rust send boundary, so the two never disagree. */
+	vision_override?: boolean | null;
 }
 
 /** What a local-server probe learned (mirrors Rust `ProbeInfo`; nulls =
@@ -176,10 +191,39 @@ export interface ProbeInfo {
 	skipped: boolean;
 }
 
+/** One attachment riding with a chat turn (Phase 1g): an image, a PDF, or a
+ *  text file. The payload travels as base64 end to end — every provider wire
+ *  shape accepts base64 directly — so no decode/encode round trips happen in
+ *  the frontend beyond the initial file/clipboard read. `data` is absent on a
+ *  placeholder chip (payload not stored this session): those are never put on
+ *  the wire. */
+export interface Attachment {
+	/** `"image"` or `"file"`. */
+	kind: 'image' | 'file';
+	/** File name (clipboard screenshots arrive as `screenshot.jpg`). */
+	name: string;
+	/** Mime type; the Rust boundary validates it against the allowlist. */
+	mime: string;
+	/** Size in bytes (the on-disk / decoded size, for the chip label).
+	 *  Frontend-only: the Rust boundary measures payload size from the base64
+	 *  length, so it ignores this field (same pattern as `api_models`). */
+	size: number;
+	/** Base64 payload (the wire/resolution copy). Absent = placeholder (not
+	 *  stored this session). */
+	data?: string;
+	/** Frontend-only: a small (~96 px) base64 JPEG thumbnail rendered in the
+	 *  chip, so the DOM never carries the full-resolution `data` payload for a
+	 *  28 px image (Phase 1g N1). The Rust boundary ignores it (serde skips
+	 *  unknown fields), same as `size`. */
+	thumb?: string;
+}
+
 /** One chat turn sent to a provider. */
 export interface ChatMessage {
 	role: 'user' | 'assistant' | 'system';
 	content: string;
+	/** Phase 1g: attachments riding with this turn (user messages only). */
+	attachments?: Attachment[];
 }
 
 /** Token usage reported by a backend, when available. */

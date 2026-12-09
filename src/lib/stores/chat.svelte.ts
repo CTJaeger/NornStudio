@@ -27,6 +27,7 @@ import {
 	resolveContextWindow,
 	vaultLock,
 	vaultUnlock,
+	type Attachment,
 	type ChatEvent,
 	type ChatMessage,
 	type ChatStatus,
@@ -37,6 +38,7 @@ import {
 	type SkillsReport,
 	type Usage
 } from '../ipc';
+import { isImageMime, visionSupported } from '../attachments';
 import { t } from '../i18n';
 import { rules } from './rules.svelte';
 import { settings } from './settings.svelte';
@@ -113,6 +115,11 @@ export interface ChatMsg {
 	/** Workspace file tool runs this turn produced (shown as a log line per
 	 *  call: name, target path, outcome). */
 	tools?: ToolActivity[];
+	/** Phase 1g: images / PDFs / text files attached to this turn (user
+	 *  messages). `data` is absent on a placeholder chip (payload not stored
+	 *  this session) — those are never sent, and a send that meets one says so
+	 *  instead of dropping it silently. */
+	attachments?: Attachment[];
 }
 
 /** One workspace file tool run inside a turn. */
@@ -205,10 +212,98 @@ export const MAX_CONTEXT_WINDOW = 100_000_000;
  *  above u32::MAX or fractional, serde's Option<u32> fails on every command
  *  carrying the record. Out-of-range becomes "unset" at save and at load. */
 export const MAX_SLOTS_TOTAL = 1024;
+/** Base64 chars of a message's attachments — the token cost images/PDFs/text
+ *  files add on top of `content`. Counted at the same chars/4 rate as text
+ *  (the ROADMAP's base64-len/4 estimate), so the compaction trigger sees the
+ *  real window pressure an attachment-heavy history creates. */
+function attachmentChars(m: { content: string; attachments?: Attachment[] }): number {
+	if (!m.attachments) return 0;
+	let n = 0;
+	for (const a of m.attachments) n += a.data?.length ?? 0;
+	return n;
+}
 /** Chars of the messages the model actually sees; superseded ones never enter
- *  the context — every estimate/keep-budget/re-anchor site goes through here. */
+ *  the context — every estimate/keep-budget/re-anchor site goes through here.
+ *  Attachment payload counts too (Phase 1g). */
 function inContextChars(messages: ChatMsg[]): number {
-	return messages.reduce((sum, m) => (m.superseded ? sum : sum + m.content.length), 0);
+	return messages.reduce(
+		(sum, m) => (m.superseded ? sum : sum + m.content.length + attachmentChars(m)),
+		0
+	);
+}
+/** The attachments of a message that can actually ride the wire: only those
+ *  with a payload. Placeholder chips (no `data`) are never sent. */
+function sendableAttachments(m: ChatMsg): Attachment[] | undefined {
+	if (!m.attachments) return undefined;
+	const atts = m.attachments.filter((a) => !!a.data);
+	return atts.length ? atts : undefined;
+}
+/** The attachments of a message that can ride the wire for the CURRENT
+ *  provider: sendable ones minus any the provider/model cannot accept (images
+ *  on a text-only model, PDFs on a non-Anthropic one). Rust only gates the
+ *  turn being sent, so a stale history attachment must never reach a wire that
+ *  would reject it — or 500 on it (an image to a text-only server). Stripping
+ *  here keeps a provider/model switch from dead-ending the conversation; the
+ *  store keeps the payloads, so they ride again when a capable model is
+ *  reselected (Phase 1g). */
+function wireAttachments(
+	m: ChatMsg,
+	provider: Provider,
+	model: string
+): Attachment[] | undefined {
+	const atts = sendableAttachments(m);
+	if (!atts) return undefined;
+	const vision = visionSupported(provider.kind, model, provider.vision_override);
+	const kept = atts.filter((a) => {
+		if (a.kind === 'image') return vision;
+		if (a.mime === 'application/pdf') return provider.kind === 'anthropic';
+		return true;
+	});
+	return kept.length ? kept : undefined;
+}
+/** Names of a message's payload-less placeholder chips — surfaced at send time
+ *  so a dropped attachment is never silent (Phase 1g). */
+function placeholderNames(m: ChatMsg): string[] {
+	if (!m.attachments) return [];
+	return m.attachments.filter((a) => !a.data).map((a) => a.name);
+}
+/** Whether an attachment's payload is safe to persist inline: images (already
+ *  downscaled to a thumbnail) and text/json ride along; binary payloads (PDFs,
+ *  up to 2 MiB each) would blow the localStorage quota and become name+size
+ *  placeholder chips on disk instead (Phase 1g). */
+function persistableAttachment(a: Attachment): boolean {
+	return isImageMime(a.mime) || a.mime.startsWith('text/') || a.mime === 'application/json';
+}
+/** The serialization view of the conversations: binary attachment payloads
+ *  stripped for storage. Builds fresh objects — the live `$state` (and its
+ *  session payloads) is never mutated (Phase 1g).
+ *
+ *  `stripImages` is the quota-overflow fallback: it ALSO drops image payloads
+ *  (to name+size chips, the same path PDFs take) so a screenshot-heavy history
+ *  keeps saving instead of failing the quota forever. Text/json stay inline —
+ *  they are small (Phase 1g). */
+function toPersistedConversations(
+	conversations: Conversation[],
+	stripImages = false
+): Conversation[] {
+	return conversations.map((c) => ({
+		...c,
+		messages: c.messages.map((m) => {
+			if (!m.attachments) return m;
+			let changed = false;
+			const attachments = m.attachments.map((a) => {
+				const drop =
+					a.data !== undefined &&
+					(!persistableAttachment(a) || (stripImages && isImageMime(a.mime)));
+				if (drop) {
+					changed = true;
+					return { ...a, data: undefined };
+				}
+				return a;
+			});
+			return changed ? { ...m, attachments } : m;
+		})
+	}));
 }
 /** The compaction turn's instruction. English on purpose: it is model-
  *  agnostic infrastructure, not user content, and every backend handles it. */
@@ -296,7 +391,16 @@ function sanitizeConversation(c: Conversation): Conversation {
 	// Malformed message elements are SALVAGED, not fatal: dropping the record
 	// over one corrupt element would destroy the whole history. filter keeps
 	// the survivors' identities, so an equal length means nothing was removed.
-	const messages = c.messages.filter(isWellFormedMessage);
+	// Attachments (Phase 1g) are sanitized the same way: a corrupt entry is
+	// dropped, the message survives, and the message object is only replaced
+	// when one of its attachments actually needed repair (identity preserved
+	// otherwise, so a clean conversation is never needlessly re-persisted).
+	let attachmentsRepaired = false;
+	const messages = c.messages.filter(isWellFormedMessage).map((m) => {
+		if (attachmentsWellFormed(m.attachments)) return m;
+		attachmentsRepaired = true;
+		return { ...m, attachments: sanitizeAttachments(m.attachments) };
+	});
 	// Keep the SAME object when nothing needed repair: init() compares
 	// identities to detect whether storage held corrupt values, so the repair
 	// is persisted once instead of leaving storage corrupt until the next
@@ -307,6 +411,7 @@ function sanitizeConversation(c: Conversation): Conversation {
 			: b != null && contextBaseline.tokens === b.tokens && contextBaseline.chars === b.chars;
 	if (
 		messages.length === c.messages.length &&
+		!attachmentsRepaired &&
 		baseUnchanged &&
 		lastCompactTokens === (last ?? null) &&
 		autoCompact === (c.autoCompact ?? true)
@@ -314,6 +419,37 @@ function sanitizeConversation(c: Conversation): Conversation {
 		return c;
 	}
 	return { ...c, messages, contextBaseline, lastCompactTokens, autoCompact };
+}
+
+/** True when an attachment field needs no repair: absent, or an array whose
+ *  every entry has the shape the send/render paths deref (Phase 1g). */
+function attachmentsWellFormed(v: unknown): boolean {
+	if (v === undefined) return true;
+	if (!Array.isArray(v)) return false;
+	return v.every(attachmentWellFormed);
+}
+
+function attachmentWellFormed(a: unknown): boolean {
+	if (a == null || typeof a !== 'object') return false;
+	const att = a as Attachment;
+	return (
+		(att.kind === 'image' || att.kind === 'file') &&
+		typeof att.name === 'string' &&
+		typeof att.mime === 'string' &&
+		typeof att.size === 'number' &&
+		Number.isFinite(att.size) &&
+		(att.data === undefined || typeof att.data === 'string') &&
+		(att.thumb === undefined || typeof att.thumb === 'string')
+	);
+}
+
+/** Drops the corrupt entries, keeps the valid ones (Phase 1g). Returns
+ *  undefined when nothing survives, so the message carries no attachment list
+ *  rather than an empty one. */
+function sanitizeAttachments(v: unknown): Attachment[] | undefined {
+	if (!Array.isArray(v)) return undefined;
+	const out = v.filter(attachmentWellFormed) as Attachment[];
+	return out.length ? out : undefined;
 }
 
 function isConversation(v: unknown): v is Conversation {
@@ -422,7 +558,9 @@ class ChatStore {
 
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
-	private queued = $state<{ conversationId: string; text: string }[]>([]);
+	private queued = $state<{ conversationId: string; text: string; attachments: Attachment[] }[]>(
+		[]
+	);
 	/** Slugs the chat picker currently knows (ChatView keeps them in sync on
 	 *  every refresh). Extraction intersects with this, so pasted paths like
 	 *  `/etc` only become invocations when they really name a loadable
@@ -454,7 +592,7 @@ class ChatStore {
 		if (idx === -1) return;
 		const entry = this.queued[idx];
 		this.queued = this.queued.filter((_, i) => i !== idx);
-		void this.send(entry.text);
+		void this.send(entry.text, entry.attachments);
 	}
 
 	/** Stop pressed while a send is in its PRE-stream phase (before `streaming`
@@ -617,12 +755,30 @@ class ChatStore {
 				.sort((a, b) => b.updatedAt - a.updatedAt)
 				.slice(0, MAX_CONVERSATIONS);
 		}
+		// First attempt keeps images (already downscaled) and text inline; PDFs
+		// are stripped to placeholder chips for storage only — the in-memory state
+		// keeps every payload for the session (Phase 1g).
 		try {
-			localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(this.conversations));
+			localStorage.setItem(
+				CONVERSATIONS_KEY,
+				JSON.stringify(toPersistedConversations(this.conversations))
+			);
+			return true;
+		} catch {
+			// Quota overflow: retry ONCE with image payloads stripped to name+size
+			// chips too. A screenshot-heavy history then keeps saving instead of
+			// failing the quota forever and losing all later history (Phase 1g).
+		}
+		try {
+			localStorage.setItem(
+				CONVERSATIONS_KEY,
+				JSON.stringify(toPersistedConversations(this.conversations, true))
+			);
 			return true;
 		} catch (err) {
-			// Quota overflow must not throw inside send/finalize. Persistent: the
-			// history is NOT saved, so the error must survive a successful turn.
+			// Even the slimmed view does not fit. Must not throw inside
+			// send/finalize. Persistent: the history is NOT saved, so the error
+			// must survive a successful turn.
 			this.error = `conversation history could not be saved: ${String(err)}`;
 			this.errorPersistent = true;
 			return false;
@@ -939,22 +1095,27 @@ class ChatStore {
 		conv: Conversation,
 		trimmed: string,
 		model: string,
-		provider: Provider
+		provider: Provider,
+		attachments: Attachment[] = []
 	): void {
 		conv.messages = [
 			...conv.messages,
-			{ role: 'user', content: trimmed },
+			{ role: 'user', content: trimmed, ...(attachments.length ? { attachments } : {}) },
 			{ role: 'assistant', content: '', model, provider: provider.id, failed: 'cancelled' }
 		];
-		if (!conv.title) conv.title = trimmed.slice(0, 48) + (trimmed.length > 48 ? '…' : '');
+		const titleSource = trimmed || attachments.map((a) => a.name).join(', ');
+		if (!conv.title && titleSource)
+			conv.title = titleSource.slice(0, 48) + (titleSource.length > 48 ? '…' : '');
 		conv.updatedAt = Date.now();
 		this.persistConversations();
 	}
 
-	/** Sends a user turn; resolves when the stream finished or failed. */
-	async send(text: string): Promise<void> {
+	/** Sends a user turn; resolves when the stream finished or failed.
+	 *  `attachments` (Phase 1g) ride with the turn: images/PDFs/text files the
+	 *  composer collected. An attachment-only turn (no text) is valid. */
+	async send(text: string, attachments: Attachment[] = []): Promise<void> {
 		const trimmed = text.trim();
-		if (!trimmed) return;
+		if (!trimmed && attachments.length === 0) return;
 		const provider = this.activeProvider;
 		if (!provider) {
 			this.error = t('chat.noProvider');
@@ -971,7 +1132,7 @@ class ChatStore {
 		// land it in a conversation the user switched to. Stop discards the
 		// queue (the user cancelled on purpose).
 		if (this.streaming || this.sending) {
-			this.queued = [...this.queued, { conversationId: conv.id, text: trimmed }];
+			this.queued = [...this.queued, { conversationId: conv.id, text: trimmed, attachments }];
 			ui.setStatus(t('chat.queuedTitle'));
 			return;
 		}
@@ -1022,7 +1183,7 @@ class ChatStore {
 					// Stop during the pre-turn compaction cancels the whole send: the
 					// user message stays visible with a cancelled assistant slot and
 					// no answer is streamed. stop() already set the error.
-					this.writeCancelledTurn(conv, trimmed, model, provider);
+					this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
 					return;
 				}
 				// Success leaves a compacted history, failure the original — either
@@ -1037,13 +1198,18 @@ class ChatStore {
 			// set cancelRequested); re-check before the turn is committed or the
 			// cancelled turn would stream anyway.
 			if (this.cancelRequested) {
-				this.writeCancelledTurn(conv, trimmed, model, provider);
+				this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
 				return;
 			}
-			conv.messages = [...conv.messages, { role: 'user', content: trimmed }];
+			conv.messages = [
+				...conv.messages,
+				{ role: 'user', content: trimmed, ...(attachments.length ? { attachments } : {}) }
+			];
 			const assistantIndex = conv.messages.length;
 			conv.messages = [...conv.messages, { role: 'assistant', content: '', model, provider: provider.id }];
-			if (!conv.title) conv.title = trimmed.slice(0, 48) + (trimmed.length > 48 ? '…' : '');
+			const titleSource = trimmed || attachments.map((a) => a.name).join(', ');
+			if (!conv.title && titleSource)
+				conv.title = titleSource.slice(0, 48) + (titleSource.length > 48 ? '…' : '');
 			conv.updatedAt = Date.now();
 			// An error set by this send's compaction stays visible; every other
 			// start clears the previous turn's error — including a persistent one
@@ -1068,12 +1234,26 @@ class ChatStore {
 					: extracted.filter((n) => this.skillSlugs.includes(n));
 			// History = everything up to (not including) the empty assistant slot,
 			// minus the superseded messages: visible in the conversation, never
-			// sent to the model.
-			const history: ChatMessage[] = conv.messages
-				.slice(0, assistantIndex)
-				.filter((m) => !m.superseded)
-				.map((m) => ({ role: m.role, content: m.content }));
-			const historyChars = history.reduce((sum, m) => sum + m.content.length, 0);
+			// sent to the model. Attachments ride along — only the ones with a
+			// payload AND the ones the current provider can accept (wireAttachments
+			// drops a stale image on a text-only model, a PDF on a non-Anthropic
+			// one); a placeholder chip (reloaded conversation, payload not stored)
+			// is skipped and SAID so, never dropped silently (Phase 1g).
+			const active = conv.messages.slice(0, assistantIndex).filter((m) => !m.superseded);
+			const skipped = active.flatMap(placeholderNames);
+			const history: ChatMessage[] = active.map((m) => {
+				const atts = wireAttachments(m, provider, model);
+				return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
+			});
+			// The calibration anchor counts attachment payload too, so it stays in
+			// the same units as the estimate (inContextChars).
+			const historyChars = active.reduce(
+				(sum, m) => sum + m.content.length + attachmentChars(m),
+				0
+			);
+			if (skipped.length) {
+				ui.setStatus(t('chat.attachNoPayload').replace('{names}', skipped.join(', ')));
+			}
 			this.streaming = {
 				channel,
 				conversationId: conv.id,
@@ -1624,9 +1804,15 @@ class ChatStore {
 			// Failed turns keep their partial text in the slot; those fragments
 			// must not become part of the permanent summary. Superseded messages
 			// stay out too — the summary summarizes what the model actually saw.
+			// Attachments ride along only if they have a payload AND the compaction
+			// provider can accept them (wireAttachments); placeholders and stale
+			// ones cannot (Phase 1g).
 			const history: ChatMessage[] = conv.messages
 				.filter((m) => !m.failed && !m.superseded)
-				.map((m) => ({ role: m.role, content: m.content }));
+				.map((m) => {
+					const atts = wireAttachments(m, provider, model);
+					return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
+				});
 			const allOff =
 				!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
 			await chatStream(

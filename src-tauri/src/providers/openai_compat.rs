@@ -4,7 +4,8 @@
 //! other endpoint speaking the OpenAI wire protocol.
 
 use super::{
-    ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec, sse::SseReader,
+    Attachment, ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec,
+    fenced_file_text, sse::SseReader,
 };
 
 /// One tool call accumulating its streamed argument fragments.
@@ -14,9 +15,46 @@ struct PendingToolCall {
     arguments: String,
 }
 
+/// Maps one attachment to its OpenAI content part(s): images become
+/// `image_url` parts carrying a data URL (the form every OpenAI-compatible
+/// server — OpenAI, Ollama, llama.cpp with mmproj, LM Studio — accepts);
+/// text files decode into fenced, named text parts. PDFs have no part shape
+/// on this protocol this phase: the send boundary rejects them with a clear
+/// error before they reach here, and the warn-and-skip below only guards a
+/// path that check makes unreachable. Payload-less placeholders are skipped
+/// for the same reason as in the Anthropic mapper.
+fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let mut out = Vec::new();
+    for a in atts {
+        let Some(data) = a.data.as_deref() else {
+            continue;
+        };
+        if a.mime.starts_with("image/") {
+            out.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{};base64,{data}", a.mime) },
+            }));
+        } else if a.mime == "application/pdf" {
+            log::warn!(
+                "openai_compat: PDF attachment dropped (no wire shape this phase): {}",
+                a.name
+            );
+        } else {
+            out.push(json!({
+                "type": "text",
+                "text": fenced_file_text(&a.name, &a.mime, data),
+            }));
+        }
+    }
+    out
+}
+
 /// Maps one internal message to the OpenAI wire shape (the internal
 /// `ChatMessage` fields are protocol-neutral; only this function knows the
-/// OpenAI spelling of tool calls and tool results).
+/// OpenAI spelling of tool calls, tool results and attachments). Without
+/// attachments the content stays the plain string every backend expects;
+/// with them it becomes the multimodal part array.
 fn wire_message(m: &ChatMessage) -> serde_json::Value {
     use serde_json::json;
     if m.role == "tool" {
@@ -26,7 +64,22 @@ fn wire_message(m: &ChatMessage) -> serde_json::Value {
             "content": m.content,
         });
     }
-    let mut value = json!({ "role": m.role, "content": m.content });
+    let atts: &[Attachment] = m.attachments.as_deref().unwrap_or_default();
+    let content = if atts.is_empty() {
+        serde_json::Value::String(m.content.clone())
+    } else {
+        let mut parts = Vec::new();
+        if !m.content.trim().is_empty() {
+            parts.push(json!({ "type": "text", "text": m.content }));
+        }
+        parts.extend(attachment_parts(atts));
+        // An attachment-only turn still needs at least one part.
+        if parts.is_empty() {
+            parts.push(json!({ "type": "text", "text": "" }));
+        }
+        serde_json::Value::Array(parts)
+    };
+    let mut value = json!({ "role": m.role, "content": content });
     if let Some(calls) = &m.tool_calls {
         value["tool_calls"] = serde_json::Value::Array(
             calls
@@ -336,7 +389,62 @@ pub async fn list_models(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_o_series_model, is_official_openai, is_reasoning_generation_model};
+    use super::{
+        Attachment, ChatMessage, is_o_series_model, is_official_openai,
+        is_reasoning_generation_model, wire_message,
+    };
+
+    fn att(kind: &str, name: &str, mime: &str, data: Option<&str>) -> Attachment {
+        Attachment {
+            kind: kind.into(),
+            name: name.into(),
+            mime: mime.into(),
+            data: data.map(Into::into),
+        }
+    }
+
+    /// With attachments the content becomes the multimodal part array: text
+    /// first (when non-empty), then one `image_url` data-URL part per image,
+    /// fenced text parts for files.
+    #[test]
+    fn attachments_become_part_array() {
+        let m = ChatMessage {
+            role: "user".into(),
+            content: "describe".into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: Some(vec![
+                att("image", "shot.png", "image/png", Some("aGk=")),
+                att("file", "notes.txt", "text/plain", Some("aGk=")),
+            ]),
+        };
+        let value = wire_message(&m);
+        let parts = value["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "describe");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,aGk=".to_string()
+        );
+        assert_eq!(parts[2]["type"], "text");
+        assert!(parts[2]["text"].as_str().unwrap().contains("notes.txt"));
+    }
+
+    /// Without attachments the content stays the plain string every backend
+    /// expects — the multimodal path must not leak into ordinary traffic.
+    #[test]
+    fn plain_content_stays_a_string() {
+        let m = ChatMessage {
+            role: "user".into(),
+            content: "hello".into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: None,
+        };
+        let value = wire_message(&m);
+        assert_eq!(value["content"], serde_json::json!("hello"));
+    }
 
     /// Regression: the developer-vs-system role decision
     /// must key on the URL *host*, not a substring of the whole URL — a

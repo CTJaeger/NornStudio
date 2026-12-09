@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod chat;
+pub mod clipboard;
 pub mod context;
 pub mod exec;
 pub mod file_tools;

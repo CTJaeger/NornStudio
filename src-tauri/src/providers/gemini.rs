@@ -3,7 +3,7 @@
 //! The key is sent via the `x-goog-api-key` header — never as a URL query
 //! parameter, so it cannot leak into logs or error strings.
 
-use super::{ChatEvent, ChatMessage, ProviderConfig, sse::SseReader};
+use super::{Attachment, ChatEvent, ChatMessage, ProviderConfig, fenced_file_text, sse::SseReader};
 
 fn base(config: &ProviderConfig) -> String {
     config
@@ -29,6 +29,35 @@ fn gemini_role(role: &str) -> &'static str {
     }
 }
 
+/// Maps one attachment to Gemini `inlineData` parts (Phase 1g): images ride
+/// as base64 inline data with their mime; text files decode into fenced,
+/// named text parts. PDFs are Anthropic-only this phase — the send boundary
+/// rejects them elsewhere with a clear error, and the warn-and-skip below
+/// only guards a path that check makes unreachable. Payload-less placeholders
+/// are skipped (the boundary rejects them before they get this far).
+fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let mut out = Vec::new();
+    for a in atts {
+        let Some(data) = a.data.as_deref() else {
+            continue;
+        };
+        if a.mime.starts_with("image/") {
+            out.push(json!({
+                "inlineData": { "mimeType": a.mime, "data": data },
+            }));
+        } else if a.mime == "application/pdf" {
+            log::warn!(
+                "gemini: PDF attachment dropped (Anthropic-only this phase): {}",
+                a.name
+            );
+        } else {
+            out.push(json!({ "text": fenced_file_text(&a.name, &a.mime, data) }));
+        }
+    }
+    out
+}
+
 /// Streams a chat completion; emits Delta events per token. Gemini's
 /// function-calling wire shape is NOT wired up yet: `tools` is accepted for
 /// the shared signature and ignored, so a tool-loop turn simply gets plain
@@ -46,9 +75,13 @@ pub async fn stream(
     let contents: Vec<serde_json::Value> = messages
         .iter()
         .map(|m| {
+            let mut parts = vec![serde_json::json!({ "text": m.content })];
+            if let Some(atts) = m.attachments.as_deref() {
+                parts.extend(attachment_parts(atts));
+            }
             serde_json::json!({
                 "role": gemini_role(&m.role),
-                "parts": [{ "text": m.content }],
+                "parts": parts,
             })
         })
         .collect();
@@ -154,4 +187,33 @@ pub async fn list_models(
                 .collect()
         })
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attachment, attachment_parts};
+
+    fn att(kind: &str, name: &str, mime: &str, data: Option<&str>) -> Attachment {
+        Attachment {
+            kind: kind.into(),
+            name: name.into(),
+            mime: mime.into(),
+            data: data.map(Into::into),
+        }
+    }
+
+    /// Images ride as `inlineData` parts with their mime; text files decode
+    /// into fenced text parts; payload-less placeholders map to nothing.
+    #[test]
+    fn attachments_map_to_inline_data_and_text_parts() {
+        let parts = attachment_parts(&[
+            att("image", "shot.png", "image/png", Some("aGk=")),
+            att("file", "notes.txt", "text/plain", Some("aGk=")),
+            att("image", "gone.png", "image/png", None),
+        ]);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[0]["inlineData"]["data"], "aGk=");
+        assert!(parts[1]["text"].as_str().unwrap().contains("notes.txt"));
+    }
 }

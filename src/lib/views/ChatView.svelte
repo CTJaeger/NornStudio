@@ -17,7 +17,18 @@ import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
-import { rulesGlobalEnsure, skillsScan, openExternalUrl, type RulesEnabled } from '../ipc';
+import {
+	rulesGlobalEnsure,
+	skillsScan,
+	openExternalUrl,
+	readImageFile,
+	clipboardReadImage,
+	type Attachment,
+	type RulesEnabled
+} from '../ipc';
+import { attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
+import { open } from '@tauri-apps/plugin-dialog';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
 import Icon from '../components/Icon.svelte';
@@ -215,9 +226,17 @@ onMount(() => {
 	// menu lives inside the status strip, where svelte:window is not allowed.
 	window.addEventListener('click', onWindowClick);
 	window.addEventListener('keydown', onWindowKeydown);
+	// Drag-and-drop file attachments (Phase 1g).
+	void setupDragDrop();
 	return () => {
 		window.removeEventListener('click', onWindowClick);
 		window.removeEventListener('keydown', onWindowKeydown);
+		// Flag FIRST: a drag-drop `listen()` still in flight sees it and
+		// unregisters itself rather than leaking after teardown.
+		dragDropTornDown = true;
+		unlistenDrop?.();
+		unlistenDragEnter?.();
+		unlistenDragLeave?.();
 	};
 });
 
@@ -322,13 +341,177 @@ $effect(() => {
 
 function send(): void {
 	const text = input;
+	const atts = pending;
 	// The store's busy getter covers BOTH phases of a send (the pre-stream
 	// claim and the running stream): clearing the input while a send is in
 	// flight but not yet streaming would silently lose the message when the
-	// store's guard rejects the second send.
-	if (!text.trim() || chat.busy) return;
+	// store's guard rejects the second send. An attachment-only turn (no text)
+	// is valid (Phase 1g).
+	if ((!text.trim() && atts.length === 0) || chat.busy) return;
 	input = '';
-	void chat.send(text);
+	pending = [];
+	void chat.send(text, atts);
+}
+
+// -- Phase 1g attachments: clipboard screenshots & file upload --------------
+
+/** Pending attachments in the composer (images / PDFs / text files), cleared
+ *  on send. Images arrive already downscaled to a quota-safe JPEG. */
+let pending = $state<Attachment[]>([]);
+
+/** Whether the active provider + model accepts images (Phase 1g gating): the
+ *  record's vision_override, else the mirrored vision table. */
+const imagesAllowed = $derived(
+	chat.activeProvider !== undefined &&
+		visionSupported(
+			chat.activeProvider.kind,
+			chat.activeModel ?? chat.activeProvider.model,
+			chat.activeProvider.vision_override
+		)
+);
+
+/** Human size for a chip label. */
+function attachmentLabel(a: Attachment): string {
+	return a.size >= 1024 * 1024
+		? `${(a.size / (1024 * 1024)).toFixed(1)} MiB`
+		: `${Math.max(1, Math.round(a.size / 1024))} KiB`;
+}
+
+/** Single entry point for accepted attachments: an image on a model without
+ *  vision is skipped WITH a reason (never silent), files ride regardless. */
+function addAttachments(atts: Attachment[]): void {
+	let accepted = atts;
+	if (!imagesAllowed) {
+		const images = atts.filter((a) => a.kind === 'image');
+		if (images.length) ui.setStatus(t('chat.visionUnsupported'));
+		accepted = atts.filter((a) => a.kind !== 'image');
+	}
+	if (!accepted.length) return;
+	pending = [...pending, ...accepted];
+}
+
+/** Reads each path and builds an attachment; collects refusals so the user
+ *  hears WHY a file was not added (Phase 1g). */
+async function loadAttachmentPaths(paths: string[]): Promise<void> {
+	const ok: Attachment[] = [];
+	const failed: string[] = [];
+	for (const path of paths) {
+		try {
+			const name = path.split('/').pop() || path;
+			const mime = mimeFromName(name);
+			if (!mime) {
+				failed.push(`${name}: unsupported type`);
+				continue;
+			}
+			const buf = await readImageFile(path);
+			ok.push(await attachmentFromBytes(new Uint8Array(buf), name, mime));
+		} catch (err) {
+			failed.push(String(err));
+		}
+	}
+	if (ok.length) addAttachments(ok);
+	if (failed.length) ui.setStatus(failed.join('; '));
+}
+
+/** Attach button: native multi-select file dialog. */
+async function pickFiles(): Promise<void> {
+	const picked = await open({
+		directory: false,
+		multiple: true,
+		title: t('chat.attachFiles')
+	});
+	if (!picked) return;
+	await loadAttachmentPaths(Array.isArray(picked) ? picked : [picked]);
+}
+
+/** Screenshot button: the system clipboard's image (the webview cannot read
+ *  the clipboard image selection on its own — Rust grabs it). */
+async function pickClipboardImage(): Promise<void> {
+	try {
+		const buf = await clipboardReadImage();
+		// Rust already downscaled the capture to <=1024 px and JPEG-encoded it
+		// (off the main thread); attachmentFromBytes enforces the cap and
+		// normalises the payload from here.
+		addAttachments([await attachmentFromBytes(new Uint8Array(buf), 'screenshot.jpg', 'image/jpeg')]);
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
+}
+
+function removePending(index: number): void {
+	pending = pending.filter((_, i) => i !== index);
+}
+
+/** Paste: an image in the clipboard rides as an attachment. WebKitGTK exposes
+ *  pasted images as files; when it does not, a text-free clipboard is probed
+ *  natively. A text paste is left untouched (Phase 1g). */
+async function onPaste(e: ClipboardEvent): Promise<void> {
+	const dt = e.clipboardData;
+	if (!dt) return;
+	const files = Array.from(dt.files).filter((f) => f.type.startsWith('image/'));
+	if (files.length) {
+		e.preventDefault();
+		const atts: Attachment[] = [];
+		for (const f of files) {
+			try {
+				const bytes = new Uint8Array(await f.arrayBuffer());
+				atts.push(await attachmentFromBytes(bytes, f.name || 'pasted.png', f.type));
+			} catch (err) {
+				ui.setStatus(String(err));
+			}
+		}
+		if (atts.length) addAttachments(atts);
+		return;
+	}
+	// The webview surfaced SOMETHING other than image files (text, HTML, …):
+	// this is a real paste — let it proceed untouched. Probing the native
+	// clipboard here would mis-attach a stale screenshot still sitting on it
+	// from an earlier capture (e.g. copying a table as text/html right after a
+	// capture). Only a clipboard the webview surfaced NOTHING for gets probed.
+	if (dt.types.length > 0) return;
+	try {
+		const buf = await clipboardReadImage();
+		addAttachments([await attachmentFromBytes(new Uint8Array(buf), 'screenshot.jpg', 'image/jpeg')]);
+	} catch {
+		// No image on the clipboard: an empty paste — nothing to attach.
+	}
+}
+
+// Drag & drop: Tauri emits the dropped file paths at the window level. The
+// listener is registered with the view and torn down on unmount (Phase 1g).
+let unlistenDrop: UnlistenFn | null = null;
+let unlistenDragEnter: UnlistenFn | null = null;
+let unlistenDragLeave: UnlistenFn | null = null;
+let dragOver = $state(false);
+/** Set by the unmount cleanup: a `listen()` still in flight when the view goes
+ *  away unregisters itself instead of leaking a listener whose closures touch
+ *  a dead component (fast view switch near startup). */
+let dragDropTornDown = false;
+
+async function setupDragDrop(): Promise<void> {
+	const reg = async (p: Promise<UnlistenFn>): Promise<UnlistenFn> => {
+		const u = await p;
+		if (dragDropTornDown) u();
+		return u;
+	};
+	unlistenDrop = await reg(
+		listen<{ paths: string[] }>('tauri://drag-drop', (e) => {
+			dragOver = false;
+			if (e.payload.paths?.length) void loadAttachmentPaths(e.payload.paths);
+		})
+	);
+	if (dragDropTornDown) return;
+	unlistenDragEnter = await reg(
+		listen('tauri://drag-enter', () => {
+			dragOver = true;
+		})
+	);
+	if (dragDropTornDown) return;
+	unlistenDragLeave = await reg(
+		listen('tauri://drag-leave', () => {
+			dragOver = false;
+		})
+	);
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -445,6 +628,25 @@ function newChat(): void {
 				{/if}
 			</div>
 					<div class="body">
+						<!-- Sent attachments (Phase 1g): image thumbnails and
+						     file chips. Payload-less placeholders (reloaded from
+						     disk, data stripped) still name themselves. -->
+						{#if msg.attachments?.length}
+							<div class="attach-row sent">
+								<!-- Keyed by name+index: two same-named attachments
+								     (two screenshots are both `screenshot.jpg`) would
+								     collide on the name alone and throw each_key_duplicate. -->
+								{#each msg.attachments as a, i (a.name + '-' + i)}
+									<span class="attach-chip" title={a.name}>
+										{#if a.kind === 'image' && (a.thumb || a.data)}
+											<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+										{/if}
+										<span class="attach-name">{a.name}</span>
+										<span class="attach-size">{attachmentLabel(a)}</span>
+									</span>
+								{/each}
+							</div>
+						{/if}
 						{#if msg.tools?.length}
 							<div class="tool-log">
 								{#each msg.tools as tool (tool)}
@@ -571,13 +773,38 @@ function newChat(): void {
 			{/if}
 		</div>
 
-		<footer class="composer">
+		<footer class="composer" class:dragover={dragOver}>
+			<!-- Pending attachment chips (Phase 1g): images render their
+			     downscaled thumbnail, files a name chip. Cleared on send. -->
+			{#if pending.length}
+				<div class="attach-row">
+					{#each pending as a, i (a.name + '-' + i)}
+						<span class="attach-chip" title={a.name}>
+							{#if a.kind === 'image' && (a.thumb || a.data)}
+								<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+							{/if}
+							<span class="attach-name">{a.name}</span>
+							<span class="attach-size">{attachmentLabel(a)}</span>
+							<button
+								type="button"
+								class="attach-remove"
+								onclick={() => removePending(i)}
+								title={t('chat.attachRemove')}
+								aria-label={t('chat.attachRemove')}
+							>
+								×
+							</button>
+						</span>
+					{/each}
+				</div>
+			{/if}
 			<div class="composer-input" bind:this={pickerWrap}>
 				<textarea
 					rows="2"
 					placeholder={t('chat.placeholder')}
 					bind:value={input}
 					onkeydown={onKeydown}
+					onpaste={onPaste}
 					aria-label={t('chat.placeholder')}
 					bind:this={taEl}
 				></textarea>
@@ -612,6 +839,27 @@ function newChat(): void {
 			<!-- Control row INSIDE the box: rules / provider / model /
 			     auto-compact on the left, send or stop round on the right. -->
 			<div class="composer-bar">
+				<!-- Attachment inputs (Phase 1g): file picker and clipboard
+				     screenshot. The screenshot button stays enabled even without
+				     vision support — picking is harmless; sending is gated. -->
+				<button
+					type="button"
+					class="icon round bare"
+					onclick={() => void pickFiles()}
+					title={t('chat.attachFiles')}
+					aria-label={t('chat.attachFiles')}
+				>
+					<Icon name="file-plus" size={15} />
+				</button>
+				<button
+					type="button"
+					class="icon round bare"
+					onclick={() => void pickClipboardImage()}
+					title={t('chat.attachScreenshot')}
+					aria-label={t('chat.attachScreenshot')}
+				>
+					<Icon name="image" size={15} />
+				</button>
 				<!-- Rules chip: which scopes feed the system section. The menu
 				     holds the only per-scope controls — rules are always loaded
 				     and stay out of Settings. Toggling a scope flips
@@ -770,7 +1018,7 @@ function newChat(): void {
 					<button
 						class="icon round bare"
 						onclick={send}
-						disabled={!input.trim()}
+						disabled={!input.trim() && pending.length === 0}
 						title={t('chat.send')}
 						aria-label={t('chat.send')}
 					>
@@ -1136,6 +1384,63 @@ function newChat(): void {
 	/* Anchors the /name picker above the input box. */
 	.composer-input {
 		position: relative;
+	}
+	/* Drag-and-drop highlight while files hover the composer (Phase 1g). */
+	.composer.dragover {
+		border-color: var(--accent);
+		box-shadow: 0 0 0 1px var(--accent);
+	}
+	/* Attachment chips (Phase 1g): a wrapping row of small chips above the
+	   textarea, reused for sent messages. */
+	.attach-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		padding: 8px 10px 0;
+	}
+	.attach-row.sent {
+		padding: 0 0 6px;
+	}
+	.attach-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		max-width: 220px;
+		padding: 3px 6px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-panel);
+		font-size: 11px;
+		color: var(--fg);
+	}
+	.attach-thumb {
+		width: 28px;
+		height: 28px;
+		object-fit: cover;
+		border-radius: 4px;
+		flex: none;
+	}
+	.attach-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.attach-size {
+		color: var(--fg-muted);
+		flex: none;
+	}
+	.attach-remove {
+		border: none;
+		background: transparent;
+		color: var(--fg-muted);
+		cursor: pointer;
+		font-size: 13px;
+		line-height: 1;
+		padding: 0 2px;
+		flex: none;
+	}
+	.attach-remove:hover {
+		color: var(--fg);
 	}
 	.skill-picker {
 		position: absolute;

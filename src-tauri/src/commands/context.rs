@@ -757,6 +757,7 @@ mod tests {
             instructions: None,
             context_window: Some(64_000),
             context_window_model: None,
+            vision_override: None,
         };
         assert_eq!(
             resolve_context_window(config.clone(), "claude-opus-5-5".into()),
@@ -779,6 +780,7 @@ mod tests {
             instructions: None,
             context_window: Some(0),
             context_window_model: None,
+            vision_override: None,
         };
         assert_eq!(
             resolve_context_window(zero.clone(), "claude-opus-5-5".into()),
@@ -808,6 +810,7 @@ mod tests {
             instructions: None,
             context_window: Some(40_960),
             context_window_model: Some("qwen3:32b".into()),
+            vision_override: None,
         };
         // Same model (any case/whitespace): honored.
         assert_eq!(
@@ -841,6 +844,7 @@ mod tests {
             instructions: None,
             context_window: None,
             context_window_model: None,
+            vision_override: None,
         };
         assert_eq!(server_root(&config), "http://gx10:8088");
         config.base_url = Some("http://gx10:8088".into());
@@ -922,6 +926,7 @@ mod tests {
             instructions: None,
             context_window: None,
             context_window_model: None,
+            vision_override: None,
         };
         assert!(probe_skipped(&base(ProviderKind::Anthropic, None)));
         assert!(probe_skipped(&base(ProviderKind::Gemini, None)));

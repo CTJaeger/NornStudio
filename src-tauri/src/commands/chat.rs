@@ -24,6 +24,128 @@ use crate::commands::skills;
 use crate::commands::web;
 use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
 
+/// Phase 1g attachment caps, in DECODED bytes. The base64 length ceiling is
+/// derived from these (4/3 of the byte cap, rounded up to whole quadruples),
+/// so one constant pair drives both the per-attachment and the per-turn
+/// budget. 8 MiB matches the composer's image cap; the per-turn total keeps
+/// a burst of attachments from booking more request memory than the largest
+/// single provider payload we support.
+const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TURN_ATTACHMENT_BYTES: usize = 24 * 1024 * 1024;
+
+fn max_base64_len(byte_cap: usize) -> usize {
+    (byte_cap / 3 + 1) * 4
+}
+
+/// The mime allowlist: the exact image types every supported wire shape
+/// accepts, PDF (Anthropic only — routed by kind below), and text-ish types
+/// that ride as fenced text blocks everywhere. Deliberately concrete:
+/// `image/*` would let SVG through (scriptable, and no provider wire shape
+/// accepts it), and an open `text/*`... is fine — text is text on every bus.
+fn attachment_mime_allowed(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "application/pdf"
+            | "application/json"
+    ) || mime.starts_with("text/")
+}
+
+/// Validates every attachment riding the turn BEFORE the governor slot is
+/// booked (a rejected turn must not cost capacity) and before any provider
+/// sees them. Fails loudly with a payload-free message: size, mime, kind/
+/// mime consistency, vision support for images, PDF routing to Anthropic,
+/// and the presence of a payload. Error strings name the file, never carry
+/// its content.
+fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Result<(), String> {
+    // Only the turn being sent (the LAST message) is gated against the current
+    // provider. History attachments are the user's earlier choices under
+    // whatever model was active then; re-gating them here dead-ends a
+    // conversation the moment the user switches models — a screenshot attached
+    // under a vision model would block every later send under a text-only one
+    // — and lets resent history payloads eat the per-turn budget. The frontend
+    // strips history attachments the current provider cannot accept before they
+    // reach the wire, so stale ones never hit a rejecting (or 500-ing) server.
+    let last_index = messages.len().checked_sub(1);
+    let mut turn_bytes: usize = 0;
+    for (idx, m) in messages.iter().enumerate() {
+        let Some(atts) = m.attachments.as_deref() else {
+            continue;
+        };
+        let current_turn = Some(idx) == last_index;
+        for a in atts {
+            if a.kind != "image" && a.kind != "file" {
+                return Err(format!(
+                    "attachment `{}`: unknown kind `{}`",
+                    a.name, a.kind
+                ));
+            }
+            if !attachment_mime_allowed(&a.mime) {
+                return Err(format!(
+                    "attachment `{}`: file type {} is not supported",
+                    a.name, a.mime
+                ));
+            }
+            // Kind and mime must agree: an "image" that is not an image (or
+            // vice versa) means the composer and the wire disagree about what
+            // is being sent — refuse instead of guessing.
+            let mime_is_image = a.mime.starts_with("image/");
+            if (a.kind == "image") != mime_is_image {
+                return Err(format!(
+                    "attachment `{}`: kind `{}` does not match its file type {}",
+                    a.name, a.kind, a.mime
+                ));
+            }
+            let data = a.data.as_deref().ok_or_else(|| {
+                format!(
+                    "attachment `{}`: no payload stored for this session",
+                    a.name
+                )
+            })?;
+            if data.len() > max_base64_len(MAX_ATTACHMENT_BYTES) {
+                return Err(format!(
+                    "attachment `{}`: too large (limit {} MiB)",
+                    a.name,
+                    MAX_ATTACHMENT_BYTES / (1024 * 1024)
+                ));
+            }
+            // Provider-dependent gates and the turn budget apply to the turn
+            // being sent only (see the note above).
+            if !current_turn {
+                continue;
+            }
+            turn_bytes += data.len() * 3 / 4;
+            if mime_is_image && !providers::config_supports_vision(config) {
+                return Err(format!(
+                    "model `{}` does not accept images — attach one via the provider's image setting, or pick a vision model",
+                    config.model
+                ));
+            }
+            if a.mime == "application/pdf" && config.kind != providers::ProviderKind::Anthropic {
+                return Err(format!(
+                    "PDF attachments need an Anthropic provider this phase (`{}` is {})",
+                    config.name,
+                    match config.kind {
+                        providers::ProviderKind::OpenAiCompat => "OpenAI-compatible",
+                        providers::ProviderKind::Anthropic => "Anthropic",
+                        providers::ProviderKind::Gemini => "Gemini",
+                    }
+                ));
+            }
+        }
+    }
+    if turn_bytes > MAX_TURN_ATTACHMENT_BYTES {
+        return Err(format!(
+            "attachments in one turn are too large in total (limit {} MiB)",
+            MAX_TURN_ATTACHMENT_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 /// Tool-loop bound: a turn that keeps requesting tools after this many
 /// rounds ends with whatever text it has (runaway loops burn slots).
 const MAX_TOOL_ROUNDS: u32 = 8;
@@ -169,6 +291,11 @@ pub async fn chat_stream(
     let approvals = state.approvals.clone();
     let allowed = state.allowed.clone();
     let approval_ids = state.approval_ids.clone();
+
+    // Attachment boundary (Phase 1g): validate BEFORE the governor slot is
+    // booked — a rejected turn must not cost capacity, and nothing reaches a
+    // provider that the caps/mime/vision checks would have refused.
+    validate_attachments(&messages, &config)?;
 
     // Governor: reject (with a clear message) when we already use our share.
     let cap = governor_cap(config.slots_total);
@@ -351,6 +478,7 @@ pub async fn chat_stream(
                     content: String::new(),
                     tool_calls: Some(outcome.tool_calls.clone()),
                     tool_call_id: None,
+                    attachments: None,
                 });
                 for call in &outcome.tool_calls {
                     emit(ChatEvent::ToolCall {
@@ -398,6 +526,7 @@ pub async fn chat_stream(
                         content: result.unwrap_or_else(|e| format!("error: {e}")),
                         tool_calls: None,
                         tool_call_id: Some(call.id.clone()),
+                        attachments: None,
                     });
                 }
             }
@@ -565,4 +694,196 @@ pub async fn provider_models_with_key(
 ) -> Result<Vec<String>, String> {
     let api_key = keys::read_secret(&app, &config.id).await?;
     providers::list_models(&config, api_key.as_deref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Attachment;
+
+    fn config(
+        kind: providers::ProviderKind,
+        model: &str,
+        override_: Option<bool>,
+    ) -> ProviderConfig {
+        ProviderConfig {
+            id: "p".into(),
+            name: "Test".into(),
+            kind,
+            model: model.into(),
+            base_url: None,
+            slots_total: None,
+            instructions: None,
+            context_window: None,
+            context_window_model: None,
+            vision_override: override_,
+        }
+    }
+
+    fn att(kind: &str, mime: &str, data: Option<&str>) -> Attachment {
+        Attachment {
+            kind: kind.into(),
+            name: "f".into(),
+            mime: mime.into(),
+            data: data.map(Into::into),
+        }
+    }
+
+    fn turn(atts: Vec<Attachment>) -> Vec<ChatMessage> {
+        vec![ChatMessage {
+            role: "user".into(),
+            content: "look".into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: Some(atts),
+        }]
+    }
+
+    #[test]
+    fn a_plain_image_turn_passes_on_a_vision_model() {
+        let cfg = config(providers::ProviderKind::OpenAiCompat, "qwen4-vl", None);
+        let msgs = turn(vec![att("image", "image/png", Some("aGVsbG8="))]);
+        assert!(validate_attachments(&msgs, &cfg).is_ok());
+    }
+
+    #[test]
+    fn images_need_vision_support_unless_overridden() {
+        let cfg = config(providers::ProviderKind::OpenAiCompat, "llama3.1", None);
+        let msgs = turn(vec![att("image", "image/png", Some("aGVsbG8="))]);
+        let err = validate_attachments(&msgs, &cfg).unwrap_err();
+        assert!(err.contains("does not accept images"), "{err}");
+        // The override flips the same turn to accepted.
+        let forced = config(
+            providers::ProviderKind::OpenAiCompat,
+            "llama3.1",
+            Some(true),
+        );
+        assert!(validate_attachments(&msgs, &forced).is_ok());
+    }
+
+    #[test]
+    fn pdfs_route_to_anthropic_only() {
+        let claude = config(
+            providers::ProviderKind::Anthropic,
+            "claude-sonnet-5-5",
+            None,
+        );
+        let ok = turn(vec![att("file", "application/pdf", Some("aGk="))]);
+        assert!(validate_attachments(&ok, &claude).is_ok());
+        let llama = config(providers::ProviderKind::OpenAiCompat, "llama3.1", None);
+        let err = validate_attachments(&ok, &llama).unwrap_err();
+        assert!(err.contains("Anthropic"), "{err}");
+    }
+
+    #[test]
+    fn mime_kind_and_payload_are_enforced() {
+        let cfg = config(
+            providers::ProviderKind::Anthropic,
+            "claude-sonnet-5-5",
+            None,
+        );
+        // SVG is scriptable and no wire shape accepts it: refused.
+        let svg = turn(vec![att("image", "image/svg+xml", Some("aGk="))]);
+        assert!(validate_attachments(&svg, &cfg).is_err());
+        // Kind and mime must agree.
+        let mismatch = turn(vec![att("image", "text/plain", Some("aGk="))]);
+        assert!(validate_attachments(&mismatch, &cfg).is_err());
+        // A payload-less placeholder must fail loudly, never vanish.
+        let empty = turn(vec![att("image", "image/png", None)]);
+        let err = validate_attachments(&empty, &cfg).unwrap_err();
+        assert!(err.contains("no payload"), "{err}");
+        // Unknown kind refused.
+        let weird = turn(vec![att("video", "image/png", Some("aGk="))]);
+        assert!(validate_attachments(&weird, &cfg).is_err());
+    }
+
+    #[test]
+    fn oversized_attachments_are_refused_before_any_provider_sees_them() {
+        let cfg = config(
+            providers::ProviderKind::Anthropic,
+            "claude-sonnet-5-5",
+            None,
+        );
+        // One base64 char ≈ 0.75 bytes; past the cap the turn is refused.
+        let big = "A".repeat(max_base64_len(MAX_ATTACHMENT_BYTES) + 1);
+        let msgs = turn(vec![att("image", "image/png", Some(&big))]);
+        let err = validate_attachments(&msgs, &cfg).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        // The per-turn budget bounds the TOTAL across attachments too: four
+        // pieces each under the per-attachment cap (7 MiB < 8 MiB) still sum
+        // past 24 MiB, and the sum — not any single piece — is refused.
+        let piece = "A".repeat(max_base64_len(7 * 1024 * 1024));
+        let four = turn(vec![
+            att("image", "image/png", Some(&piece)),
+            att("image", "image/png", Some(&piece)),
+            att("image", "image/png", Some(&piece)),
+            att("image", "image/png", Some(&piece)),
+        ]);
+        let err = validate_attachments(&four, &cfg).unwrap_err();
+        assert!(err.contains("total"), "{err}");
+    }
+
+    fn msg(role: &str, content: &str, atts: Option<Vec<Attachment>>) -> ChatMessage {
+        ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: atts,
+        }
+    }
+
+    #[test]
+    fn history_attachments_are_not_regated_against_the_current_model() {
+        // A screenshot was attached under a vision model; the user then switched
+        // to a text-only model and sends a plain-text turn. The stale image sits
+        // in HISTORY (not the last message), so it must not be re-validated
+        // against the new model — that would dead-end the conversation.
+        let cfg = config(providers::ProviderKind::OpenAiCompat, "llama3.1", None);
+        let msgs = vec![
+            msg(
+                "user",
+                "what is this?",
+                Some(vec![att("image", "image/png", Some("aGVsbG8="))]),
+            ),
+            msg("assistant", "a cat", None),
+            msg("user", "thanks", None),
+        ];
+        assert!(validate_attachments(&msgs, &cfg).is_ok());
+    }
+
+    #[test]
+    fn the_turn_budget_counts_only_the_current_turn() {
+        // History attachments are re-sent with every turn. The per-turn total
+        // must bound only the turn being sent (the last message), not the
+        // re-sent history — otherwise an attachment-heavy conversation would
+        // eventually reject every send, compaction included.
+        let cfg = config(
+            providers::ProviderKind::Anthropic,
+            "claude-sonnet-5-5",
+            None,
+        );
+        // Four ~7 MiB history images (each under the 8 MiB per-attachment cap)
+        // sum past 24 MiB; only the small NEW turn is counted, so it passes.
+        let big = "A".repeat(max_base64_len(7 * 1024 * 1024));
+        let msgs = vec![
+            msg(
+                "user",
+                "old",
+                Some(vec![
+                    att("image", "image/png", Some(&big)),
+                    att("image", "image/png", Some(&big)),
+                    att("image", "image/png", Some(&big)),
+                    att("image", "image/png", Some(&big)),
+                ]),
+            ),
+            msg("assistant", "old answer", None),
+            msg(
+                "user",
+                "new",
+                Some(vec![att("image", "image/png", Some("aGVsbG8="))]),
+            ),
+        ];
+        assert!(validate_attachments(&msgs, &cfg).is_ok());
+    }
 }

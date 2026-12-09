@@ -42,6 +42,7 @@ pub fn run() {
             commands::keys::key_present,
             commands::subscription::subscription_connect,
             commands::chat::chat_stream,
+            commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,
             commands::chat::chat_tool_decision,
             commands::chat::chat_status,

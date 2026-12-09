@@ -54,6 +54,13 @@ env_logger = "0.11"
 notify = "9.0.0"
 open = "5.4.5"
 git2 = "0.21.0"
+# Phase 1g chat attachments: clipboard image capture (arboard), PNG encoding
+# for the clipboard's raw RGBA buffer (image, jpeg codec only — the capture is
+# downscaled and JPEG-encoded here so the webview never touches a full-res
+# image), and the text-attachment decode in the Anthropic wire mapping (base64).
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

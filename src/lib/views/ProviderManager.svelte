@@ -156,7 +156,10 @@ function saveForm(): void {
 		context_window_probed: dropWindow || !windowUnchanged ? false : draft.context_window_probed,
 		// Phase 1e provider scope: standing instructions for this provider.
 		// Blank means "no instructions" rather than storing an empty string.
-		instructions: draft.instructions?.trim() || undefined
+		instructions: draft.instructions?.trim() || undefined,
+		// Phase 1g image gate: store null (not undefined) for "auto" so the
+		// persisted record and the Rust Option<bool> agree.
+		vision_override: draft.vision_override ?? null
 	});
 	draft = null;
 	editOriginal = null;
@@ -409,6 +412,30 @@ function submitUnlock(): void {
 						bind:value={draft.context_window}
 					/>
 					<small>{t('chat.contextWindowHint')}</small>
+				</label>
+				<label>
+					<span>{t('chat.visionOverride')}</span>
+					<!-- Phase 1g image gate override: the model-id table decides
+					     by default; local servers whose vision the id does not
+					     reveal (e.g. a qwen4 build) can force it on/off. -->
+					<select
+						value={draft.vision_override === true
+							? 'yes'
+							: draft.vision_override === false
+								? 'no'
+								: 'auto'}
+						onchange={(e) => {
+							const v = (e.currentTarget as HTMLSelectElement).value;
+							const d = draft;
+							if (!d) return;
+							d.vision_override = v === 'yes' ? true : v === 'no' ? false : null;
+						}}
+					>
+						<option value="auto">{t('chat.visionAuto')}</option>
+						<option value="yes">{t('chat.visionAllowed')}</option>
+						<option value="no">{t('chat.visionBlocked')}</option>
+					</select>
+					<small>{t('chat.visionOverrideHint')}</small>
 				</label>
 				<label>
 					<span>{t('chat.providerInstructions')}</span>

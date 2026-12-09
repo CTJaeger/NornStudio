@@ -50,6 +50,117 @@ pub struct ChatMessage {
     /// For `role: "tool"` results: the id of the call being answered.
     #[serde(default)]
     pub tool_call_id: Option<String>,
+    /// Phase 1g: images / PDFs / text files riding with this turn. Validated
+    /// at the `chat_stream` boundary (mime allowlist, caps, vision support);
+    /// each provider maps them to its own wire shape.
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+/// One attachment riding with a chat turn (Phase 1g).
+///
+/// The payload travels as base64 end to end: every provider wire shape this
+/// app speaks (Anthropic `source.data`, OpenAI `image_url` data URLs, Gemini
+/// `inlineData.data`) accepts base64 directly, so no decode/encode round
+/// trips happen inside the bus — only the Anthropic text-file mapping decodes
+/// (to fence the content into a text block).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    /// `"image"` or `"file"`.
+    pub kind: String,
+    /// File name (clipboard screenshots arrive as `screenshot.jpg`).
+    pub name: String,
+    /// Mime type; the `chat_stream` boundary validates it against the
+    /// allowlist (image/*, application/pdf, text/*, application/json).
+    pub mime: String,
+    /// Base64 payload. `None` = placeholder chip (payload not stored this
+    /// session): the frontend never puts those on the wire, and the boundary
+    /// rejects them — a payload-less attachment must fail loudly, not vanish.
+    #[serde(default)]
+    pub data: Option<String>,
+}
+
+/// Whether a model accepts image attachments (Phase 1g capability gate).
+///
+/// Static table, no auto-probe (ROADMAP Phase 1g): Anthropic and Gemini ship
+/// vision on every current model; OpenAI-compatible endpoints decide by model
+/// id. The per-provider `vision_override` on `ProviderConfig` outranks this
+/// table for local servers whose vision support the id does not reveal (the
+/// user's llama.cpp + qwen vision builds). MIRRORED by the frontend's
+/// `modelSupportsVision` in `src/lib/attachments.ts` for instant composer
+/// gating — bound changes go in both, like MIN/MAX_CONTEXT_WINDOW.
+pub fn model_supports_vision(kind: ProviderKind, model: &str) -> bool {
+    match kind {
+        // Every current Claude and Gemini model accepts images.
+        ProviderKind::Anthropic | ProviderKind::Gemini => true,
+        ProviderKind::OpenAiCompat => model_supports_vision_id(model),
+    }
+}
+
+/// The OpenAI-compatible half of the vision table: known vision model ids.
+/// Substring/segment matching stays deliberately conservative — an unknown
+/// id reads as "no vision" (the safe direction: the composer disables the
+/// image attach instead of promising a turn the backend will 400).
+fn model_supports_vision_id(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    // Explicit vision generations of the OpenAI family, plus the common
+    // local vision models served through OpenAI-compatible endpoints.
+    const PREFIXES: [&str; 11] = [
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-4-vision",
+        "gpt-4-turbo",
+        "chatgpt-4o",
+        "o3",
+        "o4-mini",
+        "llava",
+        "gemma3",
+        "moondream",
+        "pixtral",
+    ];
+    if PREFIXES.iter().any(|p| id.starts_with(p)) {
+        return true;
+    }
+    // Local/self-hosted vision models: name the modality in the id.
+    const MARKERS: [&str; 4] = ["-vl", "vl-", "omni", "vision"];
+    if MARKERS.iter().any(|m| id.contains(m)) {
+        return true;
+    }
+    // The user's gx10 llama.cpp runs a qwen4 vision build (confirmed
+    // 2026-12-08); a text-only qwen4 elsewhere is covered by the provider's
+    // vision_override.
+    id.starts_with("qwen4") || id.starts_with("qwen3-vl") || id.starts_with("qwen2.5-vl")
+}
+
+/// Effective image support for one provider config: the record's override
+/// when set, the static table otherwise. One entry point for the boundary
+/// check AND the wire mappings, so the two can never disagree.
+pub fn config_supports_vision(config: &ProviderConfig) -> bool {
+    config
+        .vision_override
+        .unwrap_or_else(|| model_supports_vision(config.kind, &config.model))
+}
+
+/// Decodes a text attachment's base64 payload to lossy UTF-8. None when the
+/// payload is not valid base64 — callers fence whatever they can decode, so
+/// a corrupt payload degrades to an explicit note in the turn instead of
+/// killing it (or vanishing silently).
+pub(crate) fn decode_attachment_text(data: &str) -> Option<String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The text-file block content shared by all three wire shapes: a header
+/// naming file and mime, the content fenced. One grammar so a file attached
+/// in a Claude chat reads the same as in a llama.cpp chat.
+pub(crate) fn fenced_file_text(name: &str, mime: &str, data: &str) -> String {
+    match decode_attachment_text(data) {
+        Some(text) => format!("Attached file {name} ({mime}):\n```\n{text}\n```"),
+        None => format!("Attached file {name} ({mime}): payload could not be decoded."),
+    }
 }
 
 /// A tool call the model requested during a streamed turn.
@@ -120,6 +231,13 @@ pub struct ProviderConfig {
     /// server-wide, or a user-set value).
     #[serde(default)]
     pub context_window_model: Option<String>,
+    /// Phase 1g capability override for image attachments: `Some(true)`
+    /// forces images allowed, `Some(false)` forces them refused, regardless
+    /// of the static vision table — for local servers whose vision support
+    /// the model id does not reveal (llama.cpp builds with/without mmproj
+    /// share one id). None = follow `model_supports_vision`.
+    #[serde(default)]
+    pub vision_override: Option<bool>,
 }
 
 /// Token usage reported by a backend, when available.
@@ -269,5 +387,73 @@ mod tests {
             let back: ProviderKind = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
             assert_eq!(back, kind);
         }
+    }
+
+    /// The vision table (Phase 1g): cloud families allow, OpenAI-compatible
+    /// ids decide by name, unknown reads as "no" (the composer then disables
+    /// the image attach instead of promising a 400).
+    #[test]
+    fn vision_table_pins_the_known_families() {
+        assert!(model_supports_vision(
+            ProviderKind::Anthropic,
+            "claude-haiku-5-5"
+        ));
+        assert!(model_supports_vision(
+            ProviderKind::Gemini,
+            "gemini-2.5-flash"
+        ));
+        assert!(model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "gpt-4o-mini"
+        ));
+        assert!(model_supports_vision(ProviderKind::OpenAiCompat, "o3-mini"));
+        assert!(model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "qwen4-35b-a3b"
+        ));
+        assert!(model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "Qwen2.5-VL-7B"
+        ));
+        assert!(model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "llava-v1.6"
+        ));
+        assert!(!model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "llama3.1"
+        ));
+        assert!(!model_supports_vision(
+            ProviderKind::OpenAiCompat,
+            "gpt-3.5-turbo"
+        ));
+        assert!(!model_supports_vision(ProviderKind::OpenAiCompat, ""));
+    }
+
+    /// The override outranks the table in BOTH directions: a local vision
+    /// build on an unknown id, and a user who knows their server cannot do
+    /// images despite the table saying yes.
+    #[test]
+    fn vision_override_beats_the_table() {
+        let base = ProviderConfig {
+            id: "p".into(),
+            name: "p".into(),
+            kind: ProviderKind::OpenAiCompat,
+            model: "mystery-model".into(),
+            base_url: None,
+            slots_total: None,
+            instructions: None,
+            context_window: None,
+            context_window_model: None,
+            vision_override: None,
+        };
+        assert!(!config_supports_vision(&base));
+        let mut forced = base.clone();
+        forced.vision_override = Some(true);
+        assert!(config_supports_vision(&forced));
+        let mut refused = base;
+        refused.kind = ProviderKind::Anthropic;
+        refused.vision_override = Some(false);
+        assert!(!config_supports_vision(&refused));
     }
 }

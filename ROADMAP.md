@@ -337,6 +337,65 @@ directly from chat, under explicit user control.
       plus control/bidi/zero-width chars refused in argv; this closes the
       Phase 3 "run command" tool-loop item
 
+## Phase 1g — Chat attachments: clipboard screenshots & file upload
+
+Chat content is a plain string end to end (frontend store, `ChatMessage`,
+persistence); the only pictures today are local-file references rendered as
+thumbnail chips. There is no way to get a screenshot or a file INTO a turn.
+Attachments close that gap for every provider/model that supports vision or
+text input, and say so honestly where it does not.
+
+Inputs (all three, because webview paste/drop support differs per platform):
+
+- [x] **Paste**: Ctrl/Cmd+V in the chat input; webview paste event carries the
+      image where the platform provides it, otherwise read the clipboard
+      natively (arboard `read_image` via a Rust command) — plus an explicit
+      "screenshot" button as the always-working fallback
+- [x] **Attach button**: native file dialog (multi-select) on the composer
+- [x] **Drag & drop**: Tauri window drag-drop events (OS paths; webview
+      `File.path` is unreliable) dropped onto the chat pane
+
+Pipeline:
+
+- [x] Attachment model on the composer: chip row (thumbnail for images,
+      name+size for files), remove button; payloads capped BEFORE they reach
+      IPC (image ≤ 8 MiB, file ≤ 2 MiB, inline text ≤ 256 KiB), mime
+      allowlist; dialog/drop paths read through `readImageFile`
+- [x] `ChatMessage` (Rust) + frontend message shape gain an optional
+      `attachments` list (serde default; persistence validator accepts and
+      sanitizes it); payloads never logged, never in error strings
+- [x] Wire mapping per provider, gated by a capability table (static known
+      vision models + a per-provider override; no auto-probe in this phase):
+      anthropic image blocks (png/jpeg/webp/gif), PDF `document` blocks
+      (≤ 8 MiB — the API's document type), text blocks; openai_compat
+      `image_url` data URLs (this is the llama.cpp/qwen vision path), gemini
+      `inline_data` parts; text files inline as fenced, named blocks
+      everywhere. The composer's kind detection decides what ships: images,
+      PDFs (anthropic only this phase), plain text
+- [x] Unsupported model: image attach skipped with a visible status reason,
+      and a clear backend error if attachments ever reach a provider without
+      vision — never a silent drop
+- [x] Token awareness: attachment bytes join the context estimate and the
+      auto-compaction budget (base64 len / 4); compaction drops old
+      attachments, keeps their text
+- [x] Persistence without blowing the localStorage quota: images persist as
+      the downscaled payload (≤ 1024 px JPEG — still usable as vision input),
+      small text files inline, larger files (PDFs) as name+size placeholder
+      chips (data stripped on disk, kept in memory for the session)
+- [x] Conversation render: sent attachments as thumbnail chips above the
+      message text
+- [x] i18n en/de; gates green; tests: per-provider wire fixtures, cap and mime
+      refusals, persistence round-trip
+- [ ] Version bump for the phase (deferred until after the smoke test)
+
+Live test target: the gx10 llama.cpp qwen4 vision model (paste a screenshot,
+the turn describes it); unsupported-model notice on a text-only model.
+
+Out of scope here: provider file APIs (OpenAI `/v1/files`), PDFs to providers
+without a native document type, binary office formats (.docx/.xlsx — they
+need client-side text extraction, a job of their own), audio/video uploads,
+clipboard WRITE, automatic vision probing.
+
 ## Phase 2 — GitHub Integration
 
 Planned 2026-12-08 with the planner agent; approved by the user the same
