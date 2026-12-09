@@ -18,7 +18,9 @@ use serde::Serialize;
 /// Where a task sits in its lifecycle. `WaitingApproval` is the parked state
 /// of an approval card; `Stopped` means the user aborted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+// snake_case keeps `WaitingApproval` on the wire as `waiting_approval`, the
+// spelling the frontend union and locale keys use.
+#[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Running,
     WaitingApproval,

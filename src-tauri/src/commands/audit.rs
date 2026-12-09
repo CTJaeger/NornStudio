@@ -240,8 +240,15 @@ fn read_capped_stream<R: std::io::Read + Send + 'static>(
 ) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let mut limited = reader.take(MAX_STREAM_BYTES);
         let mut buf = Vec::new();
-        let _ = reader.take(MAX_STREAM_BYTES).read_to_end(&mut buf);
+        let _ = limited.read_to_end(&mut buf);
+        // At the cap, keep draining into a sink so the read end stays open
+        // until the child dies: a closed pipe would kill it with EPIPE and
+        // a verbose tool would get a bogus crash instead of its real result.
+        if buf.len() as u64 >= MAX_STREAM_BYTES {
+            let _ = std::io::copy(&mut limited, &mut std::io::sink());
+        }
         let _ = tx.send(buf);
     });
     rx
@@ -523,7 +530,16 @@ fn parse_text_colons(text: &str) -> Vec<Finding> {
             continue;
         }
         let line_no = line[first + 1..second].parse::<u32>().unwrap_or(0);
-        let msg = line[second + 1..].trim();
+        // go vet / ruff use `path:line:col: msg`; two-colon tools use
+        // `path:line: msg`. Skip the column only when it is numeric, so a
+        // message starting with a number-less word stays intact.
+        let rest = &line[second + 1..];
+        let msg = match rest.find(':') {
+            Some(c) if rest[..c].chars().all(|ch| ch.is_ascii_digit()) && !rest[..c].is_empty() => {
+                rest[c + 1..].trim()
+            }
+            _ => rest.trim(),
+        };
         if msg.is_empty() || !line_no_is_reasonable(line_no) {
             continue;
         }
@@ -730,20 +746,22 @@ pub async fn audit_start(
         return Err("no workspace open".into());
     }
     let detected = detect_stages(&root);
-    let stages: Vec<StageDef> = if stage_ids.is_empty() {
-        detected
-    } else {
-        let mut out = Vec::new();
-        for id in &stage_ids {
-            match detected.iter().find(|s| s.id == *id) {
-                Some(s) => out.push(s.clone()),
-                None => return Err(format!("unknown stage: {id}")),
-            }
+    // stage_ids is the user's explicit selection: empty means "no deterministic
+    // stages" (a reviews-only run), never "all detected". Duplicates are
+    // collapsed so a stage is never run twice from one selection.
+    let mut stages: Vec<StageDef> = Vec::new();
+    for id in &stage_ids {
+        let stage = detected
+            .iter()
+            .find(|s| s.id == *id)
+            .cloned()
+            .ok_or_else(|| format!("unknown stage: {id}"))?;
+        if !stages.iter().any(|s| s.id == stage.id) {
+            stages.push(stage);
         }
-        out
-    };
+    }
     if stages.is_empty() && !run_reviews {
-        return Err("nothing to run: no stages detected or selected".into());
+        return Err("nothing to run: no stages selected".into());
     }
     if run_reviews && config.is_none() {
         return Err("chained reviews need a provider".into());
@@ -770,6 +788,7 @@ pub async fn audit_start(
 
     // Any error after registration must still close the card: a zombie
     // "running" task would tick forever in the strip and the follow view.
+    let mut report_detail: Option<String> = None;
     let body: Result<(), String> = async {
     for stage in &stages {
         if task_stopped(&agents, &channel) {
@@ -921,6 +940,10 @@ pub async fn audit_start(
                     }
                 }
                 Some(t) if t.status == TaskStatus::Failed => ("fail", capped(t)),
+                // A cancelled reviewer (audit stop or poll cap) may still hold
+                // partial findings; keep them so the report shows what was
+                // found before the cut instead of dropping it.
+                Some(t) if t.status == TaskStatus::Stopped => ("skipped", capped(t)),
                 _ => ("skipped", Vec::new()),
             };
             let detail = child
@@ -958,11 +981,13 @@ pub async fn audit_start(
             })
             .await
             .map_err(|e| e.to_string())?;
-            agents.update(&app, &channel, |t| {
-                t.detail = match written {
-                    Ok(path) => format!("report: {path}"),
-                    Err(e) => format!("report failed: {e}"),
-                };
+            let detail = match written {
+                Ok(path) => format!("report: {path}"),
+                Err(e) => format!("report failed: {e}"),
+            };
+            report_detail = Some(detail.clone());
+            agents.update(&app, &channel, move |t| {
+                t.detail = detail;
             });
         }
     }
@@ -988,7 +1013,12 @@ pub async fn audit_start(
                 .filter(|s| s.status == "ok")
                 .count();
             t.status = TaskStatus::Done;
-            t.detail = format!("{} of {} stages ok", done, t.audit_stages.len());
+            // Keep the report outcome visible instead of clobbering it with
+            // the stage count.
+            t.detail = match report_detail.as_deref() {
+                Some(r) => format!("{r} · {done} of {} stages ok", t.audit_stages.len()),
+                None => format!("{} of {} stages ok", done, t.audit_stages.len()),
+            };
         }
     });
     Ok(())
@@ -1113,6 +1143,8 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].file, "./cmd/x.go");
         assert_eq!(f[0].line, 10);
+        // The column segment must not leak into the message.
+        assert_eq!(f[0].description, "printf argument mismatch");
     }
 
     #[test]

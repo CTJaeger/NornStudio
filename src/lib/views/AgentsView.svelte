@@ -99,9 +99,14 @@ let reportMode = $state<'append' | 'fresh'>('append');
 let auditError = $state<string | null>(null);
 let launchingAudit = $state(false);
 
+let planSeq = 0;
 function loadPlan(): void {
+	// Rapid workspace swaps can interleave IPC replies; only the newest
+	// request may write the plan, or a stale folder's stages would show.
+	const seq = ++planSeq;
 	void auditPlan(ui.workspacePath)
 		.then((p) => {
+			if (seq !== planSeq) return;
 			plan = p;
 			const sel: Record<string, boolean> = {};
 			for (const s of p.stages) sel[s.id] = true;
@@ -163,6 +168,16 @@ function startAudit(): void {
 		})
 		.finally(() => {
 			launchingAudit = false;
+			// After a run that wrote a report the file now exists: refresh the
+			// append/fresh prompt without resetting the user's stage selection.
+			if (writeReport && ui.workspacePath) {
+				const seq = planSeq;
+				void auditPlan(ui.workspacePath)
+					.then((p) => {
+						if (seq === planSeq && plan) plan = { ...plan, report_exists: p.report_exists };
+					})
+					.catch(() => undefined);
+			}
 		});
 }
 

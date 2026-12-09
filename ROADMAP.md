@@ -631,11 +631,49 @@ detail over ONE data source. The backbone 3c/3d run on.
       launch form in AgentsView
 
 ### 3d — Audit pipeline in-app (→ 0.23.0)
-- [ ] `commands/audit.rs`: fixed-argv runners (`cargo audit`,
-      `clippy -- -D warnings`, `npm audit`), never model/user argv; capped and
-      parsed, longer timeout, respects `audit.toml`; clear "tool not available"
-- [ ] Surface as an AgentsView tab; per-tool card + raw-tail disclosure; one
-      approval per run
+Stack-aware: the pipeline detects the workspace toolchain and runs a
+fixed-argv stage per detected chain; polyglot repos get every matching
+chain; a manifest-less repo (plain HTML/CSS/JS) degrades to review-only
+instead of refusing. Design calls (user, 2026-12-09): Rust-side engine;
+review agents as an optional chained stage.
+- [x] `commands/audit.rs` stack detection from root markers (Cargo.toml;
+      package.json + lockfile kind picking npm/pnpm/yarn; go.mod;
+      pyproject.toml/requirements.txt) deriving the stage list; the stage
+      table is fixed argv Rust-side, the wire carries stage ids only —
+      never model/user argv
+- [x] Fixed-argv runners: `cargo clippy --all-targets -- -D warnings`,
+      `cargo audit` (workspace `audit.toml` respected natively),
+      `npm|pnpm|yarn audit --audit-level=high`, `go vet ./...` +
+      `govulncheck ./...`, `ruff check` + `pip-audit`; a missing binary
+      marks the stage "skipped: tool not installed", never a failed run;
+      per-stage timeouts (10 min build-class / 5 min audit-class),
+      capped output
+- [x] Parsers to findings: clippy diagnostics, `cargo audit --json`,
+      package-manager audit JSON, `go vet` text; unparseable output still
+      shows as a raw tail
+- [x] Rust-side engine: stages run sequentially on blocking threads,
+      progress pushed to the frontend; the run survives tab switches and
+      view close
+- [x] One approval per run: the launch form lists the detected stages
+      (pre-checked) and Run is that single approval; no per-stage cards
+- [x] Optional chained stage: after the deterministic stages, the 3c
+      review workflows run on the worktree diff, one after another, and
+      append their findings to the same report
+- [x] Optional "write findings file" toggle (default off): on, the run
+      writes the aggregated findings — every deterministic stage plus the
+      chained reviews — to `audit-findings.md` at the workspace root;
+      the toggle sits in the launch form, so the single Run approval also
+      covers the file write
+- [x] Never overwrite an existing report silently: when the file already
+      exists, the launch form asks which the user wants — append (the new
+      run lands as a dated `## Run …` section in the same file, findings
+      grouped per run) or start a fresh file
+      (`audit-findings-<timestamp>.md`); the choice travels with the same
+      single Run approval
+- [x] UI: AgentsView Audit tab — per-tool cards (ok/warn/fail/skipped),
+      severity chips revealing file:line like 3c, raw-tail disclosure,
+      summary counts, Re-run for the loop-until-clean flow
+- [x] i18n en/de; gates + cargo/npm audit + review passes before commit
 
 ### 3e — Conversation memory + rewind (→ 0.24.0)
 - [ ] `commands/checkpoints.rs`: per-conversation snapshots in the config dir
