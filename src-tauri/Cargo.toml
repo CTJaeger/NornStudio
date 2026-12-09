@@ -61,6 +61,11 @@ git2 = "0.21.0"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.22"
+# Phase 3a search tool: `ignore` is the gitignore/hidden-aware recursive
+# walker (respects .gitignore, skips binaries via the caller); `regex`
+# compiles the model-supplied pattern. Both are widely audited.
+ignore = "0.4"
+regex = "1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

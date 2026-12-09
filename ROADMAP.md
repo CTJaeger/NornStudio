@@ -576,20 +576,72 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
 
 ## Phase 3 — Agent Workflows
 
-- [ ] Tool-use loop per provider (read file, write file, run command, search)
-      *(0.7.0 shipped the file half: `read_file`/`write_file`/`list_dir`
-      confined to the workspace root, tool loop on openai_compat + anthropic
-      with a live tool log in the bubble; run-command lands with the Phase 1f
-      command tool, search still open, and the gemini wire format ignores
-      tools for now)*
-- [ ] Workspace-scoped agent actions with explicit user approval per action class
-- [ ] **Specialist review agents** as built-in workflows: Security, Performance, Correctness,
-      Vulnerability scan — any provider can execute them against a diff or file
-- [ ] Audit pipeline integration: `cargo audit`, `clippy -D warnings`, `npm audit` results surfaced in-app
-- [ ] **Status strip shows running agents/tasks** (user request 2026-12-06): once
-      the agent layer exists, the strip below the chat must show what is running
-      (which agent/workflow is active, per conversation) — not just slot usage
-- [ ] Conversation memory + rewind checkpoints
+Execution plan agreed 2026-12-09 (planner pass + user decisions: detail view =
+main-area module; write approval = ask per write + per-conversation allow;
+search = `ignore`+`regex` crates; cadence = one version per sub-phase).
+Order 3a → 3b → 3c → 3d → 3e; 3d and 3e are independent and can move.
+
+Already shipped (do not redo): file tools + `run_command` + the tool loop and
+live tool log (0.7.0 / 1f); the run-command approval machinery (1f); the
+app status-bar activity signal and chat strip skeleton (0.5.0); compaction's
+retention of superseded messages (the rewind substrate); the CI audit pipeline
+and `audit.toml`.
+
+### 3a — Complete the tool loop (→ 0.20.0)
+Closes the per-provider tool-use loop; grounds the approval classes.
+- [x] `search` tool (new `commands/search.rs`): workspace-confined via the
+      file tools' `resolve_in_root`, capped (query length, max matches, byte
+      caps), gitignore/hidden-aware, binary-skip, read-only (auto-approve);
+      `ignore` + `regex` crates
+- [x] Gemini tool wire: `functionDeclarations` → `functionCall`/
+      `functionResponse`; drop the `tools_enabled` Gemini exclusion; fixtures
+- [x] Approval action classes (read/search auto; **write asks**, per-call plus
+      a per-conversation class-level allow; command keeps exact-argv allow);
+      `ApprovalRequest` carries class + target
+- [x] UI: search tool-target text, approval card shows class + target; i18n en/de
+
+### 3b — Agent task layer + follow view (→ 0.21.0)
+Closes the status strip / "follow the agent" item as strip + click-to-open
+detail over ONE data source. The backbone 3c/3d run on.
+- [ ] Rust `commands/agents.rs` task registry (`AgentTask` with parent/status/
+      detail) + the turn-runner extracted from `chat.rs` so workflows reuse the
+      governor, approval parking and cancellation; `chat_stream` IPC unchanged
+- [ ] `agent://tasks` push events + `agent_tasks_snapshot` IPC for late attach
+- [ ] Frontend `stores/agents.svelte.ts`: the single task-tree store (workflow
+      tasks from events; chat turns via lightweight local registration around
+      the existing send/close points — no rewrite of chat send)
+- [ ] Clickable strip segment in ChatView ("N running — label" + approval-wait)
+      and `ui.setActivity` so the app bar keeps the never-freeze signal
+- [ ] Detail view: `core.agents` module + `AgentsView.svelte` (main surface)
+      rendering the working tree conversation → task → step/tool with status,
+      elapsed, live detail, tool log, per-task Stop
+
+### 3c — Specialist review agents (→ 0.22.0)
+- [ ] Built-in workflow registry: Security, Performance, Correctness,
+      Vulnerability scan (English model-facing prompts; structured findings:
+      severity/file/line/description/suggestion)
+- [ ] Targets: current worktree diff (capped, reuse `scm.rs`) or a single file
+- [ ] Runs are `agent_stream` tasks on any user-picked provider, attached to
+      the active conversation
+- [ ] Findings UI: severity-chipped list, click opens the file at the line;
+      launch form in AgentsView
+
+### 3d — Audit pipeline in-app (→ 0.23.0)
+- [ ] `commands/audit.rs`: fixed-argv runners (`cargo audit`,
+      `clippy -- -D warnings`, `npm audit`), never model/user argv; capped and
+      parsed, longer timeout, respects `audit.toml`; clear "tool not available"
+- [ ] Surface as an AgentsView tab; per-tool card + raw-tail disclosure; one
+      approval per run
+
+### 3e — Conversation memory + rewind (→ 0.24.0)
+- [ ] `commands/checkpoints.rs`: per-conversation snapshots in the config dir
+      (atomic, bounded, auto before compaction + manual) with a restore path
+- [ ] `commands/memory.rs`: per-conversation memory doc injected into the
+      system section; manual edit via the code editor in v1
+
+Deferred (not on this checklist): chat-agent git tools (`run_command` covers
+git), reading GitHub-Actions results, a model-managed memory tool, chat-composer
+review launch, MCP / multi-agent orchestration / codebase RAG (long-term).
 
 ## Long-Term Vision (post-MVP)
 

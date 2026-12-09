@@ -544,9 +544,16 @@ class ChatStore {
 		historyChars: number;
 		/** Workspace tool runs so far this turn (live log in the bubble). */
 		tools: ToolActivity[];
-		/** A run_command approval waiting for the user (Phase 1f). The turn
-		 *  is parked in Rust until chatToolDecision delivers the answer. */
-		approval?: { id: string; argv: string[]; cwd: string };
+		/** A write_file / run_command approval waiting for the user (Phase 1f
+		 *  / 3a). The turn is parked in Rust until chatToolDecision delivers
+		 *  the answer; `class`+`target` drive the card's label. */
+		approval?: {
+			id: string;
+			class: 'write' | 'command';
+			target: string;
+			argv: string[];
+			cwd: string;
+		};
 	} | null>(null);
 
 	/** A send is in flight but has not claimed `streaming` yet (the status await
@@ -908,8 +915,9 @@ class ChatStore {
 		}
 	}
 
-	/** Answers a parked run_command approval (Phase 1f). Clears the card
-	 *  immediately — the Rust side resumes (or denies on timeout) on its own;
+	/** Answers a parked write_file / run_command approval (Phase 1f / 3a).
+	 *  Clears the card immediately — the Rust side resumes (or denies on
+	 *  timeout) on its own;
 	 *  a failed IPC just means the answer never arrived, and the card is
 	 *  gone either way. */
 	resolveApproval(decision: 'allow' | 'always' | 'deny'): void {
@@ -1300,6 +1308,8 @@ class ChatStore {
 							// the card renders from this state (Phase 1f).
 							state.approval = {
 								id: event.payload.id,
+								class: event.payload.class,
+								target: event.payload.target,
 								argv: event.payload.argv,
 								cwd: event.payload.cwd
 							};

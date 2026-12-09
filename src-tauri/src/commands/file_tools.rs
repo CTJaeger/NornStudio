@@ -76,7 +76,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 /// filesystem guard: the target — or its deepest existing ancestor when the
 /// target does not exist yet — must canonicalise inside the workspace, and
 /// the target itself must not be a symlink.
-fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
+///
+/// `pub(crate)`: the Phase 3a search tool scopes its walk through the same
+/// gate, so a search root can never leave the opened folder either.
+pub(crate) fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let given = Path::new(rel);
     if given.is_absolute() {
         return Err("path must be relative to the workspace root".to_string());

@@ -44,6 +44,9 @@ import { providerIcon } from '../icons';
 function toolTarget(args: string): string {
 	try {
 		const v = JSON.parse(args) as Record<string, unknown>;
+		// search logs the pattern: the one line that says what was looked for
+		// (checked before `path`, which on a scoped search is just the scope).
+		if (typeof v.pattern === 'string') return v.pattern;
 		if (typeof v.path === 'string') return v.path;
 		// run_command logs the argv inline: the user sees what was asked for.
 		if (Array.isArray(v.argv)) return (v.argv as unknown[]).map(String).join(' ');
@@ -736,25 +739,43 @@ function newChat(): void {
 							</div>
 						{/if}
 						{#if chat.streaming.approval}
-							<!-- Command approval (Phase 1f): the turn is parked in
-							     Rust until one of these buttons answers. The card
-							     shows the EXACT argv + cwd — what is approved is
-							     literally what runs. -->
+							<!-- Approval (Phase 1f / 3a): the turn is parked in
+							     Rust until one of these buttons answers. The command
+							     card shows the EXACT argv + cwd — what is approved is
+							     literally what runs; the write card (Phase 3a) shows
+							     the target path inside the workspace. -->
 							<div class="approval-card">
-								<p class="approval-title">{t('chat.approvalTitle')}</p>
-								<!-- One quoted line per argument: boundaries stay
+								<p class="approval-title">
+									{t(
+										chat.streaming.approval.class === 'write'
+											? 'chat.approvalTitleWrite'
+											: 'chat.approvalTitle'
+									)}
+								</p>
+								{#if chat.streaming.approval.class === 'write'}
+									<div class="approval-argv">
+										<span class="approval-arg">{chat.streaming.approval.target}</span>
+									</div>
+								{:else}
+									<!-- One quoted line per argument: boundaries stay
 								     visible even when an argument contains spaces,
 								     so the card cannot read as a different command. -->
-								<div class="approval-argv">
-									{#each chat.streaming.approval.argv as arg}
-										<span class="approval-arg">"{arg}"</span>
-									{/each}
-								</div>
+									<div class="approval-argv">
+										{#each chat.streaming.approval.argv as arg}
+											<span class="approval-arg">"{arg}"</span>
+										{/each}
+									</div>
+								{/if}
 								<p class="approval-cwd">{chat.streaming.approval.cwd}</p>
 								<div class="approval-actions">
 									<button
 										class="approval-run"
-										onclick={() => chat.resolveApproval('allow')}>{t('chat.approvalRun')}</button
+										onclick={() => chat.resolveApproval('allow')}
+										>{t(
+											chat.streaming.approval.class === 'write'
+												? 'chat.approvalWrite'
+												: 'chat.approvalRun'
+										)}</button
 									>
 									<button onclick={() => chat.resolveApproval('always')}>
 										{t('chat.approvalAlways')}

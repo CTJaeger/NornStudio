@@ -237,9 +237,18 @@ export type ChatEvent =
 	| { type: 'delta'; text: string }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string }
-	/** The model wants to run a command; the turn is parked until the user
-	 *  answers through `chatToolDecision` (Phase 1f). */
-	| { type: 'approval_request'; id: string; argv: string[]; cwd: string }
+	/** The model wants to run a command or write a file (Phase 1f / 3a); the
+	 *  turn is parked until the user answers through `chatToolDecision`.
+	 *  `class`+`target` drive the card's label; `argv`/`cwd` stay for the
+	 *  command class (what the user approves is literally the argv shown). */
+	| {
+			type: 'approval_request';
+			id: string;
+			class: 'write' | 'command';
+			target: string;
+			argv: string[];
+			cwd: string;
+	  }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
 

@@ -247,6 +247,18 @@ pub struct Usage {
     pub output_tokens: Option<u64>,
 }
 
+/// The kind of action an approval card gates (Phase 3a). Read and search are
+/// auto-approved (they change nothing) and never emitted; write and command
+/// ask the user before the turn proceeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionClass {
+    /// Overwrite/create a workspace file.
+    Write,
+    /// Run one argv command.
+    Command,
+}
+
 /// Streamed chat events, forwarded to the frontend over Tauri events.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -265,12 +277,15 @@ pub enum ChatEvent {
         ok: bool,
         detail: String,
     },
-    /// The model wants to run a command (Phase 1f). The turn PAUSES here:
-    /// Rust waits for the user's decision, delivered back through
-    /// `chat_tool_decision`. The card shows the exact argv + cwd — what the
-    /// user approves is literally what runs.
+    /// The model wants to run a command or write a file (Phase 1f / 3a). The
+    /// turn PAUSES here: Rust waits for the user's decision, delivered back
+    /// through `chat_tool_decision`. `class`+`target` drive the card's label;
+    /// `argv`/`cwd` stay for the command class (what the user approves for a
+    /// command is literally the argv shown).
     ApprovalRequest {
         id: String,
+        class: ActionClass,
+        target: String,
         argv: Vec<String>,
         cwd: String,
     },

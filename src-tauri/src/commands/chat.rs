@@ -20,9 +20,10 @@ use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
 use crate::commands::rules::{self, ChatRulesRequest};
+use crate::commands::search;
 use crate::commands::skills;
 use crate::commands::web;
-use crate::providers::{self, ChatEvent, ChatMessage, ProviderConfig};
+use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Phase 1g attachment caps, in DECODED bytes. The base64 length ceiling is
 /// derived from these (4/3 of the byte cap, rounded up to whole quadruples),
@@ -183,6 +184,10 @@ pub struct ChatState {
     /// channel -> argv keys the user chose "always allow" for. Exact-match
     /// only: a different argv (even one flag apart) asks again.
     allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// conversation -> action classes the user chose "always allow" for
+    /// (Phase 3a). Class-level grants (a write that may proceed without
+    /// re-asking), distinct from the exact-argv command set above.
+    allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     /// Monotonic source of approval ids.
     approval_ids: Arc<AtomicU64>,
 }
@@ -290,6 +295,7 @@ pub async fn chat_stream(
     let cancels = state.cancels.clone();
     let approvals = state.approvals.clone();
     let allowed = state.allowed.clone();
+    let allowed_classes = state.allowed_classes.clone();
     let approval_ids = state.approval_ids.clone();
 
     // Attachment boundary (Phase 1g): validate BEFORE the governor slot is
@@ -429,7 +435,9 @@ pub async fn chat_stream(
             let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on)
                 && matches!(
                     config.kind,
-                    providers::ProviderKind::OpenAiCompat | providers::ProviderKind::Anthropic
+                    providers::ProviderKind::OpenAiCompat
+                        | providers::ProviderKind::Anthropic
+                        | providers::ProviderKind::Gemini
                 );
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
@@ -441,6 +449,7 @@ pub async fn chat_stream(
             let approval_ctx = ApprovalCtx {
                 approvals: approvals.clone(),
                 allowed: allowed.clone(),
+                allowed_classes: allowed_classes.clone(),
                 approval_ids: approval_ids.clone(),
             };
             let mut history = messages;
@@ -451,6 +460,7 @@ pub async fn chat_stream(
                 let mut specs = Vec::new();
                 if file_tools_on {
                     specs.extend(file_tools::tool_specs());
+                    specs.extend(search::tool_specs());
                 }
                 if web_tools_on {
                     specs.extend(web::tool_specs());
@@ -469,7 +479,25 @@ pub async fn chat_stream(
                 )
                 .await?;
                 usage = outcome.usage;
-                if !tools_enabled || outcome.tool_calls.is_empty() || rounds >= MAX_TOOL_ROUNDS {
+                if outcome.tool_calls.is_empty() {
+                    break;
+                }
+                if !tools_enabled || rounds >= MAX_TOOL_ROUNDS {
+                    // Close every announced-but-unrun call: the bubble's
+                    // pending chips would otherwise freeze forever. The turn
+                    // ends here either way, so nothing else needs tidying.
+                    let detail = if tools_enabled {
+                        format!("the tool loop stopped: round limit of {MAX_TOOL_ROUNDS} reached")
+                    } else {
+                        "the tool loop is off for this turn".to_string()
+                    };
+                    for call in &outcome.tool_calls {
+                        emit(ChatEvent::ToolResult {
+                            name: call.name.clone(),
+                            ok: false,
+                            detail: detail.clone(),
+                        });
+                    }
                     break;
                 }
                 rounds += 1;
@@ -507,6 +535,30 @@ pub async fn chat_stream(
                             &emit,
                         )
                         .await
+                    } else if file_tools_on && call.name == "write_file" {
+                        // Phase 3a: writes ask the user (class-level allow),
+                        // unlike the read-only file tools and search.
+                        write_file_approved(
+                            &call.arguments,
+                            &root,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
+                    } else if file_tools_on && call.name == "search" {
+                        // The walk and per-file reads can tie up a worker for
+                        // a second on a big workspace; keep them off the async
+                        // pool like the rules/skills loads above.
+                        let root_for_search = root.clone();
+                        let name = call.name.clone();
+                        let arguments = call.arguments.clone();
+                        tokio::task::spawn_blocking(move || {
+                            search::execute(&name, &arguments, &root_for_search)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("search task failed: {e}")))
                     } else if file_tools_on {
                         file_tools::execute(&call.name, &call.arguments, &root)
                     } else {
@@ -567,11 +619,21 @@ pub async fn chat_stream(
 struct ApprovalCtx {
     approvals: Arc<Mutex<ApprovalMap>>,
     allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     approval_ids: Arc<AtomicU64>,
 }
 
-async fn run_command_approved(
-    arguments: &str,
+/// Parks the turn on a user approval card and waits for the decision. Returns
+/// `Err` when the user denies, the card times out, or the turn is cancelled
+/// (the dropped sender reads as "denied"). "Always" is recorded per class of
+/// grant: the exact argv for commands, the action class for writes.
+// The approval flow needs the card context, the allow-lists and the emit
+// closure side by side; splitting them would scatter one decision path.
+#[allow(clippy::too_many_arguments)]
+async fn await_approval(
+    class: ActionClass,
+    target: String,
+    argv: Vec<String>,
     cwd: &std::path::Path,
     scope: &str,
     channel: &str,
@@ -579,54 +641,142 @@ async fn run_command_approved(
     // + Sync: the emit closure only borrows Send+Sync captures (AppHandle +
     // channel name), and tokio::spawn needs the whole future Send.
     emit: &(dyn Fn(ChatEvent) + Sync),
-) -> Result<String, String> {
-    let argv = exec::parse_argv(arguments)?;
-    let key = argv_key(&argv);
-    let preapproved = ctx
-        .allowed
-        .lock()
-        .map(|m| {
-            m.get(scope)
-                .is_some_and(|list| list.iter().any(|a| a == &key))
-        })
-        .unwrap_or(false);
-    if !preapproved {
-        // The id keeps the CHANNEL prefix (not the scope): chat_cancel and
-        // the task-exit cleanup purge a turn's parked approvals by that
-        // prefix, and a scope (conversation id) must survive the turn.
-        let id = format!(
-            "{channel}:{}",
-            ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
-        );
-        let (tx, rx) = oneshot::channel();
-        ctx.approvals
+) -> Result<(), String> {
+    let preapproved = match class {
+        ActionClass::Command => ctx
+            .allowed
             .lock()
-            .map_err(|_| "state lock poisoned".to_string())?
-            .insert(id.clone(), (argv.clone(), tx));
-        emit(ChatEvent::ApprovalRequest {
-            id: id.clone(),
-            argv: argv.clone(),
-            cwd: cwd.display().to_string(),
-        });
-        let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-            Ok(Ok(d)) => d,
-            // Timed out, or the turn was cancelled (sender dropped): deny.
-            _ => ApprovalDecision::Deny,
-        };
-        if let Ok(mut map) = ctx.approvals.lock() {
-            map.remove(&id);
+            .map(|m| {
+                let key = argv_key(&argv);
+                m.get(scope)
+                    .is_some_and(|list| list.iter().any(|a| a == &key))
+            })
+            .unwrap_or(false),
+        ActionClass::Write => ctx
+            .allowed_classes
+            .lock()
+            .map(|m| {
+                m.get(scope)
+                    .is_some_and(|list| list.contains(&ActionClass::Write))
+            })
+            .unwrap_or(false),
+    };
+    if preapproved {
+        return Ok(());
+    }
+    // The id keeps the CHANNEL prefix (not the scope): chat_cancel and the
+    // task-exit cleanup purge a turn's parked approvals by that prefix, and a
+    // scope (conversation id) must survive the turn.
+    let id = format!(
+        "{channel}:{}",
+        ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
+    );
+    let (tx, rx) = oneshot::channel();
+    ctx.approvals
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .insert(id.clone(), (argv.clone(), tx));
+    emit(ChatEvent::ApprovalRequest {
+        id: id.clone(),
+        class,
+        target,
+        argv: argv.clone(),
+        cwd: cwd.display().to_string(),
+    });
+    let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(Ok(d)) => d,
+        // Timed out, or the turn was cancelled (sender dropped): deny.
+        _ => ApprovalDecision::Deny,
+    };
+    if let Ok(mut map) = ctx.approvals.lock() {
+        map.remove(&id);
+    }
+    match decision {
+        ApprovalDecision::Deny => {
+            let noun = match class {
+                ActionClass::Command => "command",
+                ActionClass::Write => "write",
+            };
+            Err(format!("the user denied this {noun}"))
         }
-        match decision {
-            ApprovalDecision::Deny => return Err("the user denied this command".to_string()),
-            ApprovalDecision::Allow => {}
-            ApprovalDecision::Always => {
-                if let Ok(mut map) = ctx.allowed.lock() {
-                    map.entry(scope.to_string()).or_default().push(key);
+        ApprovalDecision::Allow => Ok(()),
+        ApprovalDecision::Always => {
+            match class {
+                ActionClass::Command => {
+                    let key = argv_key(&argv);
+                    if let Ok(mut map) = ctx.allowed.lock() {
+                        map.entry(scope.to_string()).or_default().push(key);
+                    }
+                }
+                ActionClass::Write => {
+                    if let Ok(mut map) = ctx.allowed_classes.lock() {
+                        map.entry(scope.to_string())
+                            .or_default()
+                            .push(ActionClass::Write);
+                    }
                 }
             }
+            Ok(())
         }
     }
+}
+
+/// One run_command call: ask the user (unless this exact argv is already
+/// allowed for the conversation), then run it.
+async fn run_command_approved(
+    arguments: &str,
+    cwd: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let argv = exec::parse_argv(arguments)?;
+    let target = argv.join(" ");
+    await_approval(
+        ActionClass::Command,
+        target,
+        argv.clone(),
+        cwd,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
     exec::run(&argv, cwd).await
+}
+
+/// One write_file call (Phase 3a): ask the user (unless writes are already
+/// allowed for this conversation), then write. Read-only file tools and
+/// search skip this entirely.
+async fn write_file_approved(
+    arguments: &str,
+    root: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
+    let target = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    await_approval(
+        ActionClass::Write,
+        target,
+        Vec::new(),
+        root,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
+    file_tools::execute("write_file", arguments, root)
 }
 
 /// Delivers the user's answer to a parked command approval. `always` also
