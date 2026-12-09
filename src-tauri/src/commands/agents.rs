@@ -189,27 +189,18 @@ pub fn agent_tasks_snapshot(state: tauri::State<'_, AgentState>) -> Vec<AgentTas
 }
 
 /// Abort one cancellable task from the follow view: the same path as the
-/// chat strip's Stop (the cancel handles live in ChatState), then mark it
-/// stopped so the view updates immediately.
+/// chat strip's Stop (runner::cancel_turn), so stop semantics cannot drift
+/// between the two entry points.
 #[tauri::command]
 pub fn agent_stop_task(
     app: tauri::AppHandle,
     agents: tauri::State<'_, AgentState>,
-    chat: tauri::State<'_, crate::commands::chat::ChatState>,
+    chat: tauri::State<'_, crate::commands::runner::ChatState>,
     id: String,
 ) -> Result<(), String> {
     let task = agents.get(&id).ok_or("unknown task")?;
     let channel = task.cancel_channel.ok_or("task is not cancellable")?;
-    if let Ok(mut map) = chat.cancels().lock()
-        && let Some(handle) = map.remove(&channel)
-    {
-        handle.abort();
-    }
-    agents.update(&app, &id, |t| {
-        t.status = TaskStatus::Stopped;
-        t.detail = "stopped by the user".to_string();
-    });
-    Ok(())
+    crate::commands::runner::cancel_turn(&app, &chat, agents.inner(), &channel)
 }
 
 #[cfg(test)]

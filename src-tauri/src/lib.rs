@@ -15,7 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // Remembers window size/position across sessions.
         .plugin(tauri_plugin_window_state::Builder::default().build())
-        .manage(commands::chat::ChatState::default())
+        .manage(commands::runner::ChatState::default())
         .manage(commands::agents::AgentState::default())
         .manage(commands::watch::WatchState::default())
         .manage(commands::lifecycle::LifecycleState::default())

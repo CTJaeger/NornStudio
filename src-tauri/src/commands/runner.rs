@@ -1,0 +1,772 @@
+//! The chat turn runner (Phase 3b, stage 2 — extracted from chat.rs).
+//!
+//! One place owns a whole turn: slot booking, key read, rules/skills
+//! assembly, the tool loop, approval parking, registry updates and every
+//! exit path (Done, Failed, stop, abort cleanup). The chat IPC command in
+//! chat.rs is a thin front door; Phase 3c workflows and the follow view's
+//! stop reuse `start_turn` unchanged, so governor, approval parking and
+//! cancellation cannot drift between callers.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::Emitter;
+use tokio::sync::oneshot;
+
+use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
+use crate::commands::exec;
+use crate::commands::file_tools;
+use crate::commands::keys;
+use crate::commands::rules::{self, ChatRulesRequest};
+use crate::commands::search;
+use crate::commands::skills;
+use crate::commands::web;
+use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig};
+
+/// Tool-loop bound: a turn that keeps requesting tools after this many
+/// rounds ends with whatever text it has (runaway loops burn slots).
+pub const MAX_TOOL_ROUNDS: u32 = 8;
+
+/// How long a command approval may sit unanswered before the turn treats it
+/// as denied. Long on purpose: the user may be reading the argv carefully.
+const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The user's answer to a command approval card.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalDecision {
+    /// Run this one command.
+    Allow,
+    /// Run this command AND remember the exact argv for this conversation.
+    Always,
+    /// Do not run it.
+    Deny,
+}
+
+/// approval id -> (argv, reply channel). The tool loop parks on the
+/// receiver; `chat_tool_decision` fills the sender. Dropped senders (turn
+/// cancelled) read as "denied" — the loop never hangs on a dead turn.
+pub type ApprovalMap = HashMap<String, (Vec<String>, oneshot::Sender<ApprovalDecision>)>;
+
+/// Shared state for in-flight streams, cancellation handles, and the
+/// command-approval machinery (Phase 1f).
+#[derive(Default)]
+pub struct ChatState {
+    /// provider id -> in-flight stream count
+    pub(in crate::commands) inflight: Arc<Mutex<HashMap<String, u32>>>,
+    /// channel -> join handle of the running stream task
+    pub(in crate::commands) cancels: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    pub(in crate::commands) approvals: Arc<Mutex<ApprovalMap>>,
+    /// channel -> argv keys the user chose "always allow" for. Exact-match
+    /// only: a different argv (even one flag apart) asks again.
+    pub(in crate::commands) allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// conversation -> action classes the user chose "always allow" for
+    /// (Phase 3a). Class-level grants (a write that may proceed without
+    /// re-asking), distinct from the exact-argv command set above.
+    pub(in crate::commands) allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
+    /// Monotonic source of approval ids.
+    pub(in crate::commands) approval_ids: Arc<AtomicU64>,
+}
+
+/// Stable identity of an argv for the "always allow" set: the JSON array
+/// string, so no argv content can forge another command's identity.
+fn argv_key(argv: &[String]) -> String {
+    serde_json::to_string(argv).unwrap_or_else(|_| argv.join("\u{1f}"))
+}
+
+/// Releases the in-flight governor slot when dropped.
+///
+/// Drop — not sequential code — is the only reliable release point: when
+/// `chat_cancel` aborts the task, the future is dropped at its current await
+/// point and any code after the stream would never run (that leaked a slot
+/// per cancel until restart).
+struct SlotGuard {
+    inflight: Arc<Mutex<HashMap<String, u32>>>,
+    provider_id: String,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.inflight.lock()
+            && let Some(used) = map.get_mut(&self.provider_id)
+        {
+            *used = used.saturating_sub(1);
+        }
+    }
+}
+
+/// Slot capacity report for the status strip.
+#[derive(serde::Serialize)]
+pub struct ChatStatus {
+    /// Configured/detected parallel slots, if any.
+    pub slots_total: Option<u32>,
+    /// Our in-flight streams for this provider right now.
+    pub inflight: u32,
+    /// Governor cap: 75% of slots (min 1), or None when unlimited.
+    pub governor_cap: Option<u32>,
+}
+
+/// Governor cap for a capacity: 75%, at least 1 when capacity is known.
+pub fn governor_cap(slots_total: Option<u32>) -> Option<u32> {
+    slots_total.map(|total| ((total as f64) * 0.75).floor().max(1.0) as u32)
+}
+
+/// One-line outcome for a tool-result event (UI log, not the model feed).
+pub(crate) fn short_detail(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let one_line = text.replace('\n', " ");
+    if one_line.chars().count() <= MAX_CHARS {
+        return one_line;
+    }
+    let mut capped: String = one_line.chars().take(MAX_CHARS).collect();
+    capped.push('…');
+    capped
+}
+
+/// The shared approval machinery, bundled so the helper stays under the
+/// argument-count lint.
+struct ApprovalCtx {
+    approvals: Arc<Mutex<ApprovalMap>>,
+    allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
+    approval_ids: Arc<AtomicU64>,
+    /// Registry + task so the parked card shows up in the follow view, and
+    /// the app handle to push the snapshot with.
+    app: tauri::AppHandle,
+    agents: AgentState,
+    task_id: String,
+}
+
+/// Everything one turn needs beyond the provider config and messages. Built
+/// by the IPC front door (chat.rs) or, later, by a workflow runner.
+pub struct TurnRequest {
+    pub config: ProviderConfig,
+    pub messages: Vec<ChatMessage>,
+    pub rules: Option<ChatRulesRequest>,
+    pub workspace_root: Option<String>,
+    pub skill_names: Option<Vec<String>>,
+    pub web_tools: Option<bool>,
+    pub exec_tools: Option<bool>,
+    /// The conversation id the "always allow" set is keyed by.
+    pub exec_scope: Option<String>,
+}
+
+/// Starts one turn: books the governor slot, registers the follow-view task
+/// and spawns the cancellable runner (registered in `state.cancels` under
+/// `channel`). The front door validates attachments BEFORE calling; nothing
+/// else is validated here.
+///
+/// Caller contract: the task id IS the channel; both share one identity for
+/// the registry, the cancel map and the approval-id prefix.
+pub fn start_turn(
+    app: tauri::AppHandle,
+    state: &ChatState,
+    agents: AgentState,
+    channel: String,
+    req: TurnRequest,
+) -> Result<(), String> {
+    let TurnRequest {
+        config,
+        messages,
+        rules,
+        workspace_root,
+        skill_names,
+        web_tools,
+        exec_tools,
+        exec_scope,
+    } = req;
+    let inflight = state.inflight.clone();
+    let cancels = state.cancels.clone();
+    let cancels_for_task = cancels.clone();
+    let approvals = state.approvals.clone();
+    let allowed = state.allowed.clone();
+    let allowed_classes = state.allowed_classes.clone();
+    let approval_ids = state.approval_ids.clone();
+
+    // Governor: reject (with a clear message) when we already use our share.
+    let cap = governor_cap(config.slots_total);
+    {
+        let mut map = inflight
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let used = map.get(&config.id).copied().unwrap_or(0);
+        if let Some(cap) = cap
+            && used >= cap
+        {
+            return Err(format!(
+                "provider busy: {used}/{} slots in use, governor cap {cap} (75% of configured slots)",
+                config.slots_total.unwrap_or(0)
+            ));
+        }
+        *map.entry(config.id.clone()).or_insert(0) += 1;
+    }
+
+    let provider_id = config.id.clone();
+    let emit_channel = format!("chat://{channel}");
+    let app_for_task = app.clone();
+    let guard_provider = config.id.clone();
+    let channel_for_map = channel.clone();
+    let approvals_for_exit = approvals.clone();
+    // Cloned OUTSIDE the task: the insert below still needs `channel`, and
+    // the async-move block would otherwise capture it by move.
+    let channel_for_approval = channel.clone();
+    // The "always allow" set is keyed by CONVERSATION (exec_scope), not by
+    // the per-send stream channel: a channel is a fresh UUID per send, so
+    // keying on it would only suppress prompts within one turn. Falls back
+    // to the channel when the caller sends no scope.
+    let allow_key_for_task = exec_scope.unwrap_or_else(|| channel.clone());
+    let instructions = config.instructions.clone();
+    // Follow-view task (Phase 3b): one entry per turn, closed by Done,
+    // Failed or a stop; the id IS the stream channel.
+    agents.register(
+        &app,
+        AgentTask {
+            id: channel.clone(),
+            parent: None,
+            conversation: Some(allow_key_for_task.clone()),
+            kind: "chat".to_string(),
+            label: config.model.clone(),
+            status: TaskStatus::Running,
+            detail: "starting".to_string(),
+            cancel_channel: Some(channel.clone()),
+            started_ms: agents::now_ms(),
+            tools: Vec::new(),
+        },
+    );
+    let handle = tokio::spawn(async move {
+        // The guard releases the slot on every exit path, including abort:
+        // a dropped future runs Drop, not the code after the await (blocker 1).
+        let _slot = SlotGuard {
+            inflight: inflight.clone(),
+            provider_id: guard_provider,
+        };
+        // The inner async block moves `agents`; the failure hook below still
+        // needs a handle after it returns.
+        let agents_outcome = agents.clone();
+        // Pinned: the failure hook below borrows `message` for the registry
+        // detail, and an unannotated error type would infer as `str` through
+        // that coercion before ChatEvent::Failed pins it to String.
+        let result: Result<(), String> = async {
+            // Key read first: a turn about to fail for a
+            // missing key must not pay the rules' file I/O (reads plus
+            // canonicalisation) before failing. Both steps are inside the
+            // cancellable task, so their order is free.
+            let api_key = keys::read_secret(&app_for_task, &provider_id).await?;
+            // Rules assembly runs INSIDE the task: before
+            // the cancellable handle was registered, a Stop click during the
+            // file I/O could not abort the turn at all — the stream would run
+            // to completion behind a finalized UI. With the assembly here, an
+            // abort drops the turn's future promptly: no events, slot released
+            // via the guard. Note the blocking read itself is NOT cancellable
+            // (spawn_blocking runs to completion); it only ties up a pool
+            // thread, never the turn. A failure becomes a `failed` event like
+            // any other stream error.
+            let rules_text = match rules {
+                Some(req) => {
+                    let app_for_load = app_for_task.clone();
+                    let root = req.project_root;
+                    let enabled = req.enabled;
+                    let report = tokio::task::spawn_blocking(move || {
+                        rules::load_and_assemble(
+                            &app_for_load,
+                            root.as_deref(),
+                            instructions.as_deref(),
+                            &enabled,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("rules load task failed: {e}"))??;
+                    (!report.text.is_empty()).then_some(report.text)
+                }
+                None => None,
+            };
+            // Skills (Phase 1c): only the documents the user invoked with
+            // /name join the system section, assembled inside the cancellable
+            // task like the rules. Strictly best-effort: a corrupt registry or
+            // a broken source degrades to "no skills" (warn + empty), never a
+            // failed turn — skills are an add-on, the conversation must not
+            // depend on them. No names, no scan: the common turn costs nothing.
+            let skill_names = skill_names.unwrap_or_default();
+            let skills_text = if skill_names.is_empty() {
+                String::new()
+            } else {
+                match tokio::task::spawn_blocking({
+                    let app_for_skills = app_for_task.clone();
+                    move || skills::assemble_for_names(&app_for_skills, &skill_names)
+                })
+                .await
+                {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(e)) => {
+                        log::warn!("skills: skipping skill injection: {e}");
+                        String::new()
+                    }
+                    Err(e) => {
+                        log::warn!("skills: skill assembly task failed: {e}");
+                        String::new()
+                    }
+                }
+            };
+            // Rules first, skills after — one system section for every
+            // provider, delivered through each one's normal system placement.
+            let system = match (rules_text, skills_text.is_empty()) {
+                (Some(rules), true) => Some(rules),
+                (None, false) => Some(skills_text),
+                (Some(rules), false) => Some(format!("{rules}\n\n{skills_text}")),
+                (None, true) => None,
+            };
+            // Tool loop: the model may request workspace file tools (an open
+            // workspace) and/or web tools (the conversation's web flag); each
+            // round's results are fed back until it answers in plain text (or
+            // the round bound hits). `Done` is emitted HERE, once per turn —
+            // not per round — so the frontend finalizes only when the whole
+            // turn (including tool rounds) is complete.
+            let file_tools_on = workspace_root.is_some();
+            let web_tools_on = web_tools.unwrap_or(false);
+            // run_command works with OR without an open workspace: cwd is the
+            // opened workspace root when there is one, else the user's home.
+            // A wider root than the workspace is still explicitly approved —
+            // the approval card shows the exact cwd on every command.
+            let exec_tools_on = exec_tools.unwrap_or(false);
+            let exec_cwd = workspace_root
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                });
+            let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on)
+                && matches!(
+                    config.kind,
+                    providers::ProviderKind::OpenAiCompat
+                        | providers::ProviderKind::Anthropic
+                        | providers::ProviderKind::Gemini
+                );
+            let emit = |event: ChatEvent| {
+                let _ = app_for_task.emit(&emit_channel, &event);
+            };
+            let root = workspace_root
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default();
+            let approval_ctx = ApprovalCtx {
+                approvals: approvals.clone(),
+                allowed: allowed.clone(),
+                allowed_classes: allowed_classes.clone(),
+                approval_ids: approval_ids.clone(),
+                app: app_for_task.clone(),
+                agents: agents.clone(),
+                task_id: channel_for_approval.clone(),
+            };
+            let mut history = messages;
+            // Assigned on every loop iteration before any exit reads it.
+            let mut usage;
+            let mut rounds = 0u32;
+            loop {
+                let mut specs = Vec::new();
+                if file_tools_on {
+                    specs.extend(file_tools::tool_specs());
+                    specs.extend(search::tool_specs());
+                }
+                if web_tools_on {
+                    specs.extend(web::tool_specs());
+                }
+                if exec_tools_on {
+                    specs.extend(exec::tool_specs());
+                }
+                let specs = (!specs.is_empty()).then_some(specs);
+                let outcome = providers::stream_chat(
+                    &config,
+                    api_key.as_deref(),
+                    &history,
+                    system.as_deref(),
+                    specs.as_deref(),
+                    &emit,
+                )
+                .await?;
+                usage = outcome.usage;
+                if outcome.tool_calls.is_empty() {
+                    break;
+                }
+                if !tools_enabled || rounds >= MAX_TOOL_ROUNDS {
+                    // The turn ends with calls still unrun: announce each one
+                    // AND close it as failed, so the bubble shows what the
+                    // model asked for instead of a silent freeze.
+                    let detail = if tools_enabled {
+                        format!("the tool loop stopped: round limit of {MAX_TOOL_ROUNDS} reached")
+                    } else {
+                        "the tool loop is off for this turn".to_string()
+                    };
+                    for call in &outcome.tool_calls {
+                        emit(ChatEvent::ToolCall {
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        });
+                        emit(ChatEvent::ToolResult {
+                            name: call.name.clone(),
+                            ok: false,
+                            detail: detail.clone(),
+                        });
+                        // The follow view must show the same tool list the
+                        // bubble does: unrun calls land in the log, closed
+                        // as failed.
+                        agents.update(&app_for_task, &channel_for_approval, |t| {
+                            let target = agents::tool_target(&call.arguments);
+                            t.detail = detail.clone();
+                            t.tools.push(TaskTool {
+                                name: call.name.clone(),
+                                target,
+                                ok: Some(false),
+                            });
+                        });
+                    }
+                    break;
+                }
+                rounds += 1;
+                history.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: String::new(),
+                    tool_calls: Some(outcome.tool_calls.clone()),
+                    tool_call_id: None,
+                    attachments: None,
+                });
+                for call in &outcome.tool_calls {
+                    emit(ChatEvent::ToolCall {
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                    });
+                    agents.update(&app_for_task, &channel_for_approval, |t| {
+                        let target = agents::tool_target(&call.arguments);
+                        t.detail = target.clone();
+                        t.tools.push(TaskTool {
+                            name: call.name.clone(),
+                            target,
+                            ok: None,
+                        });
+                    });
+                    // Each branch is gated on the SAME flag that decided the
+                    // tool specs, so a hallucinated call can never reach a
+                    // tool whose surface is off this turn: a model asking for
+                    // web_fetch on a web-tools-off turn — or read_file on a
+                    // workspace-less turn — hits the unknown-tool error
+                    // instead of running. Without that gate a file call would
+                    // resolve against the empty default root (the process CWD)
+                    // and could write outside any opened folder.
+                    let result = if web_tools_on
+                        && matches!(call.name.as_str(), "web_search" | "web_fetch")
+                    {
+                        web::execute(&call.name, &call.arguments).await
+                    } else if exec_tools_on && call.name == "run_command" {
+                        run_command_approved(
+                            &call.arguments,
+                            &exec_cwd,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
+                    } else if file_tools_on && call.name == "write_file" {
+                        // Phase 3a: writes ask the user (class-level allow),
+                        // unlike the read-only file tools and search.
+                        write_file_approved(
+                            &call.arguments,
+                            &root,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
+                    } else if file_tools_on && call.name == "search" {
+                        // The walk and per-file reads can tie up a worker for
+                        // a second on a big workspace; keep them off the async
+                        // pool like the rules/skills loads above.
+                        let root_for_search = root.clone();
+                        let name = call.name.clone();
+                        let arguments = call.arguments.clone();
+                        tokio::task::spawn_blocking(move || {
+                            search::execute(&name, &arguments, &root_for_search)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("search task failed: {e}")))
+                    } else if file_tools_on {
+                        file_tools::execute(&call.name, &call.arguments, &root)
+                    } else {
+                        Err(format!("unknown tool: {}", call.name))
+                    };
+                    let (ok, detail) = match &result {
+                        Ok(text) => (true, short_detail(text)),
+                        Err(e) => (false, short_detail(e)),
+                    };
+                    agents.update(&app_for_task, &channel_for_approval, |t| {
+                        if let Some(tool) = t
+                            .tools
+                            .iter_mut()
+                            .rev()
+                            .find(|x| x.name == call.name && x.ok.is_none())
+                        {
+                            tool.ok = Some(ok);
+                        }
+                        t.detail = detail.clone();
+                    });
+                    emit(ChatEvent::ToolResult {
+                        name: call.name.clone(),
+                        ok,
+                        detail,
+                    });
+                    history.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: result.unwrap_or_else(|e| format!("error: {e}")),
+                        tool_calls: None,
+                        tool_call_id: Some(call.id.clone()),
+                        attachments: None,
+                    });
+                }
+            }
+            agents.update(&app_for_task, &channel_for_approval, |t| {
+                // Guarded: a Stop that landed just before this point must not
+                // be overwritten — abort() drops the future at the next await
+                // checkpoint, and there is none between the last tool result
+                // and here.
+                if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                    t.status = TaskStatus::Done;
+                }
+            });
+            emit(ChatEvent::Done { usage });
+            Ok(())
+        }
+        .await;
+
+        if let Err(message) = result {
+            agents_outcome.update(&app_for_task, &channel_for_approval, |t| {
+                // Same guard as the Done path: a concurrent stop owns the
+                // terminal state once it has written it.
+                if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                    t.status = TaskStatus::Failed;
+                    t.detail = short_detail(&message);
+                }
+            });
+            let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
+        }
+        // Remove our own handle so the map does not grow one entry per turn;
+        // chat_cancel removes it earlier when aborting. Any approval this turn
+        // left parked (task aborted while the card was open) goes with it —
+        // dropping the sender reads as "denied" on the loop side, but the map
+        // entry itself must not survive the turn.
+        if let Ok(mut map) = cancels_for_task.lock() {
+            map.remove(&channel_for_map);
+        }
+        if let Ok(mut map) = approvals_for_exit.lock() {
+            let prefix = format!("{channel_for_map}:");
+            map.retain(|id, _| !id.starts_with(&prefix));
+        }
+    });
+
+    // Register BEFORE returning: a Stop click between spawn and insert would
+    // otherwise find nothing to abort.
+    if let Ok(mut map) = cancels.lock() {
+        map.insert(channel, handle);
+    }
+    Ok(())
+}
+
+/// Aborts a running stream; the frontend shows the partial text as final.
+/// The follow view's Stop goes through the same path (agents.rs routes it
+/// here), so stop semantics cannot drift between the two entry points.
+pub fn cancel_turn(
+    app: &tauri::AppHandle,
+    state: &ChatState,
+    agents: &AgentState,
+    channel: &str,
+) -> Result<(), String> {
+    let handle = state
+        .cancels
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .remove(channel);
+    if let Some(handle) = handle {
+        handle.abort();
+        // The follow view must not keep a dead turn as "running" — but a
+        // task that already reached its terminal state keeps it: the handle
+        // is removed AFTER the Done/Failed write, so a stale Stop click
+        // landing in between must not erase the real outcome.
+        agents.update(app, channel, |t| {
+            if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                t.status = TaskStatus::Stopped;
+                t.detail = "stopped by the user".to_string();
+            }
+        });
+    }
+    // Parked approvals for this channel die with the turn.
+    if let Ok(mut map) = state.approvals.lock() {
+        let prefix = format!("{channel}:");
+        map.retain(|id, _| !id.starts_with(&prefix));
+    }
+    Ok(())
+}
+
+/// Parks the turn on a user approval card and waits for the decision. Returns
+/// `Err` when the user denies, the card times out, or the turn is cancelled
+/// (the dropped sender reads as "denied"). "Always" is recorded per class of
+/// grant: the exact argv for commands, the action class for writes.
+// The approval flow needs the card context, the allow-lists and the emit
+// closure side by side; splitting them would scatter one decision path.
+#[allow(clippy::too_many_arguments)]
+async fn await_approval(
+    class: ActionClass,
+    target: String,
+    argv: Vec<String>,
+    cwd: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    // + Sync: the emit closure only borrows Send+Sync captures (AppHandle +
+    // channel name), and tokio::spawn needs the whole future Send.
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<(), String> {
+    let preapproved = match class {
+        ActionClass::Command => ctx
+            .allowed
+            .lock()
+            .map(|m| {
+                let key = argv_key(&argv);
+                m.get(scope)
+                    .is_some_and(|list| list.iter().any(|a| a == &key))
+            })
+            .unwrap_or(false),
+        ActionClass::Write => ctx
+            .allowed_classes
+            .lock()
+            .map(|m| {
+                m.get(scope)
+                    .is_some_and(|list| list.contains(&ActionClass::Write))
+            })
+            .unwrap_or(false),
+    };
+    if preapproved {
+        return Ok(());
+    }
+    // The id keeps the CHANNEL prefix (not the scope): chat_cancel and the
+    // task-exit cleanup purge a turn's parked approvals by that prefix, and a
+    // scope (conversation id) must survive the turn.
+    let id = format!(
+        "{channel}:{}",
+        ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
+    );
+    let (tx, rx) = oneshot::channel();
+    ctx.approvals
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .insert(id.clone(), (argv.clone(), tx));
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        t.status = TaskStatus::WaitingApproval;
+        t.detail = target.clone();
+    });
+    emit(ChatEvent::ApprovalRequest {
+        id: id.clone(),
+        class,
+        target,
+        argv: argv.clone(),
+        cwd: cwd.display().to_string(),
+    });
+    let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(Ok(d)) => d,
+        // Timed out, or the turn was cancelled (sender dropped): deny.
+        _ => ApprovalDecision::Deny,
+    };
+    if let Ok(mut map) = ctx.approvals.lock() {
+        map.remove(&id);
+    }
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        if t.status == TaskStatus::WaitingApproval {
+            t.status = TaskStatus::Running;
+        }
+    });
+    match decision {
+        ApprovalDecision::Deny => {
+            let noun = match class {
+                ActionClass::Command => "command",
+                ActionClass::Write => "write",
+            };
+            Err(format!("the user denied this {noun}"))
+        }
+        ApprovalDecision::Allow => Ok(()),
+        ApprovalDecision::Always => {
+            match class {
+                ActionClass::Command => {
+                    let key = argv_key(&argv);
+                    if let Ok(mut map) = ctx.allowed.lock() {
+                        map.entry(scope.to_string()).or_default().push(key);
+                    }
+                }
+                ActionClass::Write => {
+                    if let Ok(mut map) = ctx.allowed_classes.lock() {
+                        map.entry(scope.to_string())
+                            .or_default()
+                            .push(ActionClass::Write);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// One run_command call: ask the user (unless this exact argv is already
+/// allowed for the conversation), then run it.
+async fn run_command_approved(
+    arguments: &str,
+    cwd: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let argv = exec::parse_argv(arguments)?;
+    let target = argv.join(" ");
+    await_approval(
+        ActionClass::Command,
+        target,
+        argv.clone(),
+        cwd,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
+    exec::run(&argv, cwd).await
+}
+
+/// One write_file call (Phase 3a): ask the user (unless writes are already
+/// allowed for this conversation), then write. Read-only file tools and
+/// search skip this entirely.
+async fn write_file_approved(
+    arguments: &str,
+    root: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
+    let target = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    await_approval(
+        ActionClass::Write,
+        target,
+        Vec::new(),
+        root,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
+    file_tools::execute("write_file", arguments, root)
+}

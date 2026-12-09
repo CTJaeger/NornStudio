@@ -603,16 +603,18 @@ Closes the per-provider tool-use loop; grounds the approval classes.
 ### 3b — Agent task layer + follow view (→ 0.21.0)
 Closes the status strip / "follow the agent" item as strip + click-to-open
 detail over ONE data source. The backbone 3c/3d run on.
-- [ ] Rust `commands/agents.rs` task registry (`AgentTask` with parent/status/
+- [x] Rust `commands/agents.rs` task registry (`AgentTask` with parent/status/
       detail) + the turn-runner extracted from `chat.rs` so workflows reuse the
       governor, approval parking and cancellation; `chat_stream` IPC unchanged
-- [ ] `agent://tasks` push events + `agent_tasks_snapshot` IPC for late attach
-- [ ] Frontend `stores/agents.svelte.ts`: the single task-tree store (workflow
+      (deviation: chat turns register server-side in the runner, not via local
+      frontend registration — same single-task-tree goal, less wire traffic)
+- [x] `agent://tasks` push events + `agent_tasks_snapshot` IPC for late attach
+- [x] Frontend `stores/agents.svelte.ts`: the single task-tree store (workflow
       tasks from events; chat turns via lightweight local registration around
       the existing send/close points — no rewrite of chat send)
-- [ ] Clickable strip segment in ChatView ("N running — label" + approval-wait)
+- [x] Clickable strip segment in ChatView ("N running — label" + approval-wait)
       and `ui.setActivity` so the app bar keeps the never-freeze signal
-- [ ] Detail view: `core.agents` module + `AgentsView.svelte` (main surface)
+- [x] Detail view: `core.agents` module + `AgentsView.svelte` (main surface)
       rendering the working tree conversation → task → step/tool with status,
       elapsed, live detail, tool log, per-task Stop
 

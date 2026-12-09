@@ -15,6 +15,7 @@ pub mod history;
 pub mod keys;
 pub mod lifecycle;
 pub mod rules;
+pub mod runner;
 pub mod scm;
 pub mod search;
 pub mod skills;
