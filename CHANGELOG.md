@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-09
+
+### Added
+
+- **Conversation checkpoints (rewind)** — every conversation keeps up to ten
+  snapshots in the config dir (atomic writes, bounded docs). A snapshot is
+  taken automatically before every auto-compaction and on demand via the
+  chat toolbar's Checkpoints popover, which lists timestamped rows with an
+  auto/manual chip and message count. Restore rewinds the conversation after
+  a confirm; the rewind is itself reversible (the current history is
+  snapshotted first) and refused while a turn is running.
+- **Per-conversation memory doc** — the toolbar's Memory button opens a
+  markdown doc for the active conversation in the code editor; the doc is
+  created empty on demand (on by default, zero cost until written). The
+  runner injects it into chat turns' system section after rules and skills,
+  capped at 16 KiB with a visible truncation note, best-effort like skills.
+
 ## [0.23.0] - 2026-12-09
 
 ### Added
