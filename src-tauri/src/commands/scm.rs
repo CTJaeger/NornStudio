@@ -59,7 +59,9 @@ pub struct GitPullResult {
 
 /// Opens the repository at `raw`, refusing bare repos (write ops need a
 /// workdir) and non-repos with the same wording as the status command.
-fn open_repo(raw: &str) -> Result<Repository, String> {
+/// `pub(crate)`: the Phase 3c review workflows open the repo once and diff
+/// many files against it instead of re-discovering per entry.
+pub(crate) fn open_repo(raw: &str) -> Result<Repository, String> {
     let path = validate_path(raw)?;
     let repo = Repository::discover(&path)
         .map_err(|_| format!("`{raw}` is not inside a git repository"))?;
@@ -80,7 +82,9 @@ fn rel_path(raw: &str) -> Result<PathBuf, String> {
     Ok(p.to_path_buf())
 }
 
-fn head_tree(repo: &Repository) -> Result<git2::Tree<'_>, String> {
+/// `pub(crate)`: same reason as [`open_repo`] — the HEAD tree is read once
+/// per review run, not once per changed file.
+pub(crate) fn head_tree(repo: &Repository) -> Result<git2::Tree<'_>, String> {
     repo.head()
         .map_err(|_| "the repository has no commits yet".to_string())?
         .peel_to_commit()
@@ -95,13 +99,24 @@ fn head_tree(repo: &Repository) -> Result<git2::Tree<'_>, String> {
 /// a blocking thread and cannot await the async command.
 pub(crate) fn diff_blocking(raw: &str, file: &str) -> Result<GitDiff, String> {
     let repo = open_repo(raw)?;
-    let rel = rel_path(file)?;
     let head = head_tree(&repo)?;
+    diff_one_blocking(&repo, &head, file)
+}
+
+/// Diffs one workdir-relative file against an already-open repo and HEAD
+/// tree. `pub(crate)`: callers that diff many files pay the repo open and
+/// the HEAD read once, not per file.
+pub(crate) fn diff_one_blocking(
+    repo: &Repository,
+    head: &git2::Tree<'_>,
+    file: &str,
+) -> Result<GitDiff, String> {
+    let rel = rel_path(file)?;
 
     let mut opts = DiffOptions::new();
     opts.pathspec(rel.to_string_lossy().as_ref());
     let diff = repo
-        .diff_tree_to_workdir_with_index(Some(&head), Some(&mut opts))
+        .diff_tree_to_workdir_with_index(Some(head), Some(&mut opts))
         .map_err(|e| format!("diffing failed: {e}"))?;
 
     let mut text = String::new();

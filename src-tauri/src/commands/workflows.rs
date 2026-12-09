@@ -159,59 +159,25 @@ fn assemble_material(root: &str, target: &ReviewTarget) -> Result<String, String
             if status.entries.is_empty() {
                 return Err("the worktree is clean — nothing to review".into());
             }
-            // Running counter: out.chars().count() per entry would rescan
-            // the whole material each time (quadratic-ish on big changes).
-            let mut used = 0usize;
-            for entry in &status.entries {
-                if used >= MAX_MATERIAL_CHARS {
-                    out.push_str("\n... material truncated: the change is larger than the review cap ...\n");
-                    break;
-                }
-                let body = if entry.status == "untracked" {
-                    // Untracked files have no HEAD side to diff against:
-                    // the whole new file IS the change. One unreadable new
-                    // file (permissions, deleted mid-review) must not kill
-                    // the whole run: mark it and move on.
-                    let abs = repo_join(&status, root, &entry.path);
-                    match read_capped(&abs) {
-                        Ok(text) => text,
-                        Err(e) => {
-                            log::warn!("review material: {e}");
-                            out.push_str(&format!(
-                                "=== file: {} (untracked, unreadable) ===\n",
-                                entry.path
-                            ));
-                            used += entry.path.chars().count();
-                            continue;
-                        }
+            // Open the repo and HEAD once for the whole material: per-entry
+            // diffing re-discovered the repository for every changed file
+            // (up to 2000 tree walks before the turn even started). An
+            // unopenable repo or HEAD degrades every tracked entry to a
+            // marker instead of killing the run.
+            match crate::commands::scm::open_repo(root) {
+                Ok(repo) => match crate::commands::scm::head_tree(&repo) {
+                    Ok(head) => {
+                        out.push_str(&collect_diff_material(&status, root, Some((&repo, &head))))
                     }
-                } else {
-                    // A diff that fails for one entry (a brand-new repo has
-                    // no HEAD at all) degrades like an unreadable untracked
-                    // file instead of killing the whole review.
-                    match crate::commands::scm::diff_blocking(root, &entry.path) {
-                        Ok(diff) if !diff.binary => diff.text,
-                        Ok(_) => String::new(),
-                        Err(e) => {
-                            log::warn!("review material: diff of {} failed: {e}", entry.path);
-                            out.push_str(&format!(
-                                "=== file: {} ({}, diff failed) ===\n",
-                                entry.path, entry.status
-                            ));
-                            used += entry.path.chars().count();
-                            continue;
-                        }
+                    Err(e) => {
+                        log::warn!("review material: reading HEAD failed: {e}");
+                        out.push_str(&collect_diff_material(&status, root, None));
                     }
-                };
-                if body.is_empty() {
-                    continue;
+                },
+                Err(e) => {
+                    log::warn!("review material: opening the repo failed: {e}");
+                    out.push_str(&collect_diff_material(&status, root, None));
                 }
-                out.push_str(&format!(
-                    "=== file: {} ({}) ===\n",
-                    entry.path, entry.status
-                ));
-                out.push_str(&cap_file(&body));
-                used += body.chars().count();
             }
             if status.truncated {
                 // The status command caps its entry list; say so instead of
@@ -222,6 +188,78 @@ fn assemble_material(root: &str, target: &ReviewTarget) -> Result<String, String
         other => return Err(format!("unknown target kind: {other}")),
     }
     Ok(out)
+}
+
+/// The entry loop of the "diff" target: one material body per changed
+/// entry with degrade markers, under the running `used` counter (an
+/// out.chars().count() per entry would rescan the whole material each
+/// time). `ctx` carries the once-opened repo + HEAD; `None` marks every
+/// tracked entry as diff-failed instead of aborting the review.
+fn collect_diff_material(
+    status: &crate::commands::git::GitStatus,
+    root: &str,
+    ctx: Option<(&git2::Repository, &git2::Tree<'_>)>,
+) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for entry in &status.entries {
+        if used >= MAX_MATERIAL_CHARS {
+            out.push_str("\n... material truncated: the change is larger than the review cap ...\n");
+            break;
+        }
+        let body = if entry.status == "untracked" {
+            // Untracked files have no HEAD side to diff against:
+            // the whole new file IS the change. One unreadable new
+            // file (permissions, deleted mid-review) must not kill
+            // the whole run: mark it and move on.
+            let abs = repo_join(status, root, &entry.path);
+            match read_capped(&abs) {
+                Ok(text) => text,
+                Err(e) => {
+                    log::warn!("review material: {e}");
+                    out.push_str(&format!(
+                        "=== file: {} (untracked, unreadable) ===\n",
+                        entry.path
+                    ));
+                    used += entry.path.chars().count();
+                    continue;
+                }
+            }
+        } else {
+            // A diff that fails for one entry (a brand-new repo has
+            // no HEAD at all) degrades like an unreadable untracked
+            // file instead of killing the whole review.
+            let res = match ctx {
+                Some((repo, head)) => {
+                    crate::commands::scm::diff_one_blocking(repo, head, &entry.path)
+                }
+                None => Err("the repository or HEAD could not be opened".to_string()),
+            };
+            match res {
+                Ok(diff) if !diff.binary => diff.text,
+                Ok(_) => String::new(),
+                Err(e) => {
+                    log::warn!("review material: diff of {} failed: {e}", entry.path);
+                    out.push_str(&format!(
+                        "=== file: {} ({}, diff failed) ===\n",
+                        entry.path, entry.status
+                    ));
+                    used += entry.path.chars().count();
+                    continue;
+                }
+            }
+        };
+        if body.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "=== file: {} ({}) ===\n",
+            entry.path, entry.status
+        ));
+        out.push_str(&cap_file(&body));
+        used += body.chars().count();
+    }
+    out
 }
 
 fn repo_join(status: &crate::commands::git::GitStatus, root: &str, rel: &str) -> String {
