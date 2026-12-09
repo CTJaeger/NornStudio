@@ -577,6 +577,16 @@ pub fn start_turn(
                 // and here.
                 if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
                     t.status = TaskStatus::Done;
+                    // A turn that made no tool calls and reported no findings
+                    // would otherwise keep its initial "starting" detail
+                    // forever, which reads as "still running" on closed cards.
+                    if t.detail == "starting" {
+                        t.detail = if report_finding && t.findings.is_empty() {
+                            "verdict written, no findings".to_string()
+                        } else {
+                            "completed".to_string()
+                        };
+                    }
                 }
             });
             emit(ChatEvent::Done { usage });
