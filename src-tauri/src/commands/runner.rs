@@ -326,8 +326,13 @@ pub fn start_turn(
                 }
             };
             // Memory (Phase 3e): chat turns carry the conversation's memory
-            // doc. Best-effort like skills — the load itself warns and skips.
-            let memory_text = if kind_for_mem == "chat" {
+            // doc. The doc only exists once the user opened the editor, so the
+            // common turn early-outs on a stat instead of a blocking-pool
+            // hop; when it does exist, the load is best-effort like skills —
+            // the load itself warns and skips.
+            let memory_text = if kind_for_mem == "chat"
+                && crate::commands::memory::doc_exists(&app_for_task, exec_scope_for_mem.as_deref())
+            {
                 let app_for_mem = app_for_task.clone();
                 let scope = exec_scope_for_mem.clone();
                 tokio::task::spawn_blocking(move || {

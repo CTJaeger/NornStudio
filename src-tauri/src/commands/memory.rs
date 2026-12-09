@@ -6,6 +6,7 @@
 //! by default and empty until written, so cost is zero until someone fills
 //! it in.
 
+use std::io::Read as _;
 use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager as _};
@@ -47,6 +48,20 @@ pub async fn memory_path(app: AppHandle, conversation_id: String) -> Result<Stri
     .map_err(|e| e.to_string())?
 }
 
+/// Cheap existence check for the runner's early-out: the common chat turn has
+/// no memory doc (it is created on first editor open), so the turn should not
+/// pay a blocking-pool hop for a stat. Microseconds against a multi-second
+/// turn.
+pub fn doc_exists(app: &AppHandle, conversation_id: Option<&str>) -> bool {
+    let Some(id) = conversation_id else {
+        return false;
+    };
+    match memory_file(app, id) {
+        Ok(p) => p.exists(),
+        Err(_) => false,
+    }
+}
+
 /// The injection text for one chat turn: `None` when there is no doc, it is
 /// empty, or reading it failed (a failure warns and skips — memory is an
 /// add-on, the conversation must not pay for it).
@@ -56,13 +71,23 @@ pub fn load_for_turn(app: &AppHandle, conversation_id: Option<&str>) -> Option<S
         Ok(p) => p,
         Err(_) => return None,
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    // Bounded read: the cap exists because docs can grow past it, so the
+    // per-turn read must not allocate the whole file. The window is the cap
+    // plus the truncation marker plus a margin; anything bigger gets cut.
+    let mut file = match std::fs::File::open(&path) {
+        Ok(f) => f,
         Err(e) => {
             log::warn!("memory: cannot read {}: {e}", path.display());
             return None;
         }
     };
+    let mut buf = Vec::new();
+    let mut limited = (&mut file).take((MEMORY_INJECT_CAP + 64) as u64);
+    if limited.read_to_end(&mut buf).is_err() {
+        log::warn!("memory: cannot read {}", path.display());
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
     if text.trim().is_empty() {
         return None;
     }
