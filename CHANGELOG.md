@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-09
+
+### Added
+
+- **Chat attachments** — a turn can carry images, PDFs and text files: paste a
+  screenshot (Ctrl/Cmd+V), use the composer's attach or screenshot buttons, or
+  drag files onto the window. Images downscale to a quota-safe JPEG (≤1024 px)
+  with a small chip thumbnail; sent attachments render as thumbnail chips.
+- **Vision capability gating** — a static table (mirrored frontend/Rust) plus a
+  per-provider override decides which models accept images; an unsupported model
+  refuses the attach with a visible reason instead of a silent drop or a 500.
+
 ## [0.18.0] - 2026-12-08
 
 ### Added

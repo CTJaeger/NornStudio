@@ -386,7 +386,7 @@ Pipeline:
       message text
 - [x] i18n en/de; gates green; tests: per-provider wire fixtures, cap and mime
       refusals, persistence round-trip
-- [ ] Version bump for the phase (deferred until after the smoke test)
+- [x] Version bump for the phase (0.19.0)
 
 Live test target: the gx10 llama.cpp qwen4 vision model (paste a screenshot,
 the turn describes it); unsupported-model notice on a text-only model.
