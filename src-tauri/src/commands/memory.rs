@@ -1,0 +1,101 @@
+//! Per-conversation memory documents (Phase 3e). One markdown file per
+//! conversation in the config dir: the code editor opens and saves it through
+//! the normal file flow (`memory_path` hands the editor the real path), while
+//! the runner injects it into chat turns' system section — best-effort, like
+//! skills: a read error warns and skips, never fails the turn. The doc is on
+//! by default and empty until written, so cost is zero until someone fills
+//! it in.
+
+use std::path::PathBuf;
+
+use tauri::{AppHandle, Manager as _};
+
+use super::checkpoints::validate_entity_id;
+
+/// Injection cap: the memory rides in every chat turn's system section, so a
+/// runaway doc must not eat the context window. Cuts are visible.
+const MEMORY_INJECT_CAP: usize = 16 * 1024;
+
+fn memory_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    validate_entity_id(id)?;
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("cannot resolve config dir: {e}"))?;
+    Ok(dir.join("memory").join(format!("{id}.md")))
+}
+
+/// The editor path of a conversation's memory doc. The file is created empty
+/// on demand so the editor can open it like any other file; an empty doc
+/// injects nothing.
+#[tauri::command]
+pub async fn memory_path(app: AppHandle, conversation_id: String) -> Result<String, String> {
+    let id = conversation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = memory_file(&app, &id)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create memory dir: {e}"))?;
+        }
+        if !path.exists() {
+            std::fs::write(&path, "")
+                .map_err(|e| format!("cannot create memory doc: {e}"))?;
+        }
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The injection text for one chat turn: `None` when there is no doc, it is
+/// empty, or reading it failed (a failure warns and skips — memory is an
+/// add-on, the conversation must not pay for it).
+pub fn load_for_turn(app: &AppHandle, conversation_id: Option<&str>) -> Option<String> {
+    let id = conversation_id?;
+    let path = match memory_file(app, id) {
+        Ok(p) => p,
+        Err(_) => return None,
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("memory: cannot read {}: {e}", path.display());
+            return None;
+        }
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Conversation memory (user-curated, keep in mind for this conversation):\n{}",
+        cap_for_injection(&text)
+    ))
+}
+
+/// Capped copy of a memory doc for the system section; the cut is visible.
+fn cap_for_injection(text: &str) -> String {
+    let mut injected: String = text.chars().take(MEMORY_INJECT_CAP).collect();
+    if text.len() > MEMORY_INJECT_CAP {
+        injected.push_str("\n\n[memory truncated at the injection cap]");
+    }
+    injected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_cuts_runaway_docs_and_marks_the_cut() {
+        let long = "x".repeat(MEMORY_INJECT_CAP + 500);
+        let injected = cap_for_injection(&long);
+        let marker = "\n\n[memory truncated at the injection cap]";
+        assert!(injected.ends_with(marker));
+        assert_eq!(injected.chars().count(), MEMORY_INJECT_CAP + marker.chars().count());
+    }
+
+    #[test]
+    fn short_docs_pass_through_untouched() {
+        assert_eq!(cap_for_injection("keep this"), "keep this");
+    }
+}

@@ -187,6 +187,10 @@ pub fn start_turn(
         label,
         report_finding,
     } = req;
+    // Kept for the memory injection further down: both are moved into the
+    // task registration below.
+    let exec_scope_for_mem = exec_scope.clone();
+    let kind_for_mem = kind.clone();
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
     let cancels_for_task = cancels.clone();
@@ -321,13 +325,36 @@ pub fn start_turn(
                     }
                 }
             };
-            // Rules first, skills after — one system section for every
-            // provider, delivered through each one's normal system placement.
-            let system = match (rules_text, skills_text.is_empty()) {
-                (Some(rules), true) => Some(rules),
-                (None, false) => Some(skills_text),
-                (Some(rules), false) => Some(format!("{rules}\n\n{skills_text}")),
-                (None, true) => None,
+            // Memory (Phase 3e): chat turns carry the conversation's memory
+            // doc. Best-effort like skills — the load itself warns and skips.
+            let memory_text = if kind_for_mem == "chat" {
+                let app_for_mem = app_for_task.clone();
+                let scope = exec_scope_for_mem.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::commands::memory::load_for_turn(&app_for_mem, scope.as_deref())
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            // Rules first, skills after, memory last — one system section for
+            // every provider, delivered through each one's normal placement.
+            let mut system_parts: Vec<String> = Vec::new();
+            if let Some(rules) = rules_text {
+                system_parts.push(rules);
+            }
+            if !skills_text.is_empty() {
+                system_parts.push(skills_text);
+            }
+            if let Some(memory) = memory_text {
+                system_parts.push(memory);
+            }
+            let system = if system_parts.is_empty() {
+                None
+            } else {
+                Some(system_parts.join("\n\n"))
             };
             // Tool loop: the model may request workspace file tools (an open
             // workspace) and/or web tools (the conversation's web flag); each

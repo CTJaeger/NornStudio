@@ -460,6 +460,49 @@ export function auditStart(args: {
 	});
 }
 
+/** One rewind point (metadata only; the messages cross the wire solely on
+ *  checkpointRead for the restore path). */
+export interface CheckpointInfo {
+	id: string;
+	at_ms: number;
+	auto: boolean;
+	message_count: number;
+}
+
+export function checkpointList(conversationId: string): Promise<CheckpointInfo[]> {
+	return invoke<CheckpointInfo[]>('checkpoint_list', { conversationId });
+}
+
+/** Stores the conversation's persisted message view (binary payloads
+ *  already stripped by the store) as one bounded, atomic snapshot. */
+export function checkpointCreate(args: {
+	conversationId: string;
+	id: string;
+	auto: boolean;
+	messages: unknown;
+}): Promise<CheckpointInfo> {
+	return invoke<CheckpointInfo>('checkpoint_create', {
+		conversationId: args.conversationId,
+		id: args.id,
+		auto: args.auto,
+		messages: args.messages
+	});
+}
+
+export function checkpointDelete(conversationId: string, id: string): Promise<void> {
+	return invoke<void>('checkpoint_delete', { conversationId, id });
+}
+
+export function checkpointRead(conversationId: string, id: string): Promise<unknown> {
+	return invoke<unknown>('checkpoint_read', { conversationId, id });
+}
+
+/** The code-editor path of a conversation's memory doc (created empty on
+ *  demand; the runner injects it into chat turns' system section). */
+export function memoryPath(conversationId: string): Promise<string> {
+	return invoke<string>('memory_path', { conversationId });
+}
+
 /** Late attach / mount: the current task tree. */
 export function agentTasksSnapshot(): Promise<AgentTask[]> {
 	return invoke<AgentTask[]>('agent_tasks_snapshot');

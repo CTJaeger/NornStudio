@@ -676,10 +676,25 @@ review agents as an optional chained stage.
 - [x] i18n en/de; gates + cargo/npm audit + review passes before commit
 
 ### 3e — Conversation memory + rewind (→ 0.24.0)
-- [ ] `commands/checkpoints.rs`: per-conversation snapshots in the config dir
-      (atomic, bounded, auto before compaction + manual) with a restore path
-- [ ] `commands/memory.rs`: per-conversation memory doc injected into the
-      system section; manual edit via the code editor in v1
+- [x] `commands/checkpoints.rs`: per-conversation snapshots in the config dir
+      (`<config>/checkpoints/<conversation-id>.json`), one bounded document per
+      conversation holding the newest 10 snapshots; atomic temp+rename writes;
+      each snapshot stores the full serialized message list (mirroring the
+      localStorage view) with a timestamp and an auto/manual flag
+- [x] Checkpoint IPC: list / create / delete; restore is frontend-side — the
+      popover offers Restore after a confirm, and the frontend takes a safety
+      snapshot of the current state first so a restore is itself reversible
+- [x] Auto snapshot before every auto-compaction turn (the frontend fires
+      `create(auto)` at the start of the compact mode) + manual "Snapshot now"
+- [x] Checkpoints popover in the conversation toolbar: timestamped rows with
+      auto/manual chip, message count, Restore and Delete
+- [x] `commands/memory.rs`: per-conversation doc at `<config>/memory/
+      <conversation-id>.md`; `memory_path` IPC hands the real path to the code
+      editor (normal open/edit/save flow, on by default, empty until written);
+      the runner injects it into the system section for chat turns only, after
+      rules and skills, capped at 16 KiB with a visible truncation note,
+      best-effort (a read error warns and skips, never fails the turn)
+- [x] i18n en/de for the popover and memory button; version bump 0.24.0
 
 Deferred (not on this checklist): chat-agent git tools (`run_command` covers
 git), reading GitHub-Actions results, a model-managed memory tool, chat-composer

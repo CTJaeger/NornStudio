@@ -24,7 +24,9 @@ import {
 	openExternalUrl,
 	readImageFile,
 	clipboardReadImage,
+	memoryPath,
 	type Attachment,
+	type CheckpointInfo,
 	type RulesEnabled
 } from '../ipc';
 import { attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
@@ -83,6 +85,72 @@ $effect(() => {
 
 let showProviders = $state(false);
 let input = $state('');
+
+/** Checkpoints popover (Phase 3e): the active conversation's rewind points.
+ *  Restore asks a second click to confirm — it rewrites the open history,
+ *  even though the store snapshots first. */
+let showCheckpoints = $state(false);
+let checkpoints = $state<CheckpointInfo[]>([]);
+let confirmRestoreId = $state<string | null>(null);
+
+async function refreshCheckpoints(): Promise<void> {
+	const id = chat.active?.id;
+	if (!id) {
+		checkpoints = [];
+		return;
+	}
+	checkpoints = await chat.checkpointsFor(id);
+}
+
+function toggleCheckpoints(): void {
+	showCheckpoints = !showCheckpoints;
+	confirmRestoreId = null;
+	if (showCheckpoints) void refreshCheckpoints();
+}
+
+async function snapshotNow(): Promise<void> {
+	const conv = chat.active;
+	if (!conv) return;
+	await chat.snapshot(conv, false);
+	void refreshCheckpoints();
+}
+
+async function restoreCheckpointRow(id: string): Promise<void> {
+	if (confirmRestoreId !== id) {
+		confirmRestoreId = id;
+		return;
+	}
+	confirmRestoreId = null;
+	const convId = chat.active?.id;
+	if (!convId) return;
+	if (await chat.restoreCheckpoint(convId, id)) void refreshCheckpoints();
+}
+
+async function deleteCheckpointRow(id: string): Promise<void> {
+	const convId = chat.active?.id;
+	if (!convId) return;
+	if (await chat.deleteCheckpoint(convId, id)) void refreshCheckpoints();
+}
+
+/** Opens the conversation's memory doc in the code editor; the doc is a real
+ *  file in the config dir, so the normal open/save flow applies. */
+async function openMemory(): Promise<void> {
+	const id = chat.active?.id;
+	if (!id) return;
+	try {
+		const path = await memoryPath(id);
+		await ui.openFile(path);
+	} catch (err) {
+		chat.error = `${t('chat.memoryFailed')}: ${String(err)}`;
+	}
+}
+
+$effect(() => {
+	// A conversation switch invalidates an open popover's list.
+	void chat.activeId;
+	showCheckpoints = false;
+	confirmRestoreId = null;
+});
 /** Textarea element for the auto-grow effect below. */
 let taEl = $state<HTMLTextAreaElement | null>(null);
 
@@ -596,9 +664,47 @@ function newChat(): void {
 			</span>
 		{/if}
 		<span class="spacer"></span>
+		{#if chat.active}
+			<button onclick={openMemory}>{t('chat.memory')}</button>
+			<button class={showCheckpoints ? 'on' : ''} onclick={toggleCheckpoints}>
+				{t('chat.checkpoints')}
+			</button>
+		{/if}
 		<button onclick={newChat}>{t('chat.newChat')}</button>
 		<button onclick={() => (showProviders = true)}>{t('chat.manage')}</button>
 	</header>
+
+	{#if showCheckpoints && chat.active}
+		<div class="cp-pop">
+			<div class="cp-head">
+				<span class="cp-title">{t('chat.checkpoints')}</span>
+				<button onclick={snapshotNow}>{t('chat.snapshotNow')}</button>
+			</div>
+			{#if checkpoints.length === 0}
+				<p class="cp-empty">{t('chat.noCheckpoints')}</p>
+			{/if}
+			{#each checkpoints as cp (cp.id)}
+				<div class="cp-row">
+					<span class="cp-when">
+						{new Date(cp.at_ms).toLocaleString()}
+					</span>
+					<span class="cp-chip" data-auto={cp.auto}>
+						{cp.auto ? t('chat.autoCp') : t('chat.manualCp')}
+					</span>
+					<span class="cp-count">{cp.message_count} {t('chat.cpMsgs')}</span>
+					<span class="cp-actions">
+						<button
+							class={confirmRestoreId === cp.id ? 'danger' : ''}
+							onclick={() => restoreCheckpointRow(cp.id)}
+						>
+							{confirmRestoreId === cp.id ? t('chat.restoreConfirm') : t('chat.restore')}
+						</button>
+						<button onclick={() => deleteCheckpointRow(cp.id)}>{t('chat.deleteCp')}</button>
+					</span>
+				</div>
+			{/each}
+		</div>
+	{/if}
 
 	{#if chat.providers.length === 0}
 		<div class="empty">
@@ -1147,6 +1253,8 @@ function newChat(): void {
 		flex-direction: column;
 		height: 100%;
 		min-height: 0;
+		/* Anchors the checkpoints popover. */
+		position: relative;
 	}
 	.bar {
 		display: flex;
@@ -1160,6 +1268,90 @@ function newChat(): void {
 		font-size: 12px;
 		color: var(--fg-muted);
 		white-space: nowrap;
+	}
+	/* Checkpoints popover (Phase 3e): anchored under the toolbar, over the
+	   message list; scrolls once the bounded snapshot list outgrows it. */
+	.cp-pop {
+		position: absolute;
+		top: 44px;
+		right: 12px;
+		z-index: 30;
+		width: 440px;
+		max-width: calc(100% - 24px);
+		max-height: 340px;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 10px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-panel);
+		box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+	}
+	.cp-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.cp-title {
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--fg-muted);
+	}
+	.cp-empty {
+		font-size: 12px;
+		color: var(--fg-muted);
+		margin: 4px 0;
+	}
+	.cp-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 8px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		font-size: 12px;
+	}
+	.cp-when {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.cp-chip {
+		font-size: 10px;
+		padding: 1px 6px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		color: var(--fg-muted);
+		white-space: nowrap;
+	}
+	.cp-chip[data-auto='true'] {
+		color: var(--accent);
+		border-color: var(--accent);
+	}
+	.cp-count {
+		color: var(--fg-muted);
+		white-space: nowrap;
+	}
+	.cp-actions {
+		display: flex;
+		gap: 6px;
+	}
+	.cp-actions button {
+		font-size: 11px;
+		padding: 2px 8px;
+	}
+	.cp-actions button.danger {
+		color: var(--fg-error);
+		border-color: var(--fg-error);
+	}
+	.bar button.on {
+		border-color: var(--accent);
+		color: var(--accent);
 	}
 	button {
 		background: var(--bg-hover);

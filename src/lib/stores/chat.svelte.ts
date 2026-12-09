@@ -18,6 +18,10 @@ import {
 	chatStatus,
 	chatStream,
 	chatToolDecision,
+	checkpointCreate,
+	checkpointDelete,
+	checkpointList,
+	checkpointRead,
 	connectSubscription,
 	keyDelete,
 	keyPresent,
@@ -31,6 +35,7 @@ import {
 	type ChatEvent,
 	type ChatMessage,
 	type ChatStatus,
+	type CheckpointInfo,
 	type KeyStatus,
 	type ProbeInfo,
 	type ProviderConfig,
@@ -1707,12 +1712,81 @@ class ChatStore {
 	 *  normal turn. `'success'` replaced the history; `'failed'` left it
 	 *  untouched (the caller proceeds with the original); `'cancelled'` means
 	 *  Stop won — the caller must abort the whole send. */
+	/** One snapshot of a conversation's current history. Returns null when it
+	 *  failed: the caller decides whether that is fatal (a restore's safety
+	 *  net) or merely visible (an automatic pre-compaction capture). */
+	async snapshot(conv: Conversation, auto: boolean): Promise<CheckpointInfo | null> {
+		try {
+			// The persisted view strips binary payloads, like localStorage, so a
+			// snapshot never carries session-only bytes.
+			const view = toPersistedConversations([conv])[0].messages;
+			return await checkpointCreate({
+				conversationId: conv.id,
+				id: newId(),
+				auto,
+				messages: view
+			});
+		} catch (err) {
+			this.error = `${t('chat.checkpointFailed')}: ${String(err)}`;
+			return null;
+		}
+	}
+
+	async checkpointsFor(conversationId: string): Promise<CheckpointInfo[]> {
+		try {
+			return await checkpointList(conversationId);
+		} catch {
+			return [];
+		}
+	}
+
+	async deleteCheckpoint(conversationId: string, id: string): Promise<boolean> {
+		try {
+			await checkpointDelete(conversationId, id);
+			return true;
+		} catch (err) {
+			this.error = `${t('chat.checkpointFailed')}: ${String(err)}`;
+			return false;
+		}
+	}
+
+	/** Rewinds a conversation to one of its checkpoints. The rewind is itself
+	 *  reversible: the current history is snapshotted first, and a failed
+	 *  safety snapshot aborts the restore instead of making it one-way. */
+	async restoreCheckpoint(conversationId: string, id: string): Promise<boolean> {
+		const conv = this.conversations.find((c) => c.id === conversationId);
+		if (!conv) return false;
+		if ((await this.snapshot(conv, true)) === null) return false;
+		let raw: unknown;
+		try {
+			raw = await checkpointRead(conversationId, id);
+		} catch (err) {
+			this.error = `${t('chat.checkpointFailed')}: ${String(err)}`;
+			return false;
+		}
+		if (!Array.isArray(raw)) return false;
+		const messages = raw.filter((m): m is ChatMsg => isWellFormedMessage(m));
+		if (messages.length === 0) return false;
+		conv.messages = messages;
+		conv.updatedAt = Date.now();
+		// The compaction anchors describe the OLD history; nulling them drops
+		// the trigger back to raw chars/4, which errs toward compacting early.
+		conv.contextBaseline = null;
+		conv.lastCompactTokens = null;
+		this.persistActiveConversation();
+		return true;
+	}
+
 	private async compact(
 		conv: Conversation,
 		provider: Provider,
 		model: string
 	): Promise<'success' | 'failed' | 'cancelled'> {
 		const channel = newId();
+		// Rewind safety net (Phase 3e): the pre-compaction history is captured
+		// before the summary replaces it. A failed capture surfaces as an error
+		// but never blocks the compaction.
+		void this.snapshot(conv, true);
 		// The window that triggered the compaction, captured up front: a
 		// provider/conversation switch mid-stream could null it and the
 		// keep-budget must not collapse to zero.
