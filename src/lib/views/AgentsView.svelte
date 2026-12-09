@@ -258,8 +258,11 @@ function fmtElapsed(startMs: number): string {
 		font-size: 0.8rem;
 	}
 	.empty {
+		/* No base font-size on body: an un-styled p would land at the UA
+		   default 16px among 12-13px view text. */
 		opacity: 0.6;
 		margin-top: 1rem;
+		font-size: 0.8rem;
 	}
 	.launch {
 		border: 1px solid var(--border, #333);
