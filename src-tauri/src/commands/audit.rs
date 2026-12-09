@@ -33,6 +33,8 @@ const TAIL_CHARS: usize = 4_000;
 /// Findings per stage: a noisy gate must not flood the registry snapshot
 /// (every change re-pushes the whole task map).
 const MAX_FINDINGS_PER_STAGE: usize = 200;
+/// Cap for reading an existing report before appending to it.
+const MAX_REPORT_BYTES: u64 = 1024 * 1024;
 /// Build-class stages (clippy, vet, ruff) get the long budget.
 const TIMEOUT_BUILD: Duration = Duration::from_secs(600);
 /// Advisory databases get the shorter one.
@@ -641,6 +643,19 @@ fn sev_idx(s: Severity) -> usize {
     }
 }
 
+/// A timestamped sibling name for fresh runs and same-second reruns, so an
+/// existing report is never overwritten silently.
+fn fresh_report_path(root: &str) -> std::path::PathBuf {
+    let (suffix, _) = utc_stamp();
+    let mut path = std::path::Path::new(root).join(format!("audit-findings-{suffix}.md"));
+    let mut n = 2;
+    while path.exists() {
+        path = std::path::Path::new(root).join(format!("audit-findings-{suffix}-{n}.md"));
+        n += 1;
+    }
+    path
+}
+
 /// Writes (or appends) the report. Append keeps the old runs as dated
 /// sections in one file; fresh starts a timestamped file. Never overwrites
 /// `audit-findings.md` silently: append is the only path that touches it
@@ -651,19 +666,22 @@ fn write_findings_file(root: &str, mode: Option<&str>, task: &crate::commands::a
     // First run lands on the plain name; "fresh" with the base already
     // there (or a same-second rerun) gets a timestamped sibling, so an
     // existing report is never overwritten silently.
-    let path = if matches!(mode, Some("append")) || !base.exists() {
+    let mut path = if matches!(mode, Some("append")) || !base.exists() {
         base.clone()
     } else {
-        let (suffix, _) = utc_stamp();
-        let mut path = std::path::Path::new(root).join(format!("audit-findings-{suffix}.md"));
-        let mut n = 2;
-        while path.exists() {
-            path = std::path::Path::new(root).join(format!("audit-findings-{suffix}-{n}.md"));
-            n += 1;
-        }
-        path
+        fresh_report_path(root)
     };
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Bounded read: a planted or runaway report must not spike memory or
+    // block the pool thread, and an oversized existing report is never
+    // truncated silently — the run diverts to a fresh file instead.
+    let existing = match std::fs::read_to_string(&path) {
+        Err(_) => String::new(),
+        Ok(s) if s.len() as u64 <= MAX_REPORT_BYTES => s,
+        Ok(_) => {
+            path = fresh_report_path(root);
+            String::new()
+        }
+    };
     let content = if existing.is_empty() {
         format!("# Norn Studio audit report\n\n{section}")
     } else {
@@ -750,6 +768,9 @@ pub async fn audit_start(
         },
     );
 
+    // Any error after registration must still close the card: a zombie
+    // "running" task would tick forever in the strip and the follow view.
+    let body: Result<(), String> = async {
     for stage in &stages {
         if task_stopped(&agents, &channel) {
             break;
@@ -882,15 +903,24 @@ pub async fn audit_start(
             }
             wait_review(&agents, &app, &chat, &channel, &child_channel).await;
             let child = agents.get(&child_channel);
+            // A runaway reviewer must not bloat the snapshot events or the
+            // report: the same per-stage cap the parsers use applies here.
+            let capped = |t: &crate::commands::agents::AgentTask| -> Vec<Finding> {
+                t.findings
+                    .iter()
+                    .take(MAX_FINDINGS_PER_STAGE)
+                    .cloned()
+                    .collect()
+            };
             let (status, findings) = match &child {
                 Some(t) if t.status == TaskStatus::Done => {
                     if t.findings.is_empty() {
                         ("ok", Vec::new())
                     } else {
-                        ("warn", t.findings.clone())
+                        ("warn", capped(t))
                     }
                 }
-                Some(t) if t.status == TaskStatus::Failed => ("fail", t.findings.clone()),
+                Some(t) if t.status == TaskStatus::Failed => ("fail", capped(t)),
                 _ => ("skipped", Vec::new()),
             };
             let detail = child
@@ -915,6 +945,9 @@ pub async fn audit_start(
     }
 
     if write_report {
+        // A stopped audit still writes its report on purpose: stage
+        // children are cooperative (they run to their cap), and the partial
+        // results are the useful part of a stop.
         let task = agents.get(&channel);
         if let Some(task) = &task {
             let root_for_report = root.clone();
@@ -934,6 +967,19 @@ pub async fn audit_start(
         }
     }
 
+        Ok(())
+    }
+    .await;
+    if let Err(e) = &body {
+        let msg = e.clone();
+        agents.update(&app, &channel, move |t| {
+            if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                t.status = TaskStatus::Failed;
+                t.detail = msg;
+            }
+        });
+        return Err(e.clone());
+    }
     agents.update(&app, &channel, |t| {
         if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
             let done = t
@@ -967,7 +1013,14 @@ async fn wait_review(
                 TaskStatus::Done | TaskStatus::Failed | TaskStatus::Stopped
             ),
         };
-        if terminal || start.elapsed() >= REVIEW_POLL_CAP {
+        if terminal {
+            return;
+        }
+        // Cap expiry must not leave an orphan: a child still streaming
+        // holds its governor slot and would survive every stop path, so
+        // cancel it before returning.
+        if start.elapsed() >= REVIEW_POLL_CAP {
+            let _ = runner::cancel_turn(app, chat, agents, child_channel);
             return;
         }
         if task_stopped(agents, audit_channel) {
