@@ -93,13 +93,18 @@ let showCheckpoints = $state(false);
 let checkpoints = $state<CheckpointInfo[]>([]);
 let confirmRestoreId = $state<string | null>(null);
 
+let cpSeq = 0;
 async function refreshCheckpoints(): Promise<void> {
 	const id = chat.active?.id;
 	if (!id) {
 		checkpoints = [];
 		return;
 	}
-	checkpoints = await chat.checkpointsFor(id);
+	// Conversation swaps can interleave IPC replies; only the newest request
+	// may write the list, or another conversation's rows would show.
+	const seq = ++cpSeq;
+	const list = await chat.checkpointsFor(id);
+	if (seq === cpSeq) checkpoints = list;
 }
 
 function toggleCheckpoints(): void {
@@ -695,6 +700,7 @@ function newChat(): void {
 					<span class="cp-actions">
 						<button
 							class={confirmRestoreId === cp.id ? 'danger' : ''}
+							disabled={chat.streaming?.conversationId === chat.activeId}
 							onclick={() => restoreCheckpointRow(cp.id)}
 						>
 							{confirmRestoreId === cp.id ? t('chat.restoreConfirm') : t('chat.restore')}

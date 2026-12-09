@@ -147,6 +147,8 @@ export default {
 	'chat.deleteCp': 'Delete',
 	'chat.checkpointFailed': 'checkpoint failed',
 	'chat.memoryFailed': 'memory document failed',
+	'chat.restoreBusy': 'Wait for the running turn to finish before rewinding.',
+	'chat.restoreEmpty': 'This checkpoint has no messages.',
 	'chat.noProviders': 'No providers configured yet',
 	'chat.deleteConfirm': 'Delete for real? Provider and stored key will be removed.',
 	'chat.providers': 'Providers',

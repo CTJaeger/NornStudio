@@ -1756,7 +1756,19 @@ class ChatStore {
 	async restoreCheckpoint(conversationId: string, id: string): Promise<boolean> {
 		const conv = this.conversations.find((c) => c.id === conversationId);
 		if (!conv) return false;
+		// A rewind during a running turn collides with writeFinal's
+		// index-based write-back into the very array being replaced.
+		if (this.streaming?.conversationId === conversationId) {
+			this.error = t('chat.restoreBusy');
+			return false;
+		}
+		// Safety net first: the rewind is itself reversible.
 		if ((await this.snapshot(conv, true)) === null) return false;
+		// The safety snapshot awaits IPC; a turn may have started in between.
+		if (this.streaming?.conversationId === conversationId) {
+			this.error = t('chat.restoreBusy');
+			return false;
+		}
 		let raw: unknown;
 		try {
 			raw = await checkpointRead(conversationId, id);
@@ -1765,15 +1777,29 @@ class ChatStore {
 			return false;
 		}
 		if (!Array.isArray(raw)) return false;
-		const messages = raw.filter((m): m is ChatMsg => isWellFormedMessage(m));
-		if (messages.length === 0) return false;
+		// Same attachment repair as the load path: a hand-edited or corrupt
+		// doc must not inject malformed attachment entries the send/render
+		// paths deref.
+		const messages = raw
+			.filter((m): m is ChatMsg => isWellFormedMessage(m))
+			.map((m) =>
+				attachmentsWellFormed(m.attachments)
+					? m
+					: { ...m, attachments: sanitizeAttachments(m.attachments) }
+			);
+		if (messages.length === 0) {
+			this.error = t('chat.restoreEmpty');
+			return false;
+		}
 		conv.messages = messages;
 		conv.updatedAt = Date.now();
 		// The compaction anchors describe the OLD history; nulling them drops
 		// the trigger back to raw chars/4, which errs toward compacting early.
 		conv.contextBaseline = null;
 		conv.lastCompactTokens = null;
-		this.persistActiveConversation();
+		// The conversation LIST key, not the active-id key: the rewind must
+		// survive a restart.
+		this.persistConversations();
 		return true;
 	}
 

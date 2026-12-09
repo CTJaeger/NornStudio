@@ -147,6 +147,8 @@ export default {
 	'chat.deleteCp': 'Löschen',
 	'chat.checkpointFailed': 'Checkpoint fehlgeschlagen',
 	'chat.memoryFailed': 'Memory-Dokument fehlgeschlagen',
+	'chat.restoreBusy': 'Bitte den laufenden Turn beenden, bevor du zurückspulst.',
+	'chat.restoreEmpty': 'Dieser Checkpoint enthält keine Nachrichten.',
 	'chat.providers': 'Provider',
 	'chat.noProviders': 'Noch keine Provider konfiguriert',
 	'chat.addProvider': 'Provider hinzufügen',
