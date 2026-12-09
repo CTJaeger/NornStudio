@@ -74,6 +74,30 @@ pub async fn memory_path(app: AppHandle, conversation_id: String) -> Result<Stri
     .map_err(|e| e.to_string())?
 }
 
+/// Whether the conversation's memory doc exists on disk — the conversation
+/// delete's cleanup offer asks this before proposing a removal.
+#[tauri::command]
+pub fn memory_doc_exists(app: AppHandle, conversation_id: String) -> bool {
+    doc_exists(&app, Some(&conversation_id))
+}
+
+/// Removes the conversation's memory doc (idempotent: a missing doc already
+/// IS the desired end state). Used by the conversation-delete cleanup offer.
+#[tauri::command]
+pub async fn memory_delete(app: AppHandle, conversation_id: String) -> Result<(), String> {
+    let id = conversation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = memory_file(&app, &id)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot delete memory doc: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Cheap existence check for the runner's early-out: the common chat turn has
 /// no memory doc (it is created on first editor open), so the turn should not
 /// pay a blocking-pool hop for a stat. Microseconds against a multi-second

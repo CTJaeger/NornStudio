@@ -87,8 +87,11 @@ class UiStore {
 
 	constructor() {
 		// Filesystem changes anywhere in the workspace (chat file tools,
-		// external editors, scripts) refresh the tree in place.
-		void listen('workspace://changed', () => {
+		// external editors, scripts) refresh the tree in place. The event names
+		// the watched root: events for another project than the open one are
+		// dropped (a replaced watcher's stragglers must not reload this tree).
+		void listen<string>('workspace://changed', (e) => {
+			if (e.payload !== this.workspacePath) return;
 			if (this.watchDebounce) clearTimeout(this.watchDebounce);
 			this.watchDebounce = setTimeout(() => {
 				void this.reloadWorkspace();

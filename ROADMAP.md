@@ -763,13 +763,13 @@ localStorage is shared across webviews.
 - [x] i18n en/de; gates + cargo/npm audit + review passes before commit
 
 ### 4b — Chat tabs + project hygiene (→ 0.27.0)
-- [ ] Chat tab bar replaces the conversation `<select>`; new chats land in
+- [x] Chat tab bar replaces the conversation `<select>`; new chats land in
       the current project; the Projects page lists per-project chats live
-- [ ] Tabs switch, but one stream runs at a time until 4c (honest UI copy)
-- [ ] Tree-reload guard scoped to the current project; conversation delete
+- [x] Tabs switch, but one stream runs at a time until 4c (honest UI copy)
+- [x] Tree-reload guard scoped to the current project; conversation delete
       offers memory/checkpoint cleanup with confirm (fixes the existing
       orphan drift); project-aware conversation cap/eviction
-- [ ] i18n en/de; gates + audit + review passes
+- [x] i18n en/de; gates + audit + review passes
 
 ### 4c — Parallel turns + workspace polish (→ 0.28.0)
 - [ ] `streaming`/`sending`/queue/approval from single slot to a

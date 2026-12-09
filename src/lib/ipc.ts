@@ -503,6 +503,16 @@ export function memoryPath(conversationId: string): Promise<string> {
 	return invoke<string>('memory_path', { conversationId });
 }
 
+/** Whether a conversation's memory doc exists (the delete cleanup offer). */
+export function memoryDocExists(conversationId: string): Promise<boolean> {
+	return invoke<boolean>('memory_doc_exists', { conversationId });
+}
+
+/** Removes a conversation's memory doc (idempotent; delete cleanup offer). */
+export function memoryDelete(conversationId: string): Promise<void> {
+	return invoke<void>('memory_delete', { conversationId });
+}
+
 /** Late attach / mount: the current task tree. */
 export function agentTasksSnapshot(): Promise<AgentTask[]> {
 	return invoke<AgentTask[]>('agent_tasks_snapshot');

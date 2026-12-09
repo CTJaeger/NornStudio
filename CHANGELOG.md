@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-09
+
+### Added
+
+- **Chat tabs** — the conversation picker becomes a per-project tab bar:
+  every conversation you open stays a tab (closed tabs keep their record),
+  the active tab shows a dot while its turn streams, and other tabs say so
+  until Phase 4c lifts the one-stream-at-a-time rule. New chats land in the
+  current project; tabs persist per project in the session memory.
+- **Project chat lists** — the Projects page expands each project into its
+  chats (title, last activity, open, delete) and adds a Global group for
+  legacy chats with open, assign-to-project (confirm) and delete.
+- **Conversation delete with cleanup** — deleting a conversation (its only
+  door is the Projects page) offers to remove the memory doc and the
+  checkpoints it leaves behind; nothing is removed unasked, and a failed
+  cleanup keeps the record so the offer returns.
+
+### Changed
+
+- **Watcher events are project-scoped** — `workspace://changed` now carries
+  the watched path and the UI drops events from a previous project, so a
+  fast project switch no longer reloads the wrong tree.
+- **Conversation cap protects live chats** — eviction never drops a
+  conversation that is an open tab, the active chat, or remembered by any
+  project session; the cap is temporarily exceeded instead of silently
+  deleting something in front of the user.
+- Removing or re-linking a project moves its chats into the Global group
+  instead of orphaning them.
+
 ## [0.26.0] - 2026-12-09
 
 ### Added

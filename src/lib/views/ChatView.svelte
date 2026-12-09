@@ -651,31 +651,62 @@ function newChat(): void {
 		     (a lone/absent conversation made this look like a broken, empty
 		     provider dropdown — user screenshot 2026-12-06). The provider
 		     picker lives in the status strip below. -->
-		{#if chat.conversations.length > 1}
-			<span class="bar-label">{t('chat.conversations')}</span>
-			<span class="select-wrap">
-				<select
-					aria-label={t('chat.conversations')}
-					value={chat.activeId ?? ''}
-					onchange={(e) => {
-						const v = (e.currentTarget as HTMLSelectElement).value;
-						if (v) chat.selectConversation(v);
-					}}
-				>
-					{#each chat.conversations as c (c.id)}
-						<option value={c.id}>{c.title || t('chat.newChat')}</option>
-					{/each}
-				</select>
-			</span>
+		{#if chat.chatTabs.length > 0}
+			<!-- Chat tabs (4b): one tab per open conversation; clicking switches
+			     the conversation. One stream runs at a time until 4c — the dot
+			     marks the tab that holds it, and the other tabs say so. -->
+			<div class="chat-tabs" role="tablist" aria-label={t('chat.conversations')}>
+				{#each chat.chatTabs as id (id)}
+					{@const conv = chat.conversations.find((c) => c.id === id)}
+					{#if conv}
+						{@const streamingHere = chat.streaming?.conversationId === id}
+						<div
+							class="chat-tab"
+							class:active={chat.activeId === id}
+							role="tab"
+							aria-selected={chat.activeId === id}
+						>
+							{#if streamingHere}
+								<span class="tab-stream" aria-hidden="true"></span>
+							{/if}
+							<div
+								role="button"
+								tabindex="0"
+								class="tab-label"
+								title={
+									(conv.title || t('chat.newChat')) +
+									(!streamingHere && chat.streaming !== null
+										? ` — ${t('chat.tabStreamingElsewhere')}`
+										: '')
+								}
+								onclick={() => chat.selectConversation(id)}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') chat.selectConversation(id);
+								}}
+							>
+								{conv.title || t('chat.newChat')}
+							</div>
+							<button
+								type="button"
+								class="tab-close"
+								title={t('chat.tabClose')}
+								onclick={() => chat.closeChatTab(id)}
+							>
+								×
+							</button>
+						</div>
+					{/if}
+				{/each}
+			</div>
 		{/if}
 		<span class="spacer"></span>
+		<button onclick={newChat}>{t('chat.newChat')}</button>
 		{#if chat.active}
 			<button onclick={openMemory}>{t('chat.memory')}</button>
 			<button class={showCheckpoints ? 'on' : ''} onclick={toggleCheckpoints}>
 				{t('chat.checkpoints')}
 			</button>
 		{/if}
-		<button onclick={newChat}>{t('chat.newChat')}</button>
 		<button onclick={() => (showProviders = true)}>{t('chat.manage')}</button>
 	</header>
 
@@ -1270,11 +1301,8 @@ function newChat(): void {
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-panel);
 	}
-	.bar-label {
-		font-size: 12px;
-		color: var(--fg-muted);
-		white-space: nowrap;
-	}
+	/* The conversation <select>'s label rule died with the select: the chat
+	   tab bar (4b) replaced it and carries its own labels. */
 	/* Checkpoints popover (Phase 3e): anchored under the toolbar, over the
 	   message list; scrolls once the bounded snapshot list outgrows it. */
 	.cp-pop {
@@ -1801,6 +1829,64 @@ function newChat(): void {
 	}
 	/* Provider picker reads as part of the strip, not a form control: strip
 	   font size and muted color, border only appears on hover/focus. */
+	/* Chat tabs (4b): the bar replaces the conversation <select>. Block-ish
+	   flex row of chips; the label ellipsizes inside a role=button div (the
+	   webview collapses flex+overflow children inside real buttons). */
+	.chat-tabs {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+		/* x-scroll instead of hidden: tabs beyond the bar width stay reachable */
+		overflow-x: auto;
+		overflow-y: hidden;
+	}
+	.chat-tab {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		max-width: 190px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-panel);
+		flex-shrink: 1;
+	}
+	.chat-tab.active {
+		border-color: var(--accent);
+	}
+	.tab-label {
+		padding: 4px 8px;
+		font-size: 12px;
+		cursor: pointer;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.chat-tab.active .tab-label {
+		color: var(--accent);
+	}
+	.tab-close {
+		border: none;
+		background: transparent;
+		color: var(--fg-muted);
+		cursor: pointer;
+		padding: 0 6px 0 2px;
+		font-size: 12px;
+		line-height: 1;
+		flex-shrink: 0;
+	}
+	.tab-close:hover {
+		color: var(--fg);
+	}
+	.tab-stream {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--accent);
+		margin-left: 7px;
+		flex-shrink: 0;
+	}
 	.status-select select {
 		height: 18px;
 		padding: 0 16px 0 4px;

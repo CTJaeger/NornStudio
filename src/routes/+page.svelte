@@ -121,12 +121,12 @@ function toggleMain(id: string): void {
 }
 
 // Session memory (4a): record the project's last view and tab paths as they
-// change, so reopening the project restores them. The image viewer is never
-// recorded — it needs an open image — and neither is the projects page: the
-// overview is where projects are opened FROM, so recording it would land the
-// next open back on the page the user just left. All three notes skip the
-// restore window: they read the LIVE ui state, and during a swap that state
-// belongs to the project being left, not the one being restored.
+// change, so reopening the project restores them. All notes skip the restore
+// window: they read the LIVE ui state, and during a swap that state belongs
+// to the project being left, not the one being restored. The view note also
+// never records the image viewer (it needs an open image) or the projects
+// page (the overview is where projects are opened FROM, so recording it would
+// land the next open back on the page the user just left).
 $effect(() => {
 	const view = ui.mainView;
 	const path = ui.workspacePath;
@@ -143,6 +143,14 @@ $effect(() => {
 	if (ui.restoring) return;
 	if (path === null) return;
 	workspaces.noteEditorTabs(path, tabs.map((tab) => tab.path));
+});
+
+$effect(() => {
+	const tabs = chat.chatTabs;
+	const path = ui.workspacePath;
+	if (ui.restoring) return;
+	if (path === null) return;
+	workspaces.noteChatTabs(path, tabs);
 });
 
 // Project conversations (4a): switching projects restores the conversation it
@@ -204,28 +212,6 @@ onMount(() => {
 			</button>
 		{/each}
 		<span class="spacer"></span>
-		<!-- Projects (4a): the organisation page above the workspace home. -->
-		{#if projectsModule && isActive(projectsModule)}
-			<button
-				class:active={ui.mainView === 'core.projects'}
-				title={projectsModule.name}
-				onclick={() => toggleMain('core.projects')}
-			>
-				<svg
-					viewBox="0 0 24 24"
-					width="20"
-					height="20"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.75"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-				>
-					<!-- Strato-set inner markup (assets/icons/strato). -->
-					{@html ICON_PROJECTS}
-				</svg>
-			</button>
-		{/if}
 		<!-- Chat-first core: chat is a main-surface module with a fixed entry
 		     point in the activity bar (same pattern as Settings). -->
 		<button
@@ -247,6 +233,28 @@ onMount(() => {
 				{@html ICON_CHAT}
 			</svg>
 		</button>
+		<!-- Projects (4a): the organisation page below the workspace home. -->
+		{#if projectsModule && isActive(projectsModule)}
+			<button
+				class:active={ui.mainView === 'core.projects'}
+				title={projectsModule.name}
+				onclick={() => toggleMain('core.projects')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_PROJECTS}
+				</svg>
+			</button>
+		{/if}
 		{#if agentsModule && isActive(agentsModule)}
 			<button
 				class:active={ui.mainView === 'core.agents'}

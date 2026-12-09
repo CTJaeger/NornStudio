@@ -27,6 +27,7 @@ import {
 	keyPresent,
 	keySave,
 	keyStatus,
+	memoryDocExists,
 	providerModels,
 	resolveContextWindow,
 	vaultLock,
@@ -539,6 +540,10 @@ class ChatStore {
 	providers = $state<Provider[]>([]);
 	conversations = $state<Conversation[]>([]);
 	activeId = $state<string | null>(null);
+	/** Open chat tabs (conversation ids, open order). A project keeps several
+	 *  chats open side by side; the set is per-project session state and is
+	 *  restored with it. Transient while no project is open. */
+	chatTabs = $state<string[]>([]);
 	/** Project the conversation memory was last applied for (4a): the
 	 *  effect that applies it re-fires on unrelated changes, and the guard
 	 *  keeps a manual conversation switch from being undone. */
@@ -776,10 +781,24 @@ class ChatStore {
 	private persistConversations(): boolean {
 		if (!browser) return true;
 		if (this.conversations.length > MAX_CONVERSATIONS) {
-			this.conversations = this.conversations
-				.slice()
-				.sort((a, b) => b.updatedAt - a.updatedAt)
-				.slice(0, MAX_CONVERSATIONS);
+			// Protected ids (open tabs, the active chat, every project's
+			// remembered ones — across ALL sessions, not just live tabs) are
+			// never evicted: deleting a chat the user still has somewhere in
+			// front of them is silent data loss. If everything is protected the
+			// cap is temporarily exceeded instead — the bounded store shrinks
+			// again as tabs close.
+			const protectedIds = new Set<string>(this.chatTabs);
+			if (this.activeId !== null) protectedIds.add(this.activeId);
+			for (const session of Object.values(workspaces.sessions)) {
+				if (session.activeConversation !== null) protectedIds.add(session.activeConversation);
+				for (const tab of session.chatTabs) protectedIds.add(tab);
+			}
+			const byOldest = this.conversations.slice().sort((a, b) => a.updatedAt - b.updatedAt);
+			const excess = this.conversations.length - MAX_CONVERSATIONS;
+			const evictable = byOldest.filter((c) => !protectedIds.has(c.id));
+			const doomed = new Set(evictable.slice(0, excess).map((c) => c.id));
+			this.conversations = this.conversations.filter((c) => !doomed.has(c.id));
+			this.chatTabs = this.chatTabs.filter((t) => !doomed.has(t));
 		}
 		// First attempt keeps images (already downscaled) and text inline; PDFs
 		// are stripped to placeholder chips for storage only — the in-memory state
@@ -1061,6 +1080,37 @@ class ChatStore {
 
 	selectConversation(id: string): void {
 		this.activeId = id;
+		// Selecting a conversation opens it as a tab: the tab bar is the only
+		// conversation switcher in the view, so the active one is always in it.
+		if (!this.chatTabs.includes(id)) this.chatTabs = [...this.chatTabs, id];
+		this.persistActiveConversation();
+		void this.refreshStatus();
+	}
+
+	/** Opens a conversation in a chat tab (the Projects page's chat rows use
+	 *  this); a conversation can only be open once. */
+	openChatTab(id: string): void {
+		if (this.activeId !== id) {
+			this.selectConversation(id);
+			return;
+		}
+		if (!this.chatTabs.includes(id)) this.chatTabs = [...this.chatTabs, id];
+	}
+
+	/** Closes a chat TAB — the conversation record stays, like an editor tab
+	 *  closing is not deleting the file. The active tab falls back to its
+	 *  neighbour. */
+	closeChatTab(id: string): void {
+		const idx = this.chatTabs.indexOf(id);
+		if (idx === -1) return;
+		this.chatTabs = this.chatTabs.filter((t) => t !== id);
+		if (this.activeId !== id) return;
+		const fallback = this.chatTabs[idx] ?? this.chatTabs[idx - 1] ?? null;
+		if (fallback !== null) {
+			this.selectConversation(fallback);
+			return;
+		}
+		this.activeId = null;
 		this.persistActiveConversation();
 		void this.refreshStatus();
 	}
@@ -1075,19 +1125,36 @@ class ChatStore {
 		const path = workspaces.currentPath;
 		if (path === this.lastProjectPath) return;
 		this.lastProjectPath = path;
-		if (path === null) return;
-		const remembered = workspaces.sessionFor(path).activeConversation;
-		if (remembered !== null && this.conversations.some((c) => c.id === remembered)) {
-			if (remembered !== this.activeId) this.selectConversation(remembered);
+		if (path === null) {
+			// No project: the tab bar is transient again (welcome state).
+			this.chatTabs = [];
 			return;
 		}
-		// First open, or the remembered chat is gone: open an empty chat in
-		// this project (same provider chain as the view's "+" button). It is
-		// recorded into the session, so later opens restore it instead of
-		// stacking empties.
-		const provider = this.activeProvider ?? this.providers[0];
-		if (provider === undefined) return;
-		this.newConversation(provider);
+		const session = workspaces.sessionFor(path);
+		// The project's open tabs come back with it, filtered to records that
+		// still exist (a tab pointing at a missing conversation is a dead chip).
+		this.chatTabs = session.chatTabs.filter((id) =>
+			this.conversations.some((c) => c.id === id)
+		);
+		const remembered = session.activeConversation;
+		if (remembered !== null && this.conversations.some((c) => c.id === remembered)) {
+			if (remembered !== this.activeId) this.selectConversation(remembered);
+		} else {
+			// First open, or the remembered chat is gone: open an empty chat in
+			// this project (same provider chain as the view's "+" button). It is
+			// recorded into the session, so later opens restore it instead of
+			// stacking empties.
+			const provider = this.activeProvider ?? this.providers[0];
+			if (provider !== undefined) this.newConversation(provider);
+		}
+		// The active chat is a tab too, whatever route got it here.
+		if (
+			this.activeId !== null &&
+			!this.chatTabs.includes(this.activeId) &&
+			this.conversations.some((c) => c.id === this.activeId)
+		) {
+			this.chatTabs = [...this.chatTabs, this.activeId];
+		}
 	}
 
 	/** Records the active conversation into the current project's session, so
@@ -1133,6 +1200,7 @@ class ChatStore {
 			workspace: ui.workspacePath ?? undefined
 		};
 		this.conversations = [conv, ...this.conversations];
+		this.chatTabs = [...this.chatTabs, conv.id];
 		this.activeId = conv.id;
 		this.persistConversations();
 		this.persistActiveConversation();
@@ -1154,14 +1222,54 @@ class ChatStore {
 			void chatCancel(st.channel).catch(() => undefined);
 		}
 		this.conversations = this.conversations.filter((c) => c.id !== id);
+		// The deleted conversation's tab goes with it: a tab pointing at a
+		// missing record renders as a dead chip.
+		this.chatTabs = this.chatTabs.filter((t) => t !== id);
 		if (this.activeId === id) {
-			this.activeId = this.conversations[0]?.id ?? null;
+			// Fall back to a remaining tab before any arbitrary conversation.
+			this.activeId = this.chatTabs[0] ?? this.conversations[0]?.id ?? null;
 			this.persistActiveConversation();
 			// The resolved window was stamped for the DELETED conversation's
 			// provider/model; re-resolve so nothing budgets against it.
 			void this.refreshStatus();
 		}
 		this.persistConversations();
+	}
+
+	/** Assigns a legacy/global chat to a project (Projects page; the view
+	 *  carries the confirm). Persists the list so the assignment survives. */
+	setConversationWorkspace(id: string, workspace: string | null): void {
+		const conv = this.conversations.find((c) => c.id === id);
+		if (conv === undefined) return;
+		if (workspace === null) delete conv.workspace;
+		else conv.workspace = workspace;
+		this.persistConversations();
+	}
+
+	/** Drops the project stamp of every conversation of one path (remove/relink
+	 *  on the Projects page): they land in the Global group instead of matching
+	 *  no project at all, where the assign/delete UI can still reach them. */
+	unstampWorkspace(workspace: string): void {
+		let touched = false;
+		for (const conv of this.conversations) {
+			if (conv.workspace === workspace) {
+				delete conv.workspace;
+				touched = true;
+			}
+		}
+		if (touched) this.persistConversations();
+	}
+
+	/** What a conversation leaves behind when it goes: the memory doc and the
+	 *  checkpoints, both keyed by conversation id in the config dir. The
+	 *  delete cleanup offer asks before removing either (never drop orphaned
+	 *  state silently, never keep it silently). */
+	async artifactsOf(id: string): Promise<{ memory: boolean; checkpoints: CheckpointInfo[] }> {
+		const [memory, checkpoints] = await Promise.all([
+			memoryDocExists(id).catch(() => false),
+			checkpointList(id).catch(() => [] as CheckpointInfo[])
+		]);
+		return { memory, checkpoints };
 	}
 
 	// -- streaming -----------------------------------------------------------

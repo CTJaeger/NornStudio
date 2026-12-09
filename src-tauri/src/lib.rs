@@ -54,6 +54,8 @@ pub fn run() {
             commands::checkpoints::checkpoint_delete,
             commands::checkpoints::checkpoint_read,
             commands::memory::memory_path,
+            commands::memory::memory_doc_exists,
+            commands::memory::memory_delete,
             commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,
             commands::chat::chat_tool_decision,

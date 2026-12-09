@@ -27,6 +27,8 @@ export interface ProjectSession {
 	lastView: string | null;
 	/** Conversation id that was active in this project. */
 	activeConversation: string | null;
+	/** Open chat tab ids (a project keeps several chats open side by side). */
+	chatTabs: string[];
 	/** Editor tab paths; restored by re-reading from disk, capped. */
 	editorTabs: string[];
 }
@@ -53,7 +55,7 @@ function asPath(v: unknown): string | null {
 }
 
 function emptySession(): ProjectSession {
-	return { lastView: null, activeConversation: null, editorTabs: [] };
+	return { lastView: null, activeConversation: null, chatTabs: [], editorTabs: [] };
 }
 
 /** Reads the registry, validating every field alone: a corrupt entry drops by
@@ -97,6 +99,9 @@ function loadDoc(): WorkspacesDoc {
 				lastView: typeof s.lastView === 'string' ? s.lastView : null,
 				activeConversation:
 					typeof s.activeConversation === 'string' ? s.activeConversation : null,
+				chatTabs: Array.isArray(s.chatTabs)
+					? s.chatTabs.filter((id): id is string => typeof id === 'string')
+					: [],
 				// No cap here: the cap is a restore-time bound; slicing at load
 				// would erase a project's overflow tabs from its memory on the
 				// first restore (the note effect writes the list back).
@@ -275,6 +280,14 @@ class WorkspacesStore {
 		const session = this.mutableSession(path);
 		if (session.activeConversation === id) return;
 		session.activeConversation = id;
+		this.persistSoon();
+	}
+
+	noteChatTabs(path: string, tabs: string[]): void {
+		const session = this.mutableSession(path);
+		// Newline separator: chat ids are UUIDs, which never contain one.
+		if (session.chatTabs.join('\n') === tabs.join('\n')) return;
+		session.chatTabs = tabs;
 		this.persistSoon();
 	}
 

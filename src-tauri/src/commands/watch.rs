@@ -22,6 +22,10 @@ pub fn watch_workspace(
     path: String,
 ) -> Result<(), String> {
     let app_for_events = app.clone();
+    // The payload names the watched root: the frontend drops events that name
+    // another project than the one open (a replaced watcher's stragglers, or
+    // a chat turn writing through a legacy conversation's path).
+    let path_for_events = path.clone();
     let mut watcher = notify::recommended_watcher(move |result: Result<Event, notify::Error>| {
         let Ok(event) = result else { return };
         let interesting = matches!(
@@ -29,7 +33,7 @@ pub fn watch_workspace(
             EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
         );
         if interesting {
-            let _ = app_for_events.emit("workspace://changed", ());
+            let _ = app_for_events.emit("workspace://changed", path_for_events.clone());
         }
     })
     .map_err(|e| format!("watcher init failed: {e}"))?;
