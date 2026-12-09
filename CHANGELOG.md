@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-09
+
+### Added
+
+- **Project workspaces** — folders become projects with their own identity:
+  the Projects page (new activity-bar entry) registers folders, renames
+  labels, removes entries with a confirm, flags folders that vanished on
+  disk and re-links them to a new path. The pre-project recent-folders list
+  is offered for import once. The status bar shows the current project's
+  name and doubles as the quick switcher.
+- **Per-project session memory** — every project remembers its last view,
+  its active chat and its editor tabs. Reopening a project (or restarting
+  the app) rebuilds exactly that state: tabs are re-read from disk (capped,
+  vanished files skipped with a status note) and the chat restored. Startup
+  auto-restores the last project; the welcome screen only appears when none
+  is remembered.
+- **Project-scoped chats** — conversations carry an additive `workspace`
+  field: a chat created inside a project belongs to it, its turns run
+  against that folder, and the Projects page counts chats per project.
+  Legacy chats stay global.
+
+### Changed
+
+- Opening files and tools overlays the chat: closing the last editor tab
+  returns to the view that opened the editor (then the project's chat
+  surface) instead of the welcome screen; re-clicking a rail button with a
+  project open goes to that project's chat surface, and only shows the
+  welcome screen when no project is open.
+- Switching or closing a project asks about unsaved tabs before the tab set
+  is replaced — never dropped silently.
+
 ## [0.25.0] - 2026-12-09
 
 ### Added

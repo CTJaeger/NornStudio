@@ -1,7 +1,7 @@
 /**
  * Transient UI state: which view is shown, the opened workspace, and editor
- * tabs. Only the recent-folders list is persisted (welcome-screen shortcut);
- * tabs are rebuilt from disk on demand.
+ * tabs. Tabs are rebuilt from disk on demand; the recent-folders list and the
+ * project registry (workspaces store) persist across sessions.
  */
 import {
 	closeWindowConfirmed,
@@ -21,6 +21,8 @@ import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 import { t } from '../i18n';
 import { git } from './git.svelte';
+import { workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
+import { allModules, isActive } from '../modules/registry';
 
 /** One open file in the editor. */
 export interface EditorTab {
@@ -142,11 +144,26 @@ class UiStore {
 	private dirtySyncTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Monotonic request counter so the latest open click wins. */
 	private openSeq = 0;
+	/** Bumped on every project switch: an in-flight file read from the
+	 *  previous project must not append into, or steal focus from, the
+	 *  session being restored (a project switch is not an open click). */
+	private openGen = 0;
+	/** Set while openWorkspace swaps a project's session: the shell's
+	 *  session-note effects read the LIVE ui state, so recording during the
+	 *  swap would write the state being left into the session being
+	 *  restored. Plain field — the effects re-check it on every run. */
+	restoring = false;
 	/** Image currently shown in the viewer, if any. */
 	image = $state<ImageDoc | null>(null);
 	/** The main view shown before the viewer took over — its close button
 	 *  returns here (without it the only way back was the activity bar). */
 	imageReturnTo: string | null = null;
+	/** The main view shown before the editor took over (4a overlay fix):
+	 *  closing the last tab returns here, so opening a file overlays the
+	 *  chat instead of ending it. Cleared whenever the editor is left by any
+	 *  other route (the shell's view-change effect), so the return target is
+	 *  always the view the user came from most recently. */
+	editorReturnTo: string | null = null;
 	/** Pending "open at line" request (Phase 3c findings): the editor host
 	 *  consumes it and scrolls CodeMirror to the line. `seq` makes every
 	 *  request a new value even for the same line. */
@@ -243,17 +260,21 @@ class UiStore {
 		const existing = this.tabs.find((tab) => tab.path === path);
 		if (existing) {
 			this.activeTabPath = path;
+			if (this.mainView !== 'core.editor') this.editorReturnTo = this.mainView;
 			this.mainView = 'core.editor';
 			return;
 		}
 		const seq = ++this.openSeq;
+		const gen = this.openGen;
 		let pending = this.opening.get(path);
 		if (!pending) {
 			pending = (async () => {
 				try {
 					const { content, mtime_ms } = await readTextFile(path);
-					// Re-check after the await: a concurrent open may have won.
-					if (!this.tabs.some((tab) => tab.path === path)) {
+					// Re-check after the await: a concurrent open may have won,
+					// and a project switch (openGen) invalidates the whole read —
+					// its tab must not land in the session being restored.
+					if (gen === this.openGen && !this.tabs.some((tab) => tab.path === path)) {
 						const name = path.split(/[/\\]/).pop() ?? path;
 						this.tabs = [
 							...this.tabs,
@@ -261,8 +282,9 @@ class UiStore {
 						];
 						this.syncDirtySoon();
 					}
-					if (seq === this.openSeq) {
+					if (gen === this.openGen && seq === this.openSeq) {
 						this.activeTabPath = path;
+						if (this.mainView !== 'core.editor') this.editorReturnTo = this.mainView;
 						this.mainView = 'core.editor';
 					}
 				} catch (err) {
@@ -307,7 +329,12 @@ class UiStore {
 		if (this.activeTabPath === path) {
 			const next = this.tabs[idx] ?? this.tabs[idx - 1];
 			this.activeTabPath = next?.path ?? null;
-			if (!this.activeTabPath) this.mainView = null;
+			// Last tab closed: overlay fix (4a) — fall back to the view that
+			// opened the editor, then the project's chat surface; the welcome
+			// screen only when no project is open.
+			if (!this.activeTabPath) {
+				this.mainView = this.editorReturnTo ?? (this.workspacePath ? 'core.chat' : null);
+			}
 		}
 	}
 
@@ -339,33 +366,121 @@ class UiStore {
 		}
 	}
 
-	/** Sets the workspace root and loads its first level. */
+	/** Opens a folder as a project: sets the root, loads the tree, and
+	 *  restores the project's session (tabs, last view) so the app lands
+	 *  exactly where the project was left. Switching projects replaces the
+	 *  tab set, so unsaved tabs are asked about first — never dropped
+	 *  silently. */
 	async openWorkspace(path: string): Promise<void> {
-		this.workspacePath = path;
-		// 2a: the git store keys its status cache off the workspace root.
-		git.setWorkspace(path);
-		const next = [path, ...this.recentFolders.filter((p) => p !== path)].slice(
-			0,
-			MAX_RECENT_FOLDERS
-		);
-		this.recentFolders = next;
-		localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
-		// Live tree refresh for files that appear while the folder is open.
-		void watchWorkspace(path).catch(() => undefined);
-		const name = path.split('/').filter(Boolean).pop() ?? path;
-		const root: TreeNode = {
-			entry: { name, path, is_dir: true, is_symlink: false, cyclic: false },
-			expanded: true,
-			children: null,
-			loading: true,
-			error: null
-		};
-		// Load the children BEFORE the node enters the tree: $state wraps the
-		// assigned object in a proxy, and mutating the raw object does not
-		// notify — the tree would render empty until a collapse/expand
-		// re-render happens to re-read the loaded children.
-		await this.loadChildren(root);
-		this.rootNode = root;
+		if (this.tabs.some((tab) => tab.dirty) && !window.confirm(t('editor.projectSwitchConfirm'))) {
+			return;
+		}
+		this.restoring = true;
+		this.openGen++;
+		const gen = this.openGen;
+		try {
+			this.workspacePath = path;
+			const session = workspaces.openProject(path);
+			// 2a: the git store keys its status cache off the workspace root.
+			git.setWorkspace(path);
+			const next = [path, ...this.recentFolders.filter((p) => p !== path)].slice(
+				0,
+				MAX_RECENT_FOLDERS
+			);
+			this.recentFolders = next;
+			localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
+			// Live tree refresh for files that appear while the folder is open.
+			void watchWorkspace(path).catch(() => undefined);
+			const name = path.split('/').filter(Boolean).pop() ?? path;
+			const root: TreeNode = {
+				entry: { name, path, is_dir: true, is_symlink: false, cyclic: false },
+				expanded: true,
+				children: null,
+				loading: true,
+				error: null
+			};
+			// Load the children BEFORE the node enters the tree: $state wraps the
+			// assigned object in a proxy, and mutating the raw object does not
+			// notify — the tree would render empty until a collapse/expand
+			// re-render happens to re-read the loaded children.
+			await this.loadChildren(root);
+			this.rootNode = root;
+			await this.restoreSession(session, gen);
+		} finally {
+			// A later switch superseded this one: it owns the flag now.
+			if (gen === this.openGen) this.restoring = false;
+		}
+	}
+
+	/** Rebuilds the editor tabs a project session remembered — the paths are
+	 *  re-read from disk (capped), a vanished file is skipped with one status
+	 *  note rather than restored as a phantom tab — and shows the view the
+	 *  project was last on (its chat surface when never opened before). */
+	private async restoreSession(session: ProjectSession, gen: number): Promise<void> {
+		const paths = session.editorTabs.slice(0, MAX_RESTORE_TABS);
+		// Parallel reads: the cap bounds the batch, and the cost of the batch
+		// is the slowest read, not the sum of all of them.
+		const reads = await Promise.allSettled(paths.map((p) => readTextFile(p)));
+		// A later project switch superseded this restore: its reads are
+		// wasted, but its tabs/view must not land under this project.
+		if (gen !== this.openGen) return;
+		const restored: EditorTab[] = [];
+		let missing = 0;
+		for (let i = 0; i < paths.length; i++) {
+			const read = reads[i];
+			if (read.status === 'fulfilled') {
+				restored.push({
+					path: paths[i],
+					name: baseName(paths[i]),
+					content: read.value.content,
+					dirty: false,
+					baseMtime: read.value.mtime_ms
+				});
+			} else {
+				missing++;
+			}
+		}
+		this.tabs = restored;
+		this.activeTabPath = restored[0]?.path ?? null;
+		// C6: the tab set was replaced without any edit — tell Rust again so
+		// the window-close guard does not keep refusing on a stale flag.
+		this.syncDirtySoon();
+		if (missing > 0) {
+			this.setStatus(t('shell.restoredTabsMissing').replace('{n}', String(missing)), 'ok');
+		}
+		// A recorded overview page is normalized away: landing back on the
+		// projects page after clicking Open would keep the user stuck there.
+		const view = session.lastView === 'core.projects' ? null : session.lastView;
+		// A module deactivated since the session was written must not open to
+		// a blank area — the chat surface is the fallback.
+		const target = view ?? 'core.chat';
+		const mod = allModules().find((m) => m.id === target);
+		this.mainView = mod !== undefined && isActive(mod) ? target : 'core.chat';
+	}
+
+	/** Leaves the current project without opening another: welcome screen,
+	 *  tree and tabs gone. The registry entry and its session stay — leaving
+	 *  a project is not removing it (that is the Projects page's decision). */
+	closeProject(): void {
+		if (this.tabs.some((tab) => tab.dirty) && !window.confirm(t('editor.closeProjectConfirm'))) {
+			return;
+		}
+		workspaces.closeProject();
+		this.workspacePath = null;
+		this.rootNode = null;
+		this.tabs = [];
+		this.activeTabPath = null;
+		this.editorReturnTo = null;
+		// The viewer's blob URL and return slot belong to the open session.
+		if (this.image) {
+			URL.revokeObjectURL(this.image.url);
+			this.image = null;
+		}
+		this.imageReturnTo = null;
+		this.syncDirtySoon();
+		this.mainView = null;
+		git.setWorkspace(null);
+		this.setStatus(null);
 	}
 
 	/** Reloads the opened workspace tree IN PLACE (expansion state kept):
@@ -570,7 +685,9 @@ class UiStore {
 		this.syncDirtySoon();
 		if (this.activeTabPath && doomed.some((tab) => tab.path === this.activeTabPath)) {
 			this.activeTabPath = this.tabs[this.tabs.length - 1]?.path ?? null;
-			if (!this.activeTabPath) this.mainView = null;
+			if (!this.activeTabPath) {
+				this.mainView = this.editorReturnTo ?? (this.workspacePath ? 'core.chat' : null);
+			}
 		}
 		const parentPath = path.slice(0, path.lastIndexOf('/'));
 		const parent = this.findNode(parentPath);

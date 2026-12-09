@@ -48,6 +48,7 @@ import { t } from '../i18n';
 import { rules } from './rules.svelte';
 import { settings } from './settings.svelte';
 import { ui } from './ui.svelte';
+import { workspaces } from './workspaces.svelte';
 
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
 export type Provider = ProviderConfig;
@@ -158,6 +159,10 @@ export interface Conversation {
 	 *  narrows: the global Settings opt-out wins, and a workspace must be
 	 *  open (the command's cwd IS the workspace root). */
 	execTools?: boolean;
+	/** Project folder this conversation belongs to (Phase 4a); absent =
+	 *  legacy/global chat. The send path runs turns against the
+	 *  conversation's workspace, and the Projects page counts these. */
+	workspace?: string;
 	/** Calibration anchor for the token estimate: the backend-reported
 	 *  `input_tokens` of the turn whose history was `chars` long. The delta
 	 *  since then is estimated chars/4. Reset on compaction (new history). */
@@ -534,6 +539,10 @@ class ChatStore {
 	providers = $state<Provider[]>([]);
 	conversations = $state<Conversation[]>([]);
 	activeId = $state<string | null>(null);
+	/** Project the conversation memory was last applied for (4a): the
+	 *  effect that applies it re-fires on unrelated changes, and the guard
+	 *  keeps a manual conversation switch from being undone. */
+	private lastProjectPath: string | null = null;
 
 	/** Non-null while a stream is running. `mode: 'compact'` marks the
 	 *  auto-compaction turn (assistantIndex -1: it writes no chat bubble). */
@@ -718,6 +727,11 @@ class ChatStore {
 				? storedDefault
 				: null;
 		this.newChatPrefs = loadNewChatPrefs();
+		// 4a: the startup project restore can set the current project before
+		// conversations exist (the chat view may not be mounted yet); re-run
+		// the apply now that the list is loaded.
+		this.lastProjectPath = null;
+		this.applyProjectConversation();
 		void this.refreshKeys();
 		void this.refreshStatus();
 	}
@@ -1051,6 +1065,54 @@ class ChatStore {
 		void this.refreshStatus();
 	}
 
+	/** Restores the conversation a project remembers (4a session). The
+	 *  last-project guard makes the repeat calls from the apply effect
+	 *  no-ops, so a manual conversation switch is never undone; init()
+	 *  clears the guard so the apply also runs once conversations load.
+	 *  A project without a chat to restore gets an empty one — the chat
+	 *  surface must never show another project's conversation. */
+	applyProjectConversation(): void {
+		const path = workspaces.currentPath;
+		if (path === this.lastProjectPath) return;
+		this.lastProjectPath = path;
+		if (path === null) return;
+		const remembered = workspaces.sessionFor(path).activeConversation;
+		if (remembered !== null && this.conversations.some((c) => c.id === remembered)) {
+			if (remembered !== this.activeId) this.selectConversation(remembered);
+			return;
+		}
+		// First open, or the remembered chat is gone: open an empty chat in
+		// this project (same provider chain as the view's "+" button). It is
+		// recorded into the session, so later opens restore it instead of
+		// stacking empties.
+		const provider = this.activeProvider ?? this.providers[0];
+		if (provider === undefined) return;
+		this.newConversation(provider);
+	}
+
+	/** Records the active conversation into the current project's session, so
+	 *  reopening the project reopens the chat that was left on it. Only the
+	 *  project's OWN chats belong there: a chat from another project (or a
+	 *  legacy global one) opened from the global list must not become this
+	 *  project's remembered chat — its turns would then run against its own
+	 *  folder while another project is open. A null active id never
+	 *  overwrites a remembered one. */
+	noteActiveConversation(): void {
+		const path = workspaces.currentPath;
+		if (path === null) return;
+		const active = this.conversations.find((c) => c.id === this.activeId);
+		if (active === undefined || active.workspace !== path) return;
+		workspaces.noteActiveConversation(path, this.activeId);
+	}
+
+	/** The folder a turn runs against (4a): the conversation's project when
+	 *  it has one, else the currently opened folder (legacy/global chats). */
+	private workspaceFor(conv: Conversation): string | null {
+		return typeof conv.workspace === 'string' && conv.workspace !== ''
+			? conv.workspace
+			: ui.workspacePath;
+	}
+
 	newConversation(provider: Provider): string {
 		const conv: Conversation = {
 			id: newId(),
@@ -1064,7 +1126,11 @@ class ChatStore {
 			// before the first message sticks for this conversation.
 			autoCompact: this.newChatPrefs.autoCompact,
 			webTools: this.newChatPrefs.webTools,
-			execTools: this.newChatPrefs.execTools
+			execTools: this.newChatPrefs.execTools,
+			// 4a: a chat created inside a project belongs to it — the send
+			// path runs its turns against this folder, not whatever happens
+			// to be open when the chat is reopened.
+			workspace: ui.workspacePath ?? undefined
 		};
 		this.conversations = [conv, ...this.conversations];
 		this.activeId = conv.id;
@@ -1377,8 +1443,8 @@ class ChatStore {
 					channel,
 					{ ...provider, model },
 					history,
-					allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
-					ui.workspacePath,
+					allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },
+					this.workspaceFor(conv),
 					skillNames.length > 0 ? skillNames : null,
 					// Web tools: default on, narrowed by BOTH the per-conversation
 					// toggle and the global Settings opt-out (either off = off).
@@ -1929,7 +1995,7 @@ class ChatStore {
 				channel,
 				{ ...provider, model },
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
-				allOff ? null : { project_root: ui.workspacePath, enabled: rules.enabled },
+				allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },
 				// No file tools, no skills, no web tools and no command tools in a
 				// compaction turn: the summary never writes, never fetches, never
 				// runs commands and never needs skill instructions.

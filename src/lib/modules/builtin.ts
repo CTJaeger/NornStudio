@@ -45,6 +45,23 @@ registerModule({
 	load: async () => ({ component: (await import('../views/ChatView.svelte')).default })
 });
 
+/** Projects (4a): the organisation page's entry — a filled folder with list
+ *  rows inside (Strato grammar: one fill shape plus stroke paths, 24x24). */
+export const ICON_PROJECTS = `<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2.2 2.2h7.8A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M7.4 12.4h9.2M7.4 15.8h5.6"/>`;
+
+registerModule({
+	id: 'core.projects',
+	name: 'Projects',
+	version: '0.1.0',
+	description:
+		'Project workspaces: register folders, reopen them with their session (chats, tabs, view), assign and find chats.',
+	surface: 'main',
+	icon: ICON_PROJECTS,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/ProjectsView.svelte')).default })
+});
+
 registerModule({
 	id: 'core.editor',
 	name: 'Editor',

@@ -14,12 +14,15 @@ import {
 	ICON_AGENTS,
 	ICON_CHAT,
 	ICON_GIT,
+	ICON_PROJECTS,
 	ICON_SETTINGS,
 	ICON_SKILLS,
 	ICON_TOOLS
 } from '../lib/modules/builtin';
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
+import { chat } from '../lib/stores/chat.svelte';
+import { workspaces } from '../lib/stores/workspaces.svelte';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
 
@@ -106,6 +109,70 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 // Agents follow view (Phase 3b/3c): same fixed-entry pattern — the chat
 // strip segment is a shortcut while a task runs, not the only door.
 const agentsModule = allModules().find((m) => m.id === 'core.agents');
+// Project workspaces (4a): the organisation page, fixed entry above chat.
+const projectsModule = allModules().find((m) => m.id === 'core.projects');
+
+/** Rail toggle (4a): re-clicking the active entry leaves the module — with a
+ *  project open that means its chat surface (the workspace home), without one
+ *  the welcome screen. Files and tools overlay the chat, never replace it
+ *  with a dead end. */
+function toggleMain(id: string): void {
+	ui.mainView = ui.mainView === id ? (ui.workspacePath ? 'core.chat' : null) : id;
+}
+
+// Session memory (4a): record the project's last view and tab paths as they
+// change, so reopening the project restores them. The image viewer is never
+// recorded — it needs an open image — and neither is the projects page: the
+// overview is where projects are opened FROM, so recording it would land the
+// next open back on the page the user just left. All three notes skip the
+// restore window: they read the LIVE ui state, and during a swap that state
+// belongs to the project being left, not the one being restored.
+$effect(() => {
+	const view = ui.mainView;
+	const path = ui.workspacePath;
+	if (ui.restoring) return;
+	if (path === null || view === null || view === 'core.imageviewer' || view === 'core.projects') {
+		return;
+	}
+	workspaces.noteView(path, view);
+});
+
+$effect(() => {
+	const tabs = ui.tabs;
+	const path = ui.workspacePath;
+	if (ui.restoring) return;
+	if (path === null) return;
+	workspaces.noteEditorTabs(path, tabs.map((tab) => tab.path));
+});
+
+// Project conversations (4a): switching projects restores the conversation it
+// remembers; the active one is recorded back into the session.
+$effect(() => {
+	chat.applyProjectConversation();
+});
+$effect(() => {
+	if (ui.restoring) return;
+	chat.noteActiveConversation();
+});
+
+// Overlay fix (4a): leaving the editor by any route other than closing its
+// last tab retires the return target, so it always names the view the user
+// came from most recently.
+$effect(() => {
+	const view = ui.mainView;
+	if (view !== null && view !== 'core.editor') ui.editorReturnTo = null;
+});
+
+const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null);
+
+onMount(() => {
+	// 4a: reopen the app and land where it was left — the last project with
+	// its session (view, tabs, conversation). Welcome only when none.
+	void (async () => {
+		const path = await workspaces.resolveStartup();
+		if (path !== null) await ui.openWorkspace(path);
+	})();
+});
 </script>
 
 <div
@@ -137,12 +204,34 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 			</button>
 		{/each}
 		<span class="spacer"></span>
+		<!-- Projects (4a): the organisation page above the workspace home. -->
+		{#if projectsModule && isActive(projectsModule)}
+			<button
+				class:active={ui.mainView === 'core.projects'}
+				title={projectsModule.name}
+				onclick={() => toggleMain('core.projects')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_PROJECTS}
+				</svg>
+			</button>
+		{/if}
 		<!-- Chat-first core: chat is a main-surface module with a fixed entry
 		     point in the activity bar (same pattern as Settings). -->
 		<button
 			class:active={ui.mainView === 'core.chat'}
 			title={t('chat.title')}
-			onclick={() => (ui.mainView = ui.mainView === 'core.chat' ? null : 'core.chat')}
+			onclick={() => toggleMain('core.chat')}
 		>
 			<svg
 				viewBox="0 0 24 24"
@@ -162,7 +251,7 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 			<button
 				class:active={ui.mainView === 'core.agents'}
 				title={agentsModule.name}
-				onclick={() => (ui.mainView = ui.mainView === 'core.agents' ? null : 'core.agents')}
+				onclick={() => toggleMain('core.agents')}
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -183,7 +272,7 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 			<button
 				class:active={ui.mainView === 'core.tools'}
 				title={toolsModule.name}
-				onclick={() => (ui.mainView = ui.mainView === 'core.tools' ? null : 'core.tools')}
+				onclick={() => toggleMain('core.tools')}
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -204,7 +293,7 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 			<button
 				class:active={ui.mainView === 'core.skills'}
 				title={skillsModule.name}
-				onclick={() => (ui.mainView = ui.mainView === 'core.skills' ? null : 'core.skills')}
+				onclick={() => toggleMain('core.skills')}
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -225,7 +314,7 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 			<button
 				class:active={ui.mainView === 'core.git'}
 				title={gitModule.name}
-				onclick={() => (ui.mainView = ui.mainView === 'core.git' ? null : 'core.git')}
+				onclick={() => toggleMain('core.git')}
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -245,7 +334,7 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 		<button
 			class:active={ui.mainView === 'core.settings'}
 			title={t('shell.settings')}
-			onclick={() => (ui.mainView = ui.mainView === 'core.settings' ? null : 'core.settings')}
+			onclick={() => toggleMain('core.settings')}
 		>
 			<svg
 				viewBox="0 0 24 24"
@@ -327,7 +416,24 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 	</main>
 
 	<footer class="statusbar">
-		<span>{ui.workspacePath ?? t('shell.noFolder')}</span>
+		<!-- Project name (4a) doubles as the quick switcher: clicking opens
+		     the projects page; without a project the folder shows as before. -->
+		<span
+			class="status-project"
+			title={t('shell.projectSwitch')}
+			role="button"
+			tabindex="0"
+			onclick={() => {
+				if (projectsModule && isActive(projectsModule)) ui.mainView = 'core.projects';
+			}}
+			onkeydown={(e) => {
+				if ((e.key === 'Enter' || e.key === ' ') && projectsModule && isActive(projectsModule)) {
+					ui.mainView = 'core.projects';
+				}
+			}}
+		>
+			{projectName ?? ui.workspacePath ?? t('shell.noFolder')}
+		</span>
 		{#if ui.activities.length > 0}
 			<!-- "Working" signal: a long operation must
 			     never look like a freeze. Names what is running (compaction,
@@ -497,6 +603,16 @@ const agentsModule = allModules().find((m) => m.id === 'core.agents');
 		border-top: 1px solid var(--border);
 		overflow: hidden;
 		white-space: nowrap;
+	}
+	.status-project {
+		cursor: pointer;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.status-project:hover {
+		color: var(--fg);
+		text-decoration: underline;
 	}
 	.status-error {
 		color: var(--fg-error);

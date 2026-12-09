@@ -723,6 +723,62 @@ Deferred (not on this checklist): chat-agent git tools (`run_command` covers
 git), reading GitHub-Actions results, chat-composer review launch, MCP /
 multi-agent orchestration / codebase RAG (long-term).
 
+## Phase 4 — Project Workspaces
+
+Plan agreed 2026-12-09 (planner pass + user decisions: old chats stay in a
+Global group and are assigned from the Projects page with confirm; one
+folder per project, the path is the identity; clicking a project opens its
+chat surface; tabs switch first, parallel streaming lands in 4c). The rail
+gains a Projects button; the "No folder" status text becomes the project
+name plus a quick switcher. Multi-root workspaces and multi-window are
+out: watcher/git/exec/file tools are single-root throughout and
+localStorage is shared across webviews.
+
+### 4a — Project foundation, Projects page, session restore, overlay fix (→ 0.26.0)
+- [x] `stores/workspaces.svelte.ts`: project registry (path = identity,
+      label, lastOpened), current project, per-project session state (last
+      main view, open conversation ids, editor tab paths); versioned
+      localStorage key, per-field validation like settings (C9 pattern)
+- [x] One-time discover-and-confirm import of `norn.recentFolders` into the
+      registry (count shown); the old key keeps working and is never deleted
+      silently
+- [x] `core.projects` main-surface module + rail button (top of the fixed
+      group, Strato icon): project list (add via dialog, open, rename label,
+      remove with confirm), missing-folder flag with re-link prompt,
+      per-project chat counts
+- [x] `ui.openWorkspace` becomes project-aware: sets the current project and
+      restores its session (view, conversation selection, editor tab paths
+      re-read from disk in a capped batch), re-arms watcher and git; startup
+      auto-restores the last project, welcome only when none
+- [x] Project-based chats (pulled from 4b: the field is what the Projects
+      page counts and what makes a project more than a folder):
+      `Conversation.workspace?: string`, additive (absent = legacy global);
+      the send path uses the conversation's workspace for `workspace_root`
+      and `project_root`, falling back to the live UI state
+- [x] Status bar shows the project name + quick switcher (extends the
+      existing signal, does not replace it)
+- [x] Overlay fix: the image viewer's return-to slot generalized to the
+      editor — closing the last tab lands on the project's last view, never
+      welcome; rail re-click toggles to welcome only when no project is open
+- [x] i18n en/de; gates + cargo/npm audit + review passes before commit
+
+### 4b — Chat tabs + project hygiene (→ 0.27.0)
+- [ ] Chat tab bar replaces the conversation `<select>`; new chats land in
+      the current project; the Projects page lists per-project chats live
+- [ ] Tabs switch, but one stream runs at a time until 4c (honest UI copy)
+- [ ] Tree-reload guard scoped to the current project; conversation delete
+      offers memory/checkpoint cleanup with confirm (fixes the existing
+      orphan drift); project-aware conversation cap/eviction
+- [ ] i18n en/de; gates + audit + review passes
+
+### 4c — Parallel turns + workspace polish (→ 0.28.0)
+- [ ] `streaming`/`sending`/queue/approval from single slot to a
+      per-conversation map; per-tab send/stop/approval; status strip counts
+      N running turns (isolated refactor, keeps the race guards)
+- [ ] Tab drag-reorder + middle-click close; per-project default
+      provider/model; Agents view project filter
+- [ ] i18n en/de; gates + audit + review passes
+
 ## Long-Term Vision (post-MVP)
 
 - [ ] MCP (Model Context Protocol) client support
