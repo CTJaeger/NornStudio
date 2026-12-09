@@ -999,6 +999,14 @@ pub async fn audit_start(
         let msg = e.clone();
         agents.update(&app, &channel, move |t| {
             if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                // A stage that was mid-run when the body errored would
+                // otherwise strand its card at "running" forever.
+                for s in &mut t.audit_stages {
+                    if s.status == "running" {
+                        s.status = "skipped";
+                        s.detail = format!("audit stopped early: {msg}");
+                    }
+                }
                 t.status = TaskStatus::Failed;
                 t.detail = msg;
             }
