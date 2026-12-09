@@ -579,7 +579,7 @@ never silent); chat-agent git tools wait for Phase 3 (tool loop ready).
 Execution plan agreed 2026-12-09 (planner pass + user decisions: detail view =
 main-area module; write approval = ask per write + per-conversation allow;
 search = `ignore`+`regex` crates; cadence = one version per sub-phase).
-Order 3a → 3b → 3c → 3d → 3e; 3d and 3e are independent and can move.
+Order 3a → 3b → 3c → 3d → 3e → 3f; 3d and 3e are independent and can move.
 
 Already shipped (do not redo): file tools + `run_command` + the tool loop and
 live tool log (0.7.0 / 1f); the run-command approval machinery (1f); the
@@ -696,9 +696,32 @@ review agents as an optional chained stage.
       best-effort (a read error warns and skips, never fails the turn)
 - [x] i18n en/de for the popover and memory button; version bump 0.24.0
 
+### 3f — Model-managed memory notes (→ 0.25.0)
+The write side of the 3e memory doc: the model itself decides what to
+remember. Design calls (user, 2026-12-09): no approval card (like
+`report_finding`); append-only section in the memory `.md` (not a structured
+JSON store) — the model never rewrites or deletes user content and "forgets"
+by writing a correction note.
+- [ ] `memory_note {text}` tool (≤2000 chars, chat turns only): appends a
+      timestamped bullet under a `## Model notes` heading in the conversation's
+      memory doc; heading created on first note; atomic temp+rename write;
+      refusals (empty/overlong/full doc) go back to the model as the tool
+      result, never fail the turn
+- [ ] Append bound: doc past 256 KiB refuses new notes until the user trims
+      it in the editor (the size gate runs before the read)
+- [ ] Injection two-sided when notes exist: head of the user doc + tail of
+      the newest notes (both char-boundary safe), middle-omitted marker;
+      docs without notes keep the 3e head-only cut; the tail is read with a
+      seek, never a full-file read
+- [ ] Tool gated like the other surfaces: offered and dispatched only on
+      chat turns with a conversation scope, so a hallucinated call on any
+      other turn hits the unknown-tool error
+- [ ] Tests for the note builder (heading once, newline folding, bounds) and
+      the two-sided cap; gates + cargo/npm audit + review passes before commit
+
 Deferred (not on this checklist): chat-agent git tools (`run_command` covers
-git), reading GitHub-Actions results, a model-managed memory tool, chat-composer
-review launch, MCP / multi-agent orchestration / codebase RAG (long-term).
+git), reading GitHub-Actions results, chat-composer review launch, MCP /
+multi-agent orchestration / codebase RAG (long-term).
 
 ## Long-Term Vision (post-MVP)
 

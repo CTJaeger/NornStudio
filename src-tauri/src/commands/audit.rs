@@ -602,7 +602,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// (file suffix, header line) for one run, e.g. ("20261209-1504",
 /// "2026-12-09 15:04 UTC").
-fn utc_stamp() -> (String, String) {
+pub(crate) fn utc_stamp() -> (String, String) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

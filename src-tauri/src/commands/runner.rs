@@ -380,7 +380,16 @@ pub fn start_turn(
                 .unwrap_or_else(|| {
                     std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
                 });
-            let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on || report_finding)
+            // Phase 3f: chat turns can write memory notes. The tool needs a
+            // conversation scope — the memory doc is per conversation — so
+            // a scopeless chat turn (should not exist, but the type allows
+            // it) does not offer the tool.
+            let memory_note_on = kind_for_mem == "chat" && exec_scope_for_mem.is_some();
+            let tools_enabled = (file_tools_on
+                || web_tools_on
+                || exec_tools_on
+                || report_finding
+                || memory_note_on)
                 && matches!(
                     config.kind,
                     providers::ProviderKind::OpenAiCompat
@@ -421,6 +430,9 @@ pub fn start_turn(
                 }
                 if report_finding {
                     specs.push(workflows::report_finding_spec());
+                }
+                if memory_note_on {
+                    specs.push(crate::commands::memory::memory_note_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = providers::stream_chat(
@@ -530,6 +542,24 @@ pub fn start_turn(
                                 "invalid finding: {e} — arguments must be a JSON object with severity, file, description and suggestion"
                             )),
                         }
+                    } else if memory_note_on && call.name == "memory_note" {
+                        // Phase 3f: model-written memory notes. Bounded,
+                        // append-only, user-visible — no approval card (the
+                        // design decision); every refusal goes back to the
+                        // model as the tool result, like report_finding's.
+                        let app_for_note = app_for_task.clone();
+                        let scope_for_note = exec_scope_for_mem.clone();
+                        let arguments = call.arguments.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::commands::memory::append_note(
+                                &app_for_note,
+                                scope_for_note.as_deref(),
+                                &arguments,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("memory note task failed: {e}")))
+                        .map(|()| "memory note recorded".to_string())
                     } else if web_tools_on
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
                     {

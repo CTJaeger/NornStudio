@@ -44,7 +44,7 @@ static IN_FLIGHT_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Releases the reserved paths from the in-flight set on every exit path
 /// (including a `?`-early return), the only reliable release point. Rename
 /// reserves source and target together, so the set holds several paths.
-struct InFlightGuard<'a> {
+pub(crate) struct InFlightGuard<'a> {
     set: MutexGuard<'a, Vec<PathBuf>>,
     paths: Vec<PathBuf>,
 }
@@ -61,7 +61,7 @@ impl Drop for InFlightGuard<'_> {
 
 /// Reserves paths for one operation; a path already in flight (a save or
 /// another op) is refused instead of interleaved.
-fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard<'static>, String> {
+pub(crate) fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard<'static>, String> {
     let mut set = IN_FLIGHT_WRITES
         .lock()
         .map_err(|_| "save guard lock poisoned".to_string())?;
