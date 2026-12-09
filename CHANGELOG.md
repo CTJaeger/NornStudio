@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-09
+
+### Added
+
+- **Agent follow view** — a new Agents activity-bar entry opens a main view
+  with the live task tree: conversation groups, per-task status chips, a
+  ticking elapsed timer, the current detail line and the tool log with
+  ✓/✕/⋯ glyphs, plus a per-task Stop. The chat status strip carries a
+  clickable segment ("N running — <model>", amber "N waiting" while an
+  approval card parks) and the app bar keeps the never-freeze signal while
+  any task runs.
+- **Agent task registry** — the backend keeps a capped registry (finished
+  tasks evicted first) and pushes the whole snapshot on every change
+  (`agent://tasks`); a view mounting late attaches via `agent_tasks_snapshot`.
+  The follow view's Stop routes through the same cancel path as the chat
+  strip's, so stop semantics cannot drift.
+
+### Changed
+
+- **Turn runner extracted** — the whole turn (governor booking, key/rules/
+  skills assembly, tool loop, approval parking, registry updates, every exit
+  path) now lives in `commands/runner.rs` behind `start_turn`/`cancel_turn`,
+  so the Phase 3c workflows reuse the exact machinery instead of a second
+  implementation. The `chat_stream` IPC wire is unchanged.
+
+### Fixed
+
+- **App-bar activity signal converges** — `setActivity` only reassigns the
+  activities array when the entry actually changes; previously a caller
+  inside an `$effect` (the agents signal) tracked the read inside and
+  retriggered forever (`effect_update_depth_exceeded`).
+- **Round-limit calls reach the follow view** — tool calls announced but
+  never run (round limit) also land in the registry tool log, closed as
+  failed, so bubble and follow view agree.
+
 ## [0.20.0] - 2026-12-09
 
 ### Added
