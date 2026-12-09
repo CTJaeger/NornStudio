@@ -244,6 +244,7 @@ pub fn start_turn(
             started_ms: agents::now_ms(),
             tools: Vec::new(),
             findings: Vec::new(),
+            audit_stages: Vec::new(),
         },
     );
     let handle = tokio::spawn(async move {
@@ -614,17 +615,21 @@ pub fn start_turn(
 /// Aborts a running stream; the frontend shows the partial text as final.
 /// The follow view's Stop goes through the same path (agents.rs routes it
 /// here), so stop semantics cannot drift between the two entry points.
+/// Returns whether a join handle existed (and was aborted): audit runs
+/// (Phase 3d) register no handle and stop cooperatively, so their caller
+/// needs to know to park the status itself.
 pub fn cancel_turn(
     app: &tauri::AppHandle,
     state: &ChatState,
     agents: &AgentState,
     channel: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let handle = state
         .cancels
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?
         .remove(channel);
+    let had_handle = handle.is_some();
     if let Some(handle) = handle {
         handle.abort();
         // The follow view must not keep a dead turn as "running" — but a
@@ -643,7 +648,7 @@ pub fn cancel_turn(
         let prefix = format!("{channel}:");
         map.retain(|id, _| !id.starts_with(&prefix));
     }
-    Ok(())
+    Ok(had_handle)
 }
 
 /// Parks the turn on a user approval card and waits for the decision. Returns

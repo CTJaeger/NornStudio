@@ -36,11 +36,38 @@ pub struct WorkflowInfo {
     pub description: String,
 }
 
-struct WorkflowDef {
-    id: &'static str,
-    name: &'static str,
+pub(crate) struct WorkflowDef {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
     description: &'static str,
     prompt: &'static str,
+}
+
+/// `pub(crate)`: the Phase 3d audit pipeline chains the four workflows on
+/// the worktree diff after its deterministic stages.
+pub(crate) fn review_workflows() -> &'static [WorkflowDef] {
+    WORKFLOWS
+}
+
+/// The full first-message body for one review run: prompt + material + the
+/// shared reporting rules, in one place so the audit chain and the launch
+/// form cannot drift.
+pub(crate) fn review_message(def: &WorkflowDef, material: &str) -> String {
+    format!(
+        "{}--- REVIEW MATERIAL ---\n{}\n\n{}",
+        def.prompt, material, REPORT_RULES
+    )
+}
+
+/// `pub(crate)`: the audit chain reviews the worktree diff.
+pub(crate) fn review_material(root: &str) -> Result<String, String> {
+    assemble_material(
+        root,
+        &ReviewTarget {
+            kind: "diff".into(),
+            path: None,
+        },
+    )
 }
 
 /// The shared tail: how findings travel and how the turn closes. Kept out

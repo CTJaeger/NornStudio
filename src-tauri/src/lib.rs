@@ -46,6 +46,8 @@ pub fn run() {
             commands::agents::agent_stop_task,
             commands::workflows::workflow_list,
             commands::workflows::workflow_start,
+            commands::audit::audit_plan,
+            commands::audit::audit_start,
             commands::chat::chat_stream,
             commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,

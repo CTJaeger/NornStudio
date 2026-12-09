@@ -248,7 +248,7 @@ pub fn chat_cancel(
     agents: State<'_, AgentState>,
     channel: String,
 ) -> Result<(), String> {
-    runner::cancel_turn(&app, &state, agents.inner(), &channel)
+    runner::cancel_turn(&app, &state, agents.inner(), &channel).map(|_| ())
 }
 
 /// Current slot usage + governor cap for one provider (status strip).

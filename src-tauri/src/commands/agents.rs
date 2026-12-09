@@ -75,6 +75,22 @@ pub struct Finding {
     pub suggestion: String,
 }
 
+/// One deterministic (or chained-review) stage of an audit run, Phase 3d.
+/// The AgentsView Audit tab renders these as per-tool cards; the status
+/// vocabulary doubles as the wire spelling.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditStage {
+    pub id: String,
+    pub label: String,
+    /// running | ok | warn | fail | skipped | timeout
+    pub status: &'static str,
+    /// One-line outcome: exit code, skip reason, timeout.
+    pub detail: String,
+    pub findings: Vec<Finding>,
+    /// Capped raw tail for the card's disclosure pane.
+    pub tail: String,
+}
+
 /// One agent task: a chat turn today, a workflow run from Phase 3c on.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentTask {
@@ -98,6 +114,8 @@ pub struct AgentTask {
     pub tools: Vec<TaskTool>,
     /// Review findings reported during a workflow turn (Phase 3c).
     pub findings: Vec<Finding>,
+    /// Audit pipeline stages (Phase 3d); empty for chat and plain reviews.
+    pub audit_stages: Vec<AuditStage>,
 }
 
 /// Finished tasks kept around for the follow view; past this cap the oldest
@@ -240,7 +258,20 @@ pub fn agent_stop_task(
 ) -> Result<(), String> {
     let task = agents.get(&id).ok_or("unknown task")?;
     let channel = task.cancel_channel.ok_or("task is not cancellable")?;
-    crate::commands::runner::cancel_turn(&app, &chat, agents.inner(), &channel)
+    let had_handle =
+        crate::commands::runner::cancel_turn(&app, &chat, agents.inner(), &channel)?;
+    // Audit runs (Phase 3d) have no inflight join handle — the engine
+    // cooperatively polls its own task status — so a stop with no handle
+    // still has to park the task as Stopped for the engine to see.
+    if !had_handle {
+        agents.update(&app, &channel, |t| {
+            if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
+                t.status = TaskStatus::Stopped;
+                t.detail = "stopped by the user".to_string();
+            }
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -260,6 +291,7 @@ mod tests {
             started_ms: ms,
             tools: Vec::new(),
             findings: Vec::new(),
+            audit_stages: Vec::new(),
         }
     }
 

@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod audit;
 pub mod chat;
 pub mod clipboard;
 pub mod context;
