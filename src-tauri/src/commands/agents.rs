@@ -2,11 +2,11 @@
 //! doing, so the status strip and the follow view can show progress without
 //! each surface re-deriving it from chat events.
 //!
-//! The registry is the single source: the turn runner (chat.rs) registers a
-//! task per turn and updates it as the turn streams (tool log, approval
-//! waits, outcome); workflow runs (Phase 3c/3d) will register their own
-//! tasks through the same helpers. Every change pushes the WHOLE snapshot as
-//! one `agent://tasks` event — the task count is small (capped below), and a
+//! The registry is the single source: the turn runner (runner.rs) registers
+//! a task per turn and updates it as the turn streams (tool log, approval
+//! waits, outcome); workflow runs (Phase 3c/3d) register their own tasks
+//! through the same helpers. Every change pushes the WHOLE snapshot as one
+//! `agent://tasks` event — the task count is small (capped below), and a
 //! full snapshot can never miss an update the way per-task deltas could.
 
 use std::collections::HashMap;
@@ -37,6 +37,44 @@ pub struct TaskTool {
     pub ok: Option<bool>,
 }
 
+/// How loud a review finding is (Phase 3c). The wire vocabulary is
+/// lowercase so the model's `report_finding` arguments and the UI chips
+/// share one spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Critical,
+    Warning,
+    Note,
+}
+
+impl Severity {
+    /// Human label for tool acks and log lines.
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Critical => "critical",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        }
+    }
+}
+
+/// One structured review finding, reported by a workflow turn through the
+/// `report_finding` tool. Lenient on the descriptive fields: a missing line
+/// or suggestion degrades to 0/"" instead of failing the call — the model
+/// gets the error text back only for a malformed severity/file.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub file: String,
+    #[serde(default)]
+    pub line: u32,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub suggestion: String,
+}
+
 /// One agent task: a chat turn today, a workflow run from Phase 3c on.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentTask {
@@ -58,6 +96,8 @@ pub struct AgentTask {
     pub started_ms: u64,
     /// Tool calls in order, each closing when its result lands.
     pub tools: Vec<TaskTool>,
+    /// Review findings reported during a workflow turn (Phase 3c).
+    pub findings: Vec<Finding>,
 }
 
 /// Finished tasks kept around for the follow view; past this cap the oldest
@@ -219,6 +259,7 @@ mod tests {
             cancel_channel: None,
             started_ms: ms,
             tools: Vec::new(),
+            findings: Vec::new(),
         }
     }
 

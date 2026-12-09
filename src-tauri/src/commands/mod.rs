@@ -23,3 +23,4 @@ pub mod subscription;
 pub mod tools;
 pub mod watch;
 pub mod web;
+pub mod workflows;

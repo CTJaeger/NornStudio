@@ -15,6 +15,7 @@ use tauri::Emitter;
 use tokio::sync::oneshot;
 
 use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
+use crate::commands::workflows;
 use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
@@ -150,6 +151,13 @@ pub struct TurnRequest {
     pub exec_tools: Option<bool>,
     /// The conversation id the "always allow" set is keyed by.
     pub exec_scope: Option<String>,
+    /// Task family for the follow view: "chat" or "review".
+    pub kind: String,
+    /// Human label: the model id for chat turns, the workflow name for reviews.
+    pub label: String,
+    /// Adds the `report_finding` tool and routes its calls into the task's
+    /// findings list (Phase 3c review workflows).
+    pub report_finding: bool,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -175,6 +183,9 @@ pub fn start_turn(
         web_tools,
         exec_tools,
         exec_scope,
+        kind,
+        label,
+        report_finding,
     } = req;
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
@@ -225,13 +236,14 @@ pub fn start_turn(
             id: channel.clone(),
             parent: None,
             conversation: Some(allow_key_for_task.clone()),
-            kind: "chat".to_string(),
-            label: config.model.clone(),
+            kind,
+            label,
             status: TaskStatus::Running,
             detail: "starting".to_string(),
             cancel_channel: Some(channel.clone()),
             started_ms: agents::now_ms(),
             tools: Vec::new(),
+            findings: Vec::new(),
         },
     );
     let handle = tokio::spawn(async move {
@@ -335,7 +347,7 @@ pub fn start_turn(
                 .unwrap_or_else(|| {
                     std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
                 });
-            let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on)
+            let tools_enabled = (file_tools_on || web_tools_on || exec_tools_on || report_finding)
                 && matches!(
                     config.kind,
                     providers::ProviderKind::OpenAiCompat
@@ -373,6 +385,9 @@ pub fn start_turn(
                 }
                 if exec_tools_on {
                     specs.extend(exec::tool_specs());
+                }
+                if report_finding {
+                    specs.push(workflows::report_finding_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = providers::stream_chat(
@@ -452,7 +467,30 @@ pub fn start_turn(
                     // instead of running. Without that gate a file call would
                     // resolve against the empty default root (the process CWD)
                     // and could write outside any opened folder.
-                    let result = if web_tools_on
+                    let result = if report_finding && call.name == "report_finding" {
+                        // Review workflows (Phase 3c): the wire schema IS the
+                        // validation — a malformed call comes back to the
+                        // model as a tool error it can fix, and a good one
+                        // lands in the task's findings list live.
+                        let finding: agents::Finding = serde_json::from_str(&call.arguments)
+                            .map_err(|e| {
+                                format!(
+                                    "invalid finding: {e} — arguments must be a JSON object with severity, file, description and suggestion"
+                                )
+                            })?;
+                        let ack = format!(
+                            "{} finding recorded in {}:{} — the verdict paragraph closes the run",
+                            finding.severity.label(),
+                            finding.file,
+                            finding.line
+                        );
+                        let detail = format!("{}:{}", finding.file, finding.line);
+                        agents.update(&app_for_task, &channel_for_approval, |t| {
+                            t.findings.push(finding.clone());
+                            t.detail = detail;
+                        });
+                        Ok(ack)
+                    } else if web_tools_on
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
                     {
                         web::execute(&call.name, &call.arguments).await

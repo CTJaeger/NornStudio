@@ -200,6 +200,9 @@ pub async fn chat_stream(
         agents,
         channel,
         runner::TurnRequest {
+            // label reads config.model before config moves into the request.
+            kind: "chat".into(),
+            label: config.model.clone(),
             config,
             messages,
             rules,
@@ -208,6 +211,7 @@ pub async fn chat_stream(
             web_tools,
             exec_tools,
             exec_scope,
+            report_finding: false,
         },
     )?;
     Ok(())

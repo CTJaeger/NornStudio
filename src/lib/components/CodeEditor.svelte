@@ -24,12 +24,17 @@ let {
 	doc = '',
 	filename = '',
 	onChange = (_doc: string) => {},
-	onSave = () => {}
+	onSave = () => {},
+	/** "Open at line" request (Phase 3c findings): on every new seq the view
+	 *  scrolls to the 1-based line and puts the cursor there. The host only
+	 *  passes it when it names the tab this editor shows. */
+	reveal = null
 }: {
 	doc?: string;
 	filename?: string;
 	onChange?: (doc: string) => void;
 	onSave?: () => void;
+	reveal?: { path: string; line: number; seq: number } | null;
 } = $props();
 
 let host = $state<HTMLDivElement | undefined>(undefined);
@@ -124,6 +129,22 @@ $effect(() => {
 	if (v && d !== v.state.doc.toString()) {
 		v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: d } });
 	}
+});
+
+// "Open at line" (Phase 3c): scroll to the requested line and park the
+// cursor there. Reads `reveal` (reactive) and `view` (plain let, untracked):
+// runs on mount — the build effect above has the view by then — and on every
+// new request.
+$effect(() => {
+	const r = reveal;
+	const v = view;
+	if (!r || !v) return;
+	const line = Math.min(Math.max(1, r.line), v.state.doc.lines);
+	const pos = v.state.doc.line(line).from;
+	v.dispatch({
+		selection: { anchor: pos },
+		effects: EditorView.scrollIntoView(pos, { y: 'center' })
+	});
 });
 
 onDestroy(() => view?.destroy());

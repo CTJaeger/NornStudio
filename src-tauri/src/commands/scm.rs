@@ -91,7 +91,9 @@ fn head_tree(repo: &Repository) -> Result<git2::Tree<'_>, String> {
 
 // -- diff --------------------------------------------------------------------
 
-fn diff_blocking(raw: &str, file: &str) -> Result<GitDiff, String> {
+/// `pub(crate)`: the Phase 3c review workflows assemble their material on
+/// a blocking thread and cannot await the async command.
+pub(crate) fn diff_blocking(raw: &str, file: &str) -> Result<GitDiff, String> {
     let repo = open_repo(raw)?;
     let rel = rel_path(file)?;
     let head = head_tree(&repo)?;

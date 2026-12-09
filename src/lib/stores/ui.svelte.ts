@@ -147,6 +147,11 @@ class UiStore {
 	/** The main view shown before the viewer took over — its close button
 	 *  returns here (without it the only way back was the activity bar). */
 	imageReturnTo: string | null = null;
+	/** Pending "open at line" request (Phase 3c findings): the editor host
+	 *  consumes it and scrolls CodeMirror to the line. `seq` makes every
+	 *  request a new value even for the same line. */
+	reveal = $state<{ path: string; line: number; seq: number } | null>(null);
+	private revealSeq = 0;
 
 	/**
 	 * Sets the footer status message. `kind` picks the styling: errors (the
@@ -269,6 +274,13 @@ class UiStore {
 			this.opening.set(path, pending);
 		}
 		await pending;
+	}
+
+	/** Opens `path` in the editor and asks it to scroll to `line` (1-based) —
+	 *  the findings list's jump-to-line (Phase 3c). */
+	revealLine(path: string, line: number): void {
+		this.reveal = { path, line, seq: ++this.revealSeq };
+		void this.openFile(path);
 	}
 
 	/** C6: tell Rust whether any tab is dirty (the window-close guard reads

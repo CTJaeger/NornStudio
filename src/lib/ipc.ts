@@ -375,6 +375,26 @@ export interface AgentToolStep {
 /** Task lifecycle; `waiting_approval` is a parked approval card. */
 export type AgentTaskStatus = 'running' | 'waiting_approval' | 'done' | 'failed' | 'stopped';
 
+/** How loud a review finding is (Phase 3c). */
+export type FindingSeverity = 'critical' | 'warning' | 'note';
+
+/** One structured review finding, reported live by a review run through the
+ *  `report_finding` tool (Phase 3c). */
+export interface AgentFinding {
+	severity: FindingSeverity;
+	file: string;
+	line: number;
+	description: string;
+	suggestion: string;
+}
+
+/** One built-in specialist review workflow (Phase 3c). */
+export interface WorkflowInfo {
+	id: string;
+	name: string;
+	description: string;
+}
+
 /** One agent task: a chat turn today, a workflow run from Phase 3c on. The
  *  registry pushes the WHOLE list as `agent://tasks` on every change. */
 export interface AgentTask {
@@ -390,6 +410,8 @@ export interface AgentTask {
 	cancel_channel: string | null;
 	started_ms: number;
 	tools: AgentToolStep[];
+	/** Review findings reported during a workflow turn (Phase 3c). */
+	findings: AgentFinding[];
 }
 
 /** Late attach / mount: the current task tree. */
@@ -400,6 +422,33 @@ export function agentTasksSnapshot(): Promise<AgentTask[]> {
 /** Abort one cancellable task from the follow view. */
 export function agentStopTask(id: string): Promise<void> {
 	return invoke<void>('agent_stop_task', { id });
+}
+
+/** The built-in specialist review workflows (Phase 3c). */
+export function workflowList(): Promise<WorkflowInfo[]> {
+	return invoke<WorkflowInfo[]>('workflow_list');
+}
+
+/** Starts one review run: a normal turn on the picked provider whose only
+ *  tool is `report_finding`; findings land in the task live. */
+export function workflowStart(args: {
+	channel: string;
+	workflowId: string;
+	targetKind: 'diff' | 'file';
+	targetPath: string | null;
+	workspaceRoot: string | null;
+	config: ProviderConfig;
+	conversation: string | null;
+}): Promise<void> {
+	return invoke<void>('workflow_start', {
+		channel: args.channel,
+		workflowId: args.workflowId,
+		targetKind: args.targetKind,
+		targetPath: args.targetPath,
+		workspaceRoot: args.workspaceRoot,
+		config: args.config,
+		conversation: args.conversation
+	});
 }
 
 /** Watches the opened workspace recursively; filesystem changes arrive as

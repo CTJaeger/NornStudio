@@ -6,7 +6,75 @@
 import { onMount } from 'svelte';
 import { t } from '../i18n';
 import { agents } from '../stores/agents.svelte';
-import type { AgentTask } from '../ipc';
+import { chat } from '../stores/chat.svelte';
+import { ui } from '../stores/ui.svelte';
+import {
+	workflowList,
+	workflowStart,
+	type AgentTask,
+	type WorkflowInfo
+} from '../ipc';
+
+/** Launch form (Phase 3c): workflow + target + provider, one click away. */
+let workflows = $state<WorkflowInfo[]>([]);
+let workflowId = $state('');
+let targetKind = $state<'diff' | 'file'>('diff');
+let filePath = $state('');
+let providerId = $state('');
+let launchError = $state<string | null>(null);
+let launching = $state(false);
+
+onMount(() => {
+	void workflowList()
+		.then((list) => {
+			workflows = list;
+			if (workflowId === '' && list.length > 0) workflowId = list[0].id;
+		})
+		.catch(() => undefined);
+	if (providerId === '') {
+		providerId = chat.activeProvider?.id ?? chat.providers[0]?.id ?? '';
+	}
+});
+
+function startRun(): void {
+	launchError = null;
+	const p = chat.providers.find((x) => x.id === providerId);
+	if (!p) {
+		launchError = t('agents.needProvider');
+		return;
+	}
+	if (!ui.workspacePath) {
+		launchError = t('agents.needWorkspace');
+		return;
+	}
+	// The composer's model wins for the active provider; elsewhere the
+	// provider's own default model stands in.
+	const model =
+		chat.activeProvider?.id === p.id && chat.activeModel ? chat.activeModel : p.model;
+	launching = true;
+	void workflowStart({
+		channel: crypto.randomUUID(),
+		workflowId,
+		targetKind,
+		targetPath: targetKind === 'file' ? filePath || null : null,
+		workspaceRoot: ui.workspacePath,
+		config: { ...p, model },
+		conversation: chat.active?.id ?? null
+	})
+		.catch((err: unknown) => {
+			launchError = String(err);
+		})
+		.finally(() => {
+			launching = false;
+		});
+}
+
+/** Findings carry repo-relative paths; the editor needs the absolute one.
+ *  Workspace == repo root in the common case; a subfolder workspace opens
+ *  the relative path against the root we have (documented limitation). */
+function findingPath(file: string): string {
+	return ui.workspacePath ? `${ui.workspacePath.replace(/\/+$/, '')}/${file}` : file;
+}
 
 /** Ticks so live elapsed times move; only while something is live. */
 let now = $state(Date.now());
@@ -56,6 +124,55 @@ function fmtElapsed(startMs: number): string {
 		<h1>{t('agents.title')}</h1>
 		<span class="hint">{t('agents.hint')}</span>
 	</div>
+
+	<section class="launch">
+		<h2>{t('agents.launchTitle')}</h2>
+		<div class="row">
+			<label class="field">
+				<span>{t('agents.workflow')}</span>
+				<select bind:value={workflowId}>
+					{#each workflows as w (w.id)}
+						<option value={w.id}>{w.name}</option>
+					{/each}
+				</select>
+			</label>
+			<label class="field">
+				<span>{t('agents.target')}</span>
+				<select
+					bind:value={targetKind}
+					onchange={() => {
+						if (targetKind === 'file' && filePath === '' && ui.workspacePath) {
+							filePath = ui.workspacePath;
+						}
+					}}
+				>
+					<option value="diff">{t('agents.targetDiff')}</option>
+					<option value="file">{t('agents.targetFile')}</option>
+				</select>
+			</label>
+			{#if targetKind === 'file'}
+				<label class="field grow">
+					<span>{t('agents.filePath')}</span>
+					<input type="text" bind:value={filePath} />
+				</label>
+			{/if}
+			<label class="field">
+				<span>{t('agents.provider')}</span>
+				<select bind:value={providerId}>
+					{#each chat.providers as p (p.id)}
+						<option value={p.id}>{p.name}</option>
+					{/each}
+				</select>
+			</label>
+			{#if workflows.length > 0}
+				<button class="run" disabled={launching} onclick={startRun}>{t('agents.run')}</button>
+			{/if}
+		</div>
+		{#if launchError}
+			<p class="launch-error">{launchError}</p>
+		{/if}
+	</section>
+
 	{#if agents.tasks.length === 0}
 		<p class="empty">{t('agents.noTasks')}</p>
 	{:else}
@@ -76,6 +193,29 @@ function fmtElapsed(startMs: number): string {
 						</header>
 						{#if task.detail}
 							<p class="detail">{task.detail}</p>
+						{/if}
+						{#if task.findings.length > 0}
+							<ul class="findings">
+								{#each task.findings as f, i (i)}
+									<li>
+										<button
+											class="sev"
+											data-sev={f.severity}
+											title={t('agents.revealHint')}
+											onclick={() => ui.revealLine(findingPath(f.file), f.line)}
+										>
+											{f.severity}
+										</button>
+										<div class="fbody">
+											<p class="fdesc">{f.description}</p>
+											{#if f.suggestion}
+												<p class="ffix">{f.suggestion}</p>
+											{/if}
+											<span class="floc">{f.file}:{f.line}</span>
+										</div>
+									</li>
+								{/each}
+							</ul>
 						{/if}
 						{#if task.tools.length > 0}
 							<ul class="tools">
@@ -119,6 +259,113 @@ function fmtElapsed(startMs: number): string {
 	.empty {
 		opacity: 0.6;
 		margin-top: 1rem;
+	}
+	.launch {
+		border: 1px solid var(--border, #333);
+		border-radius: 6px;
+		padding: 0.6rem 0.8rem;
+		margin-top: 0.8rem;
+	}
+	.launch h2 {
+		font-size: 0.85rem;
+		opacity: 0.7;
+		margin: 0 0 0.5rem;
+	}
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.7rem;
+		align-items: end;
+	}
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		font-size: 0.75rem;
+		opacity: 0.85;
+	}
+	.field.grow {
+		flex: 1;
+		min-width: 12rem;
+	}
+	.field select,
+	.field input {
+		background: var(--bg-main, #111);
+		color: var(--fg);
+		border: 1px solid var(--border, #333);
+		border-radius: 4px;
+		padding: 0.25rem 0.4rem;
+		font-size: 0.8rem;
+	}
+	.run {
+		border: 1px solid var(--accent, #6c93ff);
+		color: var(--accent, #6c93ff);
+		border-radius: 999px;
+		padding: 0.3rem 0.9rem;
+		font-size: 0.8rem;
+		background: none;
+		cursor: pointer;
+	}
+	.run:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.launch-error {
+		color: #e06c6c;
+		font-size: 0.78rem;
+		margin: 0.4rem 0 0;
+	}
+	.findings {
+		list-style: none;
+		margin: 0.5rem 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.findings li {
+		display: flex;
+		gap: 0.5rem;
+		align-items: baseline;
+	}
+	.sev {
+		font-size: 0.68rem;
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		border: 1px solid;
+		background: none;
+		cursor: pointer;
+		text-transform: lowercase;
+		flex-shrink: 0;
+	}
+	.sev[data-sev='critical'] {
+		color: #e06c6c;
+		border-color: #e06c6c;
+	}
+	.sev[data-sev='warning'] {
+		color: #e8b34b;
+		border-color: #e8b34b;
+	}
+	.sev[data-sev='note'] {
+		color: #7ec97e;
+		border-color: #7ec97e;
+	}
+	.fbody {
+		min-width: 0;
+	}
+	.fdesc {
+		margin: 0;
+		font-size: 0.8rem;
+	}
+	.ffix {
+		margin: 0.1rem 0 0;
+		font-size: 0.78rem;
+		opacity: 0.8;
+	}
+	.floc {
+		font-family: monospace;
+		font-size: 0.7rem;
+		opacity: 0.6;
 	}
 	.group h2 {
 		font-size: 0.85rem;

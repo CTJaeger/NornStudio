@@ -123,7 +123,9 @@ fn severity(status: &str) -> u8 {
     }
 }
 
-fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
+/// `pub(crate)`: the Phase 3c review workflows assemble their material on
+/// a blocking thread and cannot await the async command.
+pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
     let path = validate_path(raw)?;
     // discover() walks up from the path: a workspace that IS a subfolder of
     // a repo reports that repo, which is what the explorer header wants.
