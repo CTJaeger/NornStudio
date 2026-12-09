@@ -122,6 +122,23 @@ registerModule({
 	settingsSchema: [],
 	load: async () => ({ component: (await import('../views/SkillsView.svelte')).default })
 });
+
+// Agents: a task tree in the Strato grammar — one filled root node, two
+// satellite nodes, stroked connectors (24x24).
+export const ICON_AGENTS = `<circle cx="5.5" cy="12" r="2.8" fill="#6c93ff" fill-opacity="0.32"/><circle cx="18.5" cy="6.5" r="2.4"/><circle cx="18.5" cy="17.5" r="2.4"/><path d="M8.3 12h4.4l3.5-4.5M8.3 12h4.4l3.5 4.5"/>`;
+
+registerModule({
+	id: 'core.agents',
+	name: 'Agents',
+	version: '0.1.0',
+	description:
+		'Follow view for agent work: the live task tree (conversation → task → tool steps) with status, elapsed, live detail and per-task stop.',
+	surface: 'main',
+	icon: ICON_AGENTS,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/AgentsView.svelte')).default })
+});
 // GitHub: a hub mark — one filled core node with spokes to satellite nodes
 // (Strato grammar: a single fill shape plus stroke paths, 24x24).
 export const ICON_GITHUB = `<circle cx="12" cy="12" r="2.7" fill="#6c93ff" fill-opacity="0.32"/><path d="M12 9.3V4.6M12 14.7v4.7M9.6 10.6 5.6 8.3M14.4 10.6l4-2.3M9.6 13.4l-4 2.3M14.4 13.4l4 2.3"/>`;

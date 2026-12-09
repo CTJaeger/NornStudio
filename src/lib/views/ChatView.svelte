@@ -16,6 +16,7 @@ import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
+import { agents } from '../stores/agents.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import {
 	rulesGlobalEnsure,
@@ -67,6 +68,18 @@ function avatarName(msg: { role: string; provider?: string }): string {
 	const flavor = p.tool_flavor ?? tools.flavorForProviderId(p.id);
 	return providerIcon({ kind: p.kind, tool_flavor: flavor });
 }
+
+// The app bar keeps a never-freeze signal while agent tasks run (Phase 3b):
+// one activity entry for the whole tree, cleared when the last one ends.
+$effect(() => {
+	if (agents.live.length === 0) {
+		ui.setActivity('agents', null);
+	} else if (agents.waiting.length > 0) {
+		ui.setActivity('agents', t('agents.appBarWaiting'));
+	} else {
+		ui.setActivity('agents', t('agents.appBar'));
+	}
+});
 
 let showProviders = $state(false);
 let input = $state('');
@@ -1102,6 +1115,22 @@ function newChat(): void {
 					{/if}
 				{/if}
 			{/if}
+			<!-- Follow-view entry (Phase 3b): live agent tasks; waiting
+			     beats running in the label. Click opens the detail tree. -->
+			{#if agents.live.length > 0}
+				<button
+					class="agent-segment"
+					class:waiting={agents.waiting.length > 0}
+					title={t('agents.openHint')}
+					onclick={() => (ui.mainView = 'core.agents')}
+				>
+					{#if agents.waiting.length > 0}
+						{agents.waiting.length} {t('agents.waiting')}
+					{:else}
+						{agents.live.length} {t('agents.running')} — {agents.live[0].label}
+					{/if}
+				</button>
+			{/if}
 			<span class="spacer"></span>
 			{#if chat.error}<span class="error">{chat.error}</span>{/if}
 		</div>
@@ -1543,6 +1572,22 @@ function newChat(): void {
 		border: 1px solid var(--border);
 		border-radius: 999px;
 		padding: 1px 8px;
+	}
+	/* Follow-view entry chip (Phase 3b): inline pill inside the strip; the
+	   waiting state borrows the approval card's amber. */
+	.agent-segment {
+		padding: 1px 8px;
+		border: 1px solid var(--accent, #6c93ff);
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 11px;
+		cursor: pointer;
+	}
+	.agent-segment.waiting {
+		border-color: #e8b34b;
+		color: #e8b34b;
 	}
 	.status {
 		display: flex;

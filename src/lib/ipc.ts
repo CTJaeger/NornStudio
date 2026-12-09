@@ -363,6 +363,45 @@ export function chatToolDecision(
 	return invoke<void>('chat_tool_decision', { id, decision });
 }
 
+/** One tool step inside an agent task (Phase 3b follow view). */
+export interface AgentToolStep {
+	name: string;
+	/** One-line target: path, pattern or argv. */
+	target: string;
+	/** `null` while the tool is still running. */
+	ok: boolean | null;
+}
+
+/** Task lifecycle; `waiting_approval` is a parked approval card. */
+export type AgentTaskStatus = 'running' | 'waiting_approval' | 'done' | 'failed' | 'stopped';
+
+/** One agent task: a chat turn today, a workflow run from Phase 3c on. The
+ *  registry pushes the WHOLE list as `agent://tasks` on every change. */
+export interface AgentTask {
+	id: string;
+	parent: string | null;
+	conversation: string | null;
+	kind: string;
+	label: string;
+	status: AgentTaskStatus;
+	/** Live one-liner: current tool target or approval target. */
+	detail: string;
+	/** Stream channel whose handle can abort the task, when it can. */
+	cancel_channel: string | null;
+	started_ms: number;
+	tools: AgentToolStep[];
+}
+
+/** Late attach / mount: the current task tree. */
+export function agentTasksSnapshot(): Promise<AgentTask[]> {
+	return invoke<AgentTask[]>('agent_tasks_snapshot');
+}
+
+/** Abort one cancellable task from the follow view. */
+export function agentStopTask(id: string): Promise<void> {
+	return invoke<void>('agent_stop_task', { id });
+}
+
 /** Watches the opened workspace recursively; filesystem changes arrive as
  *  `workspace://changed` events (the ui store debounces them into a tree
  *  reload). Watching again replaces the previous watch. */
