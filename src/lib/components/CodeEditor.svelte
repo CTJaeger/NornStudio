@@ -96,6 +96,9 @@ function build(): void {
 		basicSetup,
 		languageExtension(filename),
 		nornTheme,
+		// The editor opens every kind of file (logs, docs, generated reports);
+		// wrapping beats horizontal scrolling as the default.
+		EditorView.lineWrapping,
 		EditorView.updateListener.of((update) => {
 			if (update.docChanged) onChange(update.state.doc.toString());
 		}),
