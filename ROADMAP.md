@@ -772,12 +772,12 @@ localStorage is shared across webviews.
 - [x] i18n en/de; gates + audit + review passes
 
 ### 4c — Parallel turns + workspace polish (→ 0.28.0)
-- [ ] `streaming`/`sending`/queue/approval from single slot to a
+- [x] `streaming`/`sending`/queue/approval from single slot to a
       per-conversation map; per-tab send/stop/approval; status strip counts
       N running turns (isolated refactor, keeps the race guards)
-- [ ] Tab drag-reorder + middle-click close; per-project default
+- [x] Tab drag-reorder + middle-click close; per-project default
       provider/model; Agents view project filter
-- [ ] i18n en/de; gates + audit + review passes
+- [x] i18n en/de; gates + audit + review passes
 
 ## Long-Term Vision (post-MVP)
 

@@ -8,6 +8,7 @@ import { t } from '../i18n';
 import { agents } from '../stores/agents.svelte';
 import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
+import { workspaces } from '../stores/workspaces.svelte';
 import {
 	auditPlan,
 	auditStart,
@@ -212,6 +213,28 @@ const groups = $derived.by(() => {
 	return out;
 });
 
+/** Project filter (4c): '' = every project, 'global' = chats without one.
+ *  A task's conversation carries the project stamp, so groups map to it. */
+let projectFilter = $state('');
+const visibleGroups = $derived.by(() => {
+	if (projectFilter === '') return groups;
+	return groups.filter((g) => {
+		// A task without a conversation belongs to no project at all.
+		if (g.key === 'none') return false;
+		const ws = chat.conversations.find((c) => c.id === g.key)?.workspace;
+		return projectFilter === 'global' ? ws === undefined : ws === projectFilter;
+	});
+});
+
+// A deleted or unregistered project must not strand the filter on a value
+// with no matching option (the view would read "empty" for everything).
+$effect(() => {
+	const paths = workspaces.ordered.map((p) => p.path);
+	if (projectFilter !== '' && projectFilter !== 'global' && !paths.includes(projectFilter)) {
+		projectFilter = '';
+	}
+});
+
 function isLive(task: AgentTask): boolean {
 	return task.status === 'running' || task.status === 'waiting_approval';
 }
@@ -401,7 +424,19 @@ function fmtElapsed(startMs: number): string {
 	{#if agents.tasks.length === 0}
 		<p class="empty">{t('agents.noTasks')}</p>
 	{:else}
-		{#each groups as group (group.key)}
+		<div class="filter-row">
+			<select class="project-filter" aria-label={t('agents.projectFilter')} bind:value={projectFilter}>
+				<option value="">{t('agents.filterAll')}</option>
+				<option value="global">{t('agents.filterGlobal')}</option>
+				{#each workspaces.ordered as p (p.path)}
+					<option value={p.path}>{p.label}</option>
+				{/each}
+			</select>
+		</div>
+		{#if visibleGroups.length === 0}
+			<p class="empty">{t('agents.filterEmpty')}</p>
+		{/if}
+		{#each visibleGroups as group (group.key)}
 			<section class="group">
 				<h2 title={group.key}>{group.label}</h2>
 				{#each group.tasks as task (task.id)}
@@ -595,6 +630,20 @@ function fmtElapsed(startMs: number): string {
 		font-family: monospace;
 		font-size: 0.7rem;
 		opacity: 0.6;
+	}
+	.filter-row {
+		display: flex;
+		justify-content: flex-end;
+		margin: 4px 0 8px;
+	}
+	.project-filter {
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-panel);
+		color: var(--fg);
+		padding: 4px 6px;
+		font-size: 12px;
+		max-width: 200px;
 	}
 	.group h2 {
 		font-size: 0.85rem;

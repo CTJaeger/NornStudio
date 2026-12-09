@@ -31,6 +31,10 @@ export interface ProjectSession {
 	chatTabs: string[];
 	/** Editor tab paths; restored by re-reading from disk, capped. */
 	editorTabs: string[];
+	/** Provider/model the project was last used with (4c): recorded whenever
+	 *  the strip switches inside the project, applied when it reopens. */
+	defaultProvider: string | null;
+	defaultModel: string | null;
 }
 
 const KEY = 'norn.workspaces.v1';
@@ -55,7 +59,14 @@ function asPath(v: unknown): string | null {
 }
 
 function emptySession(): ProjectSession {
-	return { lastView: null, activeConversation: null, chatTabs: [], editorTabs: [] };
+	return {
+		lastView: null,
+		activeConversation: null,
+		chatTabs: [],
+		editorTabs: [],
+		defaultProvider: null,
+		defaultModel: null
+	};
 }
 
 /** Reads the registry, validating every field alone: a corrupt entry drops by
@@ -107,7 +118,12 @@ function loadDoc(): WorkspacesDoc {
 				// first restore (the note effect writes the list back).
 				editorTabs: Array.isArray(s.editorTabs)
 					? s.editorTabs.filter((p): p is string => typeof p === 'string')
-					: []
+					: [],
+				defaultProvider:
+					typeof s.defaultProvider === 'string' && s.defaultProvider !== ''
+						? s.defaultProvider
+						: null,
+				defaultModel: typeof s.defaultModel === 'string' && s.defaultModel !== '' ? s.defaultModel : null
 			};
 		}
 	}
@@ -288,6 +304,16 @@ class WorkspacesStore {
 		// Newline separator: chat ids are UUIDs, which never contain one.
 		if (session.chatTabs.join('\n') === tabs.join('\n')) return;
 		session.chatTabs = tabs;
+		this.persistSoon();
+	}
+
+	/** Remembers the provider/model the project was last used with (4c), so
+	 *  reopening it re-picks them. Idempotent: no write when unchanged. */
+	noteChatDefaults(path: string, providerId: string | null, modelId: string | null): void {
+		const session = this.mutableSession(path);
+		if (session.defaultProvider === providerId && session.defaultModel === modelId) return;
+		session.defaultProvider = providerId;
+		session.defaultModel = modelId;
 		this.persistSoon();
 	}
 

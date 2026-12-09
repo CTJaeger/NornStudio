@@ -442,6 +442,12 @@ onMount(() => {
 		>
 			{projectName ?? ui.workspacePath ?? t('shell.noFolder')}
 		</span>
+		{#if chat.runningCount > 0}
+			<!-- 4c: parallel turns — the strip names how many run at once. -->
+			<span class="status-running" title={t('chat.runningTurnsHint')}>
+				{t('chat.runningTurns').replace('{n}', String(chat.runningCount))}
+			</span>
+		{/if}
 		{#if ui.activities.length > 0}
 			<!-- "Working" signal: a long operation must
 			     never look like a freeze. Names what is running (compaction,
@@ -621,6 +627,10 @@ onMount(() => {
 	.status-project:hover {
 		color: var(--fg);
 		text-decoration: underline;
+	}
+	.status-running {
+		color: var(--accent);
+		flex-shrink: 0;
 	}
 	.status-error {
 		color: var(--fg-error);

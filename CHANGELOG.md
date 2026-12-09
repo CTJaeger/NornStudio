@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-09
+
+### Added
+
+- **Parallel turns per chat tab** — streaming, the pre-stream send claim and
+  parked approvals are per conversation now: several tabs can stream side by
+  side, the composer only guards its own conversation, and a queued message
+  resumes when its own turn ends (without yanking the view to it). The status
+  bar names how many turns run at once; a tab with a parked approval shows an
+  amber dot until you switch to it.
+- **Chat tab drag-reorder and middle-click close**, matching the editor tabs.
+- **Per-project provider/model memory** — whatever the strip resolves to while
+  a project is open becomes its remembered default; reopening the project
+  re-picks them (only while both still exist).
+- **Agents view project filter** — the task list filters by project, or shows
+  the chats without one.
+
+### Changed
+
+- The turn runner's race guards are unchanged but now scoped per conversation:
+  stop, delete and compaction claim their own conversation's stream, and a
+  background queue flush targets the conversation it was typed in.
+
 ## [0.27.0] - 2026-12-09
 
 ### Added

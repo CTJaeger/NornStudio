@@ -90,6 +90,8 @@ let input = $state('');
  *  Restore asks a second click to confirm — it rewrites the open history,
  *  even though the store snapshots first. */
 let showCheckpoints = $state(false);
+/** Tab being drag-reordered (4c); plain state, the drag handlers only. */
+let dragTabId: string | null = null;
 let checkpoints = $state<CheckpointInfo[]>([]);
 let confirmRestoreId = $state<string | null>(null);
 
@@ -341,12 +343,12 @@ $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
 	const messageCount = conv?.messages.length ?? 0;
-	const streamLen = chat.streaming?.text.length ?? 0;
+	const streamLen = chat.activeStream?.text.length ?? 0;
 	// The approval card grows the bubble WITHOUT touching text length or the
 	// message count: without this dependency the pin effect never re-runs when
 	// the card appears, and the parked turn's Run/Deny buttons stay below the
 	// fold (user report 2026-12-08).
-	const approvalId = chat.streaming?.approval?.id ?? null;
+	const approvalId = chat.activeStream?.approval?.id ?? null;
 	if (id !== pinnedConvId) {
 		pinnedConvId = id;
 		pendingScroll = id !== null;
@@ -354,7 +356,7 @@ $effect(() => {
 	if (!id || !messagesEl) return;
 	const atBottom =
 		messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
-	const streamingHere = chat.streaming?.conversationId === id;
+	const streamingHere = chat.streams[id] !== undefined;
 	if ((pendingScroll && messageCount > 0) || atBottom || streamingHere) {
 		pendingScroll = false;
 		const el = messagesEl;
@@ -652,21 +654,42 @@ function newChat(): void {
 		     provider dropdown — user screenshot 2026-12-06). The provider
 		     picker lives in the status strip below. -->
 		{#if chat.chatTabs.length > 0}
-			<!-- Chat tabs (4b): one tab per open conversation; clicking switches
-			     the conversation. One stream runs at a time until 4c — the dot
-			     marks the tab that holds it, and the other tabs say so. -->
+			<!-- Chat tabs (4b/4c): one tab per open conversation; clicking switches
+			     the conversation. The dot marks the tab that streams, the amber dot
+			     one holding a parked approval; tabs drag-reorder, middle-click closes. -->
 			<div class="chat-tabs" role="tablist" aria-label={t('chat.conversations')}>
 				{#each chat.chatTabs as id (id)}
 					{@const conv = chat.conversations.find((c) => c.id === id)}
 					{#if conv}
-						{@const streamingHere = chat.streaming?.conversationId === id}
+						{@const streamingHere = chat.streams[id] !== undefined}
+						{@const approval = chat.streams[id]?.approval}
 						<div
 							class="chat-tab"
 							class:active={chat.activeId === id}
 							role="tab"
+							tabindex="-1"
 							aria-selected={chat.activeId === id}
+							draggable="true"
+							ondragstart={() => (dragTabId = id)}
+							ondragover={(e) => e.preventDefault()}
+							ondrop={(e) => {
+								e.preventDefault();
+								if (dragTabId !== null) chat.reorderChatTabs(dragTabId, id);
+								dragTabId = null;
+							}}
+							ondragend={() => (dragTabId = null)}
+							onauxclick={(e) => {
+								// Middle-click closes, like the editor tabs.
+								if (e.button === 1) chat.closeChatTab(id);
+							}}
 						>
-							{#if streamingHere}
+							{#if approval !== undefined}
+								<!-- A parked approval in a background tab: the card only
+								     renders on the active one, so the amber dot says look
+								     here. Checked BEFORE the streaming dot: a parked turn
+								     keeps its stream alive, so the blue dot would win. -->
+								<span class="tab-approval" aria-hidden="true"></span>
+							{:else if streamingHere}
 								<span class="tab-stream" aria-hidden="true"></span>
 							{/if}
 							<div
@@ -675,7 +698,7 @@ function newChat(): void {
 								class="tab-label"
 								title={
 									(conv.title || t('chat.newChat')) +
-									(!streamingHere && chat.streaming !== null
+									(!streamingHere && chat.runningCount > 0
 										? ` — ${t('chat.tabStreamingElsewhere')}`
 										: '')
 								}
@@ -731,7 +754,7 @@ function newChat(): void {
 					<span class="cp-actions">
 						<button
 							class={confirmRestoreId === cp.id ? 'danger' : ''}
-							disabled={chat.streaming?.conversationId === chat.activeId}
+							disabled={chat.activeStream !== null}
 							onclick={() => restoreCheckpointRow(cp.id)}
 						>
 							{confirmRestoreId === cp.id ? t('chat.restoreConfirm') : t('chat.restore')}
@@ -751,7 +774,8 @@ function newChat(): void {
 	{:else}
 		<div class="messages" bind:this={messagesEl}>
 			{#each chat.active?.messages ?? [] as msg, i (i)}
-				{@const streamingSlot = chat.streaming !== null && i === chat.streaming.assistantIndex && !msg.content && !msg.failed}
+				{@const stream = chat.activeStream}
+				{@const streamingSlot = stream !== null && i === stream.assistantIndex && !msg.content && !msg.failed}
 				<!-- Local image references become thumbnail chips on EVERY
 				     message, not just model replies: pasting a path into your
 				     own message is how images enter a conversation. User text
@@ -866,20 +890,21 @@ function newChat(): void {
 
 			<!-- The streaming bubble belongs to ITS conversation only: while a
 			     (compaction) turn runs in the background, another chat's view
-			     must not show its text. The Stop
-			     button stays global — there is only ever one UI stream. -->
-			{#if chat.streaming && chat.streaming.conversationId === chat.activeId}
+			     must not show its text. 4c: several conversations stream at
+			     once, so the bubble renders the active one's stream. -->
+			{#if chat.activeStream !== null}
+				{@const stream = chat.activeStream}
 				<div class="msg assistant">
-					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: chat.streaming.providerId })} size={18} /></div>
+					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
 					<div class="body">
 						<!-- Auto-compaction runs as a real model turn; it must be
 						     visible while it streams. -->
-						{#if chat.streaming.mode === 'compact'}
+						{#if stream.mode === 'compact'}
 							<p class="compacting">{t('chat.status.compacting')}</p>
 						{/if}
-						{#if chat.streaming.tools.length}
+						{#if stream.tools.length}
 							<div class="tool-log">
-								{#each chat.streaming.tools as tool (tool)}
+								{#each stream.tools as tool (tool)}
 									<div class="tool-line">
 										<span class="tool-name">{tool.name}</span>
 										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
@@ -894,7 +919,7 @@ function newChat(): void {
 								{/each}
 							</div>
 						{/if}
-						{#if chat.streaming.approval}
+						{#if stream.approval}
 							<!-- Approval (Phase 1f / 3a): the turn is parked in
 							     Rust until one of these buttons answers. The command
 							     card shows the EXACT argv + cwd — what is approved is
@@ -903,32 +928,32 @@ function newChat(): void {
 							<div class="approval-card">
 								<p class="approval-title">
 									{t(
-										chat.streaming.approval.class === 'write'
+										stream.approval.class === 'write'
 											? 'chat.approvalTitleWrite'
 											: 'chat.approvalTitle'
 									)}
 								</p>
-								{#if chat.streaming.approval.class === 'write'}
+								{#if stream.approval.class === 'write'}
 									<div class="approval-argv">
-										<span class="approval-arg">{chat.streaming.approval.target}</span>
+										<span class="approval-arg">{stream.approval.target}</span>
 									</div>
 								{:else}
 									<!-- One quoted line per argument: boundaries stay
 								     visible even when an argument contains spaces,
 								     so the card cannot read as a different command. -->
 									<div class="approval-argv">
-										{#each chat.streaming.approval.argv as arg}
+										{#each stream.approval.argv as arg}
 											<span class="approval-arg">"{arg}"</span>
 										{/each}
 									</div>
 								{/if}
-								<p class="approval-cwd">{chat.streaming.approval.cwd}</p>
+								<p class="approval-cwd">{stream.approval.cwd}</p>
 								<div class="approval-actions">
 									<button
 										class="approval-run"
 										onclick={() => chat.resolveApproval('allow')}
 										>{t(
-											chat.streaming.approval.class === 'write'
+											stream.approval.class === 'write'
 												? 'chat.approvalWrite'
 												: 'chat.approvalRun'
 										)}</button
@@ -943,7 +968,7 @@ function newChat(): void {
 								</div>
 							</div>
 						{/if}
-						{@html renderMarkdown(chat.streaming.text)}
+						{@html renderMarkdown(stream.text)}
 						<span class="cursor">▍</span>
 					</div>
 				</div>
@@ -1884,6 +1909,16 @@ function newChat(): void {
 		height: 6px;
 		border-radius: 50%;
 		background: var(--accent);
+		margin-left: 7px;
+		flex-shrink: 0;
+	}
+	/* Amber dot: a background tab holds a parked approval (same hue as the
+	   Agents view's waiting_approval chip). */
+	.tab-approval {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #e8b34b;
 		margin-left: 7px;
 		flex-shrink: 0;
 	}

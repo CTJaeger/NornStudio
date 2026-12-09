@@ -536,6 +536,33 @@ function newId(): string {
 	return crypto.randomUUID();
 }
 
+/** One running turn (4c): one entry per conversation in `ChatStore.streams`.
+ *  `mode: 'compact'` marks the auto-compaction turn (assistantIndex -1: it
+ *  writes no chat bubble). */
+export interface ChatStream {
+	channel: string;
+	conversationId: string;
+	assistantIndex: number;
+	text: string;
+	providerId: string;
+	mode: 'turn' | 'compact';
+	/** Chars of the history sent this turn — the calibration anchor for
+	 *  the token estimate once the backend reports input_tokens. */
+	historyChars: number;
+	/** Workspace tool runs so far this turn (live log in the bubble). */
+	tools: ToolActivity[];
+	/** A write_file / run_command approval waiting for the user (Phase 1f
+	 *  / 3a). The turn is parked in Rust until chatToolDecision delivers
+	 *  the answer; `class`+`target` drive the card's label. */
+	approval?: {
+		id: string;
+		class: 'write' | 'command';
+		target: string;
+		argv: string[];
+		cwd: string;
+	};
+}
+
 class ChatStore {
 	providers = $state<Provider[]>([]);
 	conversations = $state<Conversation[]>([]);
@@ -549,38 +576,22 @@ class ChatStore {
 	 *  keeps a manual conversation switch from being undone. */
 	private lastProjectPath: string | null = null;
 
-	/** Non-null while a stream is running. `mode: 'compact'` marks the
-	 *  auto-compaction turn (assistantIndex -1: it writes no chat bubble). */
-	streaming = $state<{
-		channel: string;
-		conversationId: string;
-		assistantIndex: number;
-		text: string;
-		providerId: string;
-		mode: 'turn' | 'compact';
-		/** Chars of the history sent this turn — the calibration anchor for
-		 *  the token estimate once the backend reports input_tokens. */
-		historyChars: number;
-		/** Workspace tool runs so far this turn (live log in the bubble). */
-		tools: ToolActivity[];
-		/** A write_file / run_command approval waiting for the user (Phase 1f
-		 *  / 3a). The turn is parked in Rust until chatToolDecision delivers
-		 *  the answer; `class`+`target` drive the card's label. */
-		approval?: {
-			id: string;
-			class: 'write' | 'command';
-			target: string;
-			argv: string[];
-			cwd: string;
-		};
-	} | null>(null);
+	/** Per-conversation stream state (4c): one entry per running turn, keyed
+	 *  by conversation id, so several tabs can stream side by side. */
+	streams = $state<Record<string, ChatStream>>({});
 
-	/** A send is in flight but has not claimed `streaming` yet (the status await
+	/** A send is in flight but has not claimed a stream yet (the status await
 	 *  and a possible compaction run before the claim). The guard rejects a
-	 *  second send during that window: a race would overwrite `streaming` and
-	 *  leave the first turn's assistant slot empty forever. Released by
-	 *  send()'s finally on every exit path. */
-	private sending = $state(false);
+	 *  second send FOR THE SAME CONVERSATION during that window: a race would
+	 *  overwrite the stream state and leave the first turn's assistant slot
+	 *  empty forever. Released by send()'s finally on every exit path. */
+	private sendingIds = $state<Record<string, boolean>>({});
+
+	/** Stop pressed while a send is in its PRE-stream phase (before the stream
+	 *  is claimed and before any chat_cancel handle exists), per conversation:
+	 *  send() checks the flag after the await and aborts cleanly. Reset when a
+	 *  send claims. */
+	private cancelIds = $state<Record<string, boolean>>({});
 
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
@@ -603,35 +614,52 @@ class ChatStore {
 		this.skillSlugs = slugs;
 	}
 
-	/** Queue depth for the composer badge. */
+	/** Queue depth for the composer badge: the ACTIVE conversation's queue. */
 	get queuedCount(): number {
-		return this.queued.length;
+		return this.queued.filter((q) => q.conversationId === this.activeId).length;
 	}
 
-	/** Sends the next queued message OF THE ACTIVE CONVERSATION once nothing
-	 *  is in flight. Called on turn end and whenever the active conversation
-	 *  changes (a queue built in a background conversation resumes on return). */
-	flushQueue(): void {
-		if (this.queued.length === 0 || this.streaming || this.sending) return;
-		const activeId = this.active?.id;
-		const idx = this.queued.findIndex((q) => q.conversationId === activeId);
-		if (idx === -1) return;
-		const entry = this.queued[idx];
-		this.queued = this.queued.filter((_, i) => i !== idx);
-		void this.send(entry.text, entry.attachments);
+	/** The active conversation's running stream, or null. */
+	get activeStream(): ChatStream | null {
+		return this.activeId !== null ? (this.streams[this.activeId] ?? null) : null;
 	}
 
-	/** Stop pressed while a send is in its PRE-stream phase (before `streaming`
-	 *  is claimed and before any chat_cancel handle exists): send() checks the
-	 *  flag after the await and aborts cleanly. Reset when a send claims. */
-	private cancelRequested = $state(false);
+	/** Running turns across ALL conversations (status strip counter). */
+	get runningCount(): number {
+		return Object.keys(this.streams).length;
+	}
 
-	/** True while a send is in flight in ANY phase. The composer's own guard
-	 *  must see both: clearing the input before send()'s guard could reject
+	/** True while THIS conversation has a send in flight in ANY phase. */
+	isBusy(id: string | null): boolean {
+		return id !== null && (this.streams[id] !== undefined || this.sendingIds[id] === true);
+	}
+
+	/** The composer's guard: busy for the ACTIVE conversation. It must see both
+	 *  phases of a send: clearing the input before send()'s guard could reject
 	 *  would silently lose the message. Both backing fields are `$state` so a
 	 *  send that aborts before claiming a stream still re-renders the composer. */
 	get busy(): boolean {
-		return this.streaming !== null || this.sending;
+		return this.isBusy(this.activeId);
+	}
+
+	/** Sends the next queued message of ONE conversation once that conversation
+	 *  is idle. Called on a turn's end (its own queue) and whenever the active
+	 *  conversation changes (a queue built in a background conversation
+	 *  resumes on return). */
+	flushQueue(): void {
+		this.flushQueueFor(this.activeId);
+	}
+
+	flushQueueFor(conversationId: string | null): void {
+		if (conversationId === null || this.queued.length === 0) return;
+		if (this.isBusy(conversationId)) return;
+		const idx = this.queued.findIndex((q) => q.conversationId === conversationId);
+		if (idx === -1) return;
+		const entry = this.queued[idx];
+		this.queued = this.queued.filter((_, i) => i !== idx);
+		// send() takes the target id: a background flush streams in the
+		// conversation it was typed in without yanking the view to it.
+		void this.send(entry.text, entry.attachments, entry.conversationId);
 	}
 
 	/** Resolved context window (tokens) of the active provider+model, or null
@@ -650,11 +678,11 @@ class ChatStore {
 	 *  model and provider to match. */
 	private windowProviderId: string | null = null;
 
-	/** Resolves the deferred the running compaction waits on; the resolve value
-	 *  carries the outcome (`true` = cancelled by Stop). stop() claims it
-	 *  synchronously *before* any await so an old stop cannot fire a new
-	 *  compaction's resolver. */
-	private compactResolve: ((cancelled: boolean) => void) | null = null;
+	/** Resolves the deferred a running compaction waits on, per conversation;
+	 *  the resolve value carries the outcome (`true` = cancelled by Stop).
+	 *  stop() claims it synchronously *before* any await so an old stop cannot
+	 *  fire a new compaction's resolver. */
+	private compactResolves: Record<string, (cancelled: boolean) => void> = {};
 
 	/** True while `error` describes an ongoing state problem (a failed history
 	 *  persist, "context still near the limit after compaction") rather than a
@@ -669,7 +697,8 @@ class ChatStore {
 	/** Set when a key save hit a locked/absent vault; retried after unlock. */
 	pendingKey = $state<{ providerId: string; secret: string } | null>(null);
 
-	private unlisten: UnlistenFn | null = null;
+	/** One Tauri listener per running stream, keyed by conversation id. */
+	private unlistens: Record<string, UnlistenFn> = {};
 	private loaded = false;
 
 	/** Reads persisted state once (called from the view's mount). */
@@ -840,10 +869,15 @@ class ChatStore {
 	defaultProviderId = $state<string | null>(null);
 
 	get activeProvider(): Provider | undefined {
-		const conv = this.conversations.find((c) => c.id === this.activeId);
-		// Each link must still resolve to a record: a stale persisted pick
-		// (deleted provider) falls through to the next link instead of
-		// leaving the strip empty.
+		return this.providerFor(this.active);
+	}
+
+	/** Provider chain for ONE conversation (4c background sends need the
+	 *  target's own chain, not the active one's): the conversation's pick,
+	 *  then the strip pick, then the default, then the first. Each link must
+	 *  still resolve to a record: a stale persisted pick (deleted provider)
+	 *  falls through instead of leaving the strip empty. */
+	private providerFor(conv: Conversation | undefined): Provider | undefined {
 		const byId = (id: string | null | undefined) =>
 			id ? this.providers.find((p) => p.id === id) : undefined;
 		return (
@@ -868,11 +902,21 @@ class ChatStore {
 	 *  (only when it belongs to the active provider), then the provider's
 	 *  primary model. */
 	get activeModel(): string | undefined {
-		const provider = this.activeProvider;
+		return this.modelFor(this.active, this.activeProvider);
+	}
+
+	/** Model for ONE conversation (4c): the conversation's override, then the
+	 *  strip pick (only while the conversation IS the active one — a background
+	 *  flush must not inherit the active tab's pick), then the provider's
+	 *  primary model. */
+	private modelFor(
+		conv: Conversation | undefined,
+		provider: Provider | undefined
+	): string | undefined {
 		if (!provider) return undefined;
-		const conv = this.active;
 		const offered = providerModelsList(provider);
-		const pick = conv?.model ?? this.selectedModelId;
+		const pick =
+			conv?.model ?? (conv !== undefined && conv.id === this.activeId ? this.selectedModelId : null);
 		if (pick && offered.includes(pick)) return pick;
 		if (offered.includes(provider.model)) return provider.model;
 		// The settings model may not be in the offered list anymore (the
@@ -895,6 +939,7 @@ class ChatStore {
 			this.selectedModelId = null;
 			this.persistSelectedProvider();
 		}
+		this.noteProjectDefaults();
 		void this.refreshStatus();
 	}
 
@@ -909,7 +954,16 @@ class ChatStore {
 		} else {
 			this.selectedModelId = model;
 		}
+		this.noteProjectDefaults();
 		void this.refreshStatus();
+	}
+
+	/** 4c: whatever the strip resolves to while a project is open becomes the
+	 *  project's remembered default — reopening it re-picks them. */
+	private noteProjectDefaults(): void {
+		const path = ui.workspacePath;
+		if (path === null) return;
+		workspaces.noteChatDefaults(path, this.activeProvider?.id ?? null, this.activeModel ?? null);
 	}
 
 	/** Per-conversation auto-compaction toggle (status strip). Opting out only
@@ -959,7 +1013,7 @@ class ChatStore {
 	 *  a failed IPC just means the answer never arrived, and the card is
 	 *  gone either way. */
 	resolveApproval(decision: 'allow' | 'always' | 'deny'): void {
-		const stream = this.streaming;
+		const stream = this.activeStream;
 		const approval = stream?.approval;
 		if (!stream || !approval) return;
 		stream.approval = undefined;
@@ -1097,6 +1151,24 @@ class ChatStore {
 		if (!this.chatTabs.includes(id)) this.chatTabs = [...this.chatTabs, id];
 	}
 
+	/** Acquire/release the pre-stream send claim of one conversation. */
+	private setSending(id: string, on: boolean): void {
+		const next = { ...this.sendingIds };
+		if (on) next[id] = true;
+		else delete next[id];
+		this.sendingIds = next;
+	}
+
+	/** Drag-reorder (4c): move one tab to the position of another. */
+	reorderChatTabs(fromId: string, toId: string): void {
+		if (fromId === toId) return;
+		const tabs = this.chatTabs.filter((t) => t !== fromId);
+		const idx = tabs.indexOf(toId);
+		if (idx === -1) return;
+		tabs.splice(idx, 0, fromId);
+		this.chatTabs = tabs;
+	}
+
 	/** Closes a chat TAB — the conversation record stays, like an editor tab
 	 *  closing is not deleting the file. The active tab falls back to its
 	 *  neighbour. */
@@ -1131,6 +1203,23 @@ class ChatStore {
 			return;
 		}
 		const session = workspaces.sessionFor(path);
+		// 4c: the project's remembered provider/model re-pick on reopen, only
+		// when both still resolve to live records.
+		const def =
+			session.defaultProvider !== null
+				? this.providers.find((p) => p.id === session.defaultProvider)
+				: undefined;
+		if (def !== undefined) {
+			this.selectedProviderId = def.id;
+			if (session.defaultModel !== null) {
+				const offered = providerModelsList(def);
+				if (offered.includes(session.defaultModel)) this.selectedModelId = session.defaultModel;
+			}
+			// The strip picks changed: re-resolve the context window so the
+			// compaction guard compares against THIS provider/model, not the
+			// previous project's stamp.
+			void this.refreshStatus();
+		}
 		// The project's open tabs come back with it, filtered to records that
 		// still exist (a tab pointing at a missing conversation is a dead chip).
 		this.chatTabs = session.chatTabs.filter((id) =>
@@ -1213,18 +1302,24 @@ class ChatStore {
 		// would burn tokens and a governor slot for nothing. Cancel like stop()
 		// does — the compact resolver is claimed synchronously so the waiting
 		// send() sees the outcome and its liveness guard drops the turn.
-		const st = this.streaming;
-		if (st && st.conversationId === id) {
-			const claimedCompactResolve = st.mode === 'compact' ? this.compactResolve : null;
-			this.compactResolve = null;
-			this.closeStream();
+		const st = this.streams[id];
+		if (st !== undefined) {
+			const claimedCompactResolve = st.mode === 'compact' ? (this.compactResolves[id] ?? null) : null;
+			delete this.compactResolves[id];
+			this.closeStream(id);
 			if (st.mode === 'compact') claimedCompactResolve?.(true);
 			void chatCancel(st.channel).catch(() => undefined);
 		}
+		this.setSending(id, false);
+		const rest = { ...this.cancelIds };
+		delete rest[id];
+		this.cancelIds = rest;
 		this.conversations = this.conversations.filter((c) => c.id !== id);
 		// The deleted conversation's tab goes with it: a tab pointing at a
-		// missing record renders as a dead chip.
+		// missing record renders as a dead chip. Same for its queued
+		// messages — stop() drops them too.
 		this.chatTabs = this.chatTabs.filter((t) => t !== id);
+		this.queued = this.queued.filter((q) => q.conversationId !== id);
 		if (this.activeId === id) {
 			// Fall back to a remaining tab before any arbitrary conversation.
 			this.activeId = this.chatTabs[0] ?? this.conversations[0]?.id ?? null;
@@ -1300,25 +1395,35 @@ class ChatStore {
 	/** Sends a user turn; resolves when the stream finished or failed.
 	 *  `attachments` (Phase 1g) ride with the turn: images/PDFs/text files the
 	 *  composer collected. An attachment-only turn (no text) is valid. */
-	async send(text: string, attachments: Attachment[] = []): Promise<void> {
+	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<void> {
 		const trimmed = text.trim();
 		if (!trimmed && attachments.length === 0) return;
-		const provider = this.activeProvider;
+		// The target conversation: the active one for the composer, an explicit
+		// id for a background queue flush (4c — a turn's queue resumes without
+		// yanking the view to it).
+		let conv = convId !== undefined ? this.conversations.find((c) => c.id === convId) : this.active;
+		if (!conv) {
+			if (convId !== undefined) return; // deleted between queue and flush
+			const fresh = this.activeProvider;
+			if (!fresh) {
+				this.error = t('chat.noProvider');
+				return;
+			}
+			this.newConversation(fresh);
+			conv = this.active;
+			if (!conv) return;
+		}
+		const provider = this.providerFor(conv);
 		if (!provider) {
 			this.error = t('chat.noProvider');
 			return;
 		}
-		let conv = this.active;
-		if (!conv) {
-			this.newConversation(provider);
-			conv = this.active;
-			if (!conv) return;
-		}
-		// A turn is already running: queue the message instead of dropping it.
+		// A turn is already running FOR THIS CONVERSATION: queue the message
+		// instead of dropping it. Other conversations stream in parallel (4c).
 		// It carries the conversation it was typed in, so flushing can never
 		// land it in a conversation the user switched to. Stop discards the
 		// queue (the user cancelled on purpose).
-		if (this.streaming || this.sending) {
+		if (this.isBusy(conv.id)) {
 			this.queued = [...this.queued, { conversationId: conv.id, text: trimmed, attachments }];
 			ui.setStatus(t('chat.queuedTitle'));
 			return;
@@ -1327,13 +1432,13 @@ class ChatStore {
 		// Model is captured BEFORE the status await: the await can let the user
 		// switch conversations, and the turn must answer with the model it was
 		// composed against.
-		const model = this.activeModel ?? provider.model;
+		const model = this.modelFor(conv, provider) ?? provider.model;
 
 		// Claim the send synchronously: a second Enter during the pre-stream
 		// window would race two sends to the same slots. The finally releases
 		// the claim on every exit.
-		this.sending = true;
-		this.cancelRequested = false;
+		this.setSending(conv.id, true);
+		this.cancelIds = { ...this.cancelIds, [conv.id]: false };
 		try {
 			// A provider/model switch may still be refreshing the status; await it
 			// so the compaction trigger never reads the previous provider's
@@ -1341,7 +1446,7 @@ class ChatStore {
 			await this.statusInflight;
 			// Stop during this await: nothing has been written yet — abort cleanly
 			// instead of launching a turn the user cancelled before it started.
-			if (this.cancelRequested) return;
+			if (this.cancelIds[conv.id]) return;
 			// Auto-compaction: before this turn lands, a history crossing the
 			// trigger ratio is summarized first. A failed compaction leaves the
 			// history untouched; the turn proceeds and the error shows.
@@ -1349,7 +1454,10 @@ class ChatStore {
 			// The status await above may have let the user switch conversations or
 			// providers: the resolved window now belongs to the NEW active one —
 			// skip auto-compaction for this send (the next one re-checks); the
-			// message still lands where it was composed.
+			// message still lands where it was composed. The same guard excludes
+			// background queue flushes (4c): the resolved window belongs to the
+			// ACTIVE conversation, so those turns skip compaction — the safe
+			// direction; the next active send re-checks.
 			if (
 				this.active?.id === conv.id &&
 				this.activeProvider?.id === provider.id &&
@@ -1382,9 +1490,9 @@ class ChatStore {
 			// Same liveness guard for the no-compaction path.
 			if (!this.conversations.some((c) => c.id === conv.id)) return;
 			// Stop may have landed while compaction was finishing (stop() then only
-			// set cancelRequested); re-check before the turn is committed or the
+			// set the cancel flag); re-check before the turn is committed or the
 			// cancelled turn would stream anyway.
-			if (this.cancelRequested) {
+			if (this.cancelIds[conv.id]) {
 				this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
 				return;
 			}
@@ -1441,23 +1549,26 @@ class ChatStore {
 			if (skipped.length) {
 				ui.setStatus(t('chat.attachNoPayload').replace('{names}', skipped.join(', ')));
 			}
-			this.streaming = {
-				channel,
-				conversationId: conv.id,
-				assistantIndex,
-				text: '',
-				providerId: provider.id,
-				mode: 'turn',
-				historyChars,
-				tools: []
+			this.streams = {
+				...this.streams,
+				[conv.id]: {
+					channel,
+					conversationId: conv.id,
+					assistantIndex,
+					text: '',
+					providerId: provider.id,
+					mode: 'turn',
+					historyChars,
+					tools: []
+				}
 			};
 			// Name the operation in the status bar for the whole stream;
 			// closeStream() retires it on every exit.
 			ui.setActivity('chat', t('chat.status.generating'));
 
 			try {
-				this.unlisten = await listen<ChatEvent>(`chat://${channel}`, (event) => {
-					const state = this.streaming;
+				this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
+					const state = this.streams[conv.id];
 					if (!state || state.channel !== channel) return;
 					switch (event.payload.type) {
 						case 'delta':
@@ -1497,23 +1608,23 @@ class ChatStore {
 							const text = state.text;
 							const chars = state.historyChars;
 							const tools = state.tools;
-							this.closeStream();
+							this.closeStream(conv.id);
 							this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools);
 							if (tools.some((tool) => tool.name === 'write_file' && tool.ok === true)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
 								void ui.reloadWorkspace();
 							}
-							this.flushQueue();
+							this.flushQueueFor(conv.id);
 							break;
 						}
 						case 'failed': {
 							const text = state.text;
 							const chars = state.historyChars;
 							const tools = state.tools;
-							this.closeStream();
+							this.closeStream(conv.id);
 							this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools);
-							this.flushQueue();
+							this.flushQueueFor(conv.id);
 							break;
 						}
 					}
@@ -1524,19 +1635,19 @@ class ChatStore {
 				// leaving the streaming state stuck, and STOP the send: falling
 				// through would spawn the backend task for a turn nobody reads,
 				// holding a governor slot until the orphan ends.
-				if (this.streaming?.channel !== channel) return;
-				this.closeStream();
+				if (this.streams[conv.id]?.channel !== channel) return;
+				this.closeStream(conv.id);
 				this.writeFinal(conv, assistantIndex, '', null, String(err));
 				return;
 			}
 			// Stop (or deleteConversation) may have landed DURING the listen await:
 			// spawning now would burn a governor slot on an orphan streaming to a
 			// dead channel. The listener resolved during that await was stored
-			// AFTER closeStream() nulled this.unlisten — unregister it here
-			// instead of leaking one Tauri listener per occurrence.
-			if (this.streaming?.channel !== channel) {
-				this.unlisten?.();
-				this.unlisten = null;
+			// AFTER closeStream() unregistered it — unregister it here instead of
+			// leaking one Tauri listener per occurrence.
+			if (this.streams[conv.id]?.channel !== channel) {
+				this.unlistens[conv.id]?.();
+				delete this.unlistens[conv.id];
 				return;
 			}
 
@@ -1567,7 +1678,7 @@ class ChatStore {
 				// task is spawned by the time the invoke resolves, so a second
 				// cancel actually reaches it — the pre-invoke guard cannot cover
 				// this window.
-				if (this.streaming?.channel !== channel) {
+				if (this.streams[conv.id]?.channel !== channel) {
 					void chatCancel(channel).catch(() => undefined);
 				}
 				// The turn now holds a governor slot: refresh the strip so the
@@ -1576,42 +1687,50 @@ class ChatStore {
 			} catch (err) {
 				// Invoke-level failure (e.g. governor rejection) before streaming.
 				// Only finalize if nobody else already did (stop/done race).
-				if (this.streaming?.channel !== channel) return;
-				const text = this.streaming.text;
-				this.closeStream();
+				if (this.streams[conv.id]?.channel !== channel) return;
+				const text = this.streams[conv.id].text;
+				this.closeStream(conv.id);
 				this.writeFinal(conv, assistantIndex, text, null, String(err));
 			}
 		} finally {
-			this.sending = false;
+			this.setSending(conv.id, false);
+			// The cancel flag only lives for the pre-stream window; drop it so
+			// the record does not accumulate one entry per sent conversation.
+			const rest = { ...this.cancelIds };
+			delete rest[conv.id];
+			this.cancelIds = rest;
 		}
 	}
 
-	/** Aborts the running stream; partial text stays as the final answer. */
-	async stop(): Promise<void> {
-		const state = this.streaming;
+	/** Aborts the running stream of one conversation (default: the active
+	 *  one); partial text stays as the final answer. */
+	async stop(conversationId?: string): Promise<void> {
+		const id = conversationId ?? this.activeId;
+		if (id === null) return;
+		const state = this.streams[id];
 		if (!state) {
 			// No stream yet: a send in its pre-stream phase is cancelled by
 			// request — send() checks the flag after the await.
-			if (this.sending) this.cancelRequested = true;
+			if (this.sendingIds[id] === true) this.cancelIds = { ...this.cancelIds, [id]: true };
 			return;
 		}
 		// Claim finalization synchronously *before* awaiting: a `done` event or a
 		// second Stop click must not write over this result.
-		const { text, conversationId, assistantIndex, mode } = state;
+		const { text, conversationId: streamConvId, assistantIndex, mode } = state;
 		// The assistant slot OBJECT, captured before the cancel await below: a new
 		// send during that await can re-index conv.messages, so the deferred
 		// writeFinal must resolve the slot by identity, not the captured index.
-		const convAtStop = this.conversations.find((c) => c.id === conversationId);
+		const convAtStop = this.conversations.find((c) => c.id === streamConvId);
 		const assistantSlot = convAtStop?.messages[assistantIndex];
 		// Claim the compaction deferred synchronously too: a new compaction during
 		// the cancel await would overwrite the field, and resolving the
 		// *then-current* resolver would cancel the wrong compaction.
-		const claimedCompactResolve = mode === 'compact' ? this.compactResolve : null;
-		this.compactResolve = null;
-		// Stop cancels on purpose: queued messages go with it, they are not
-		// resent after an interrupted turn.
-		this.queued = [];
-		this.closeStream();
+		const claimedCompactResolve = mode === 'compact' ? (this.compactResolves[id] ?? null) : null;
+		delete this.compactResolves[id];
+		// Stop cancels on purpose: THIS conversation's queued messages go with it,
+		// they are not resent after an interrupted turn.
+		this.queued = this.queued.filter((q) => q.conversationId !== id);
+		this.closeStream(id);
 		if (mode === 'compact') {
 			// Compaction aborted: the history is untouched and the waiting send()
 			// aborts the whole turn. The effects land synchronously, BEFORE the
@@ -1626,7 +1745,7 @@ class ChatStore {
 		// the freed slot right away, not at the next provider switch.
 		void this.refreshStatus();
 		if (mode === 'compact') return;
-		const conv = this.conversations.find((c) => c.id === conversationId);
+		const conv = this.conversations.find((c) => c.id === streamConvId);
 		if (!conv) return;
 		// Identity, not the captured index: compaction during the await may have
 		// re-indexed the history; indexOf -1 = the slot was replaced away —
@@ -1635,14 +1754,16 @@ class ChatStore {
 		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled');
 	}
 
-	/** Detaches the event listener and marks the stream finished. */
-	private closeStream(): void {
-		const un = this.unlisten;
-		this.unlisten = null;
-		this.streaming = null;
-		// Single teardown point for BOTH stream kinds: the status-bar "working"
-		// signal is cleared here, so no exit path can leave a stuck indicator.
-		ui.setActivity('chat', null);
+	/** Detaches one stream's event listener and marks it finished. The
+	 *  status-bar "working" signal clears only when the LAST stream ends, so
+	 *  no exit path can leave a stuck indicator or cut a sibling's signal. */
+	private closeStream(id: string): void {
+		const un = this.unlistens[id];
+		delete this.unlistens[id];
+		const next = { ...this.streams };
+		delete next[id];
+		this.streams = next;
+		if (Object.keys(next).length === 0) ui.setActivity('chat', null);
 		void un?.();
 	}
 
@@ -1932,14 +2053,14 @@ class ChatStore {
 		if (!conv) return false;
 		// A rewind during a running turn collides with writeFinal's
 		// index-based write-back into the very array being replaced.
-		if (this.streaming?.conversationId === conversationId) {
+		if (this.streams[conversationId] !== undefined) {
 			this.error = t('chat.restoreBusy');
 			return false;
 		}
 		// Safety net first: the rewind is itself reversible.
 		if ((await this.snapshot(conv, true)) === null) return false;
 		// The safety snapshot awaits IPC; a turn may have started in between.
-		if (this.streaming?.conversationId === conversationId) {
+		if (this.streams[conversationId] !== undefined) {
 			this.error = t('chat.restoreBusy');
 			return false;
 		}
@@ -2007,15 +2128,18 @@ class ChatStore {
 				return 'failed';
 			}
 		}
-		this.streaming = {
-			channel,
-			conversationId: conv.id,
-			assistantIndex: -1,
-			text: '',
-			providerId: provider.id,
-			mode: 'compact',
-			historyChars: 0,
-			tools: []
+		this.streams = {
+			...this.streams,
+			[conv.id]: {
+				channel,
+				conversationId: conv.id,
+				assistantIndex: -1,
+				text: '',
+				providerId: provider.id,
+				mode: 'compact',
+				historyChars: 0,
+				tools: []
+			}
 		};
 		// Name the operation in the status bar from the moment the summary turn
 		// starts; closeStream() retires it on every exit.
@@ -2030,11 +2154,11 @@ class ChatStore {
 		let finalize: (cancelled: boolean) => void = () => {};
 		const finished = new Promise<boolean>((resolve) => {
 			finalize = resolve;
-			this.compactResolve = resolve;
+			this.compactResolves[conv.id] = resolve;
 		});
 		try {
-			this.unlisten = await listen<ChatEvent>(`chat://${channel}`, (event) => {
-				const state = this.streaming;
+			this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
+				const state = this.streams[conv.id];
 				if (!state || state.channel !== channel || state.mode !== 'compact') return;
 				switch (event.payload.type) {
 					case 'delta':
@@ -2042,15 +2166,15 @@ class ChatStore {
 						break;
 					case 'done': {
 						const text = state.text;
-						this.closeStream();
-						this.compactResolve = null;
+						this.closeStream(conv.id);
+						delete this.compactResolves[conv.id];
 						compacted = this.applyCompact(conv, text, windowAtCompact);
 						finalize(false);
 						break;
 					}
 					case 'failed': {
-						this.closeStream();
-						this.compactResolve = null;
+						this.closeStream(conv.id);
+						delete this.compactResolves[conv.id];
 						// History untouched; the turn proceeds and the error shows.
 						this.error = `${t('chat.compactFailed')}: ${event.payload.message}`;
 						finalize(false);
@@ -2062,12 +2186,12 @@ class ChatStore {
 			// Event registration failed (webview teardown / IPC error): no event can
 			// ever arrive on this channel — without this the deferred hangs send()
 			// forever. History untouched, the turn proceeds with the error shown.
-			if (this.streaming?.channel !== channel) {
+			if (this.streams[conv.id]?.channel !== channel) {
 				// Stop landed during the listen await: report the cancel.
 				return 'cancelled';
 			}
-			this.closeStream();
-			this.compactResolve = null;
+			this.closeStream(conv.id);
+			delete this.compactResolves[conv.id];
 			this.error = `${t('chat.compactFailed')}: ${String(err)}`;
 			finalize(false);
 			this.anchorCompactAttempt(conv);
@@ -2077,11 +2201,11 @@ class ChatStore {
 		// cancel already resolved this promise — spawning now would burn tokens
 		// on an orphaned summary nobody reads. No re-fire anchor: the unchanged
 		// history must re-trigger compaction on the next send. The listener
-		// resolved during the await was stored AFTER closeStream() nulled
-		// this.unlisten — unregister it here instead of leaking it.
-		if (this.streaming?.channel !== channel) {
-			this.unlisten?.();
-			this.unlisten = null;
+		// resolved during the await was stored AFTER closeStream() unregistered
+		// it — unregister it here instead of leaking it.
+		if (this.streams[conv.id]?.channel !== channel) {
+			this.unlistens[conv.id]?.();
+			delete this.unlistens[conv.id];
 			return 'cancelled';
 		}
 		try {
@@ -2115,7 +2239,7 @@ class ChatStore {
 			);
 			// Stop may have landed while the invoke was in flight: the backend task
 			// is spawned by now, so a second cancel actually reaches it.
-			if (this.streaming?.channel !== channel) {
+			if (this.streams[conv.id]?.channel !== channel) {
 				void chatCancel(channel).catch(() => undefined);
 			}
 			// Same as a normal turn: the compaction stream holds a slot too.
@@ -2124,7 +2248,7 @@ class ChatStore {
 			// Someone else closed the stream while the invoke was in flight: await
 			// the claimed outcome instead of guessing — returning 'cancelled'
 			// blindly would swallow a compaction that actually succeeded.
-			if (this.streaming?.channel !== channel) {
+			if (this.streams[conv.id]?.channel !== channel) {
 				const cancelledLate = await finished;
 				if (compacted) return 'success';
 				return cancelledLate ? 'cancelled' : 'failed';
@@ -2132,8 +2256,8 @@ class ChatStore {
 			// Invoke-level failure before streaming (e.g. governor rejection): no
 			// task was spawned, so no `failed` event can arrive — the deferred
 			// must be resolved here, or `await finished` below hangs send() forever.
-			this.closeStream();
-			this.compactResolve = null;
+			this.closeStream(conv.id);
+			delete this.compactResolves[conv.id];
 			this.error = `${t('chat.compactFailed')}: ${String(err)}`;
 			finalize(false);
 		}
