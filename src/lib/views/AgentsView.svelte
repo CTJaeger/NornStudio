@@ -25,6 +25,9 @@ let launchError = $state<string | null>(null);
 let launching = $state(false);
 
 onMount(() => {
+	// The provider list loads from ChatView only; the Agents view can be the
+	// first surface opened, so init it here too (idempotent via `loaded`).
+	chat.init();
 	void workflowList()
 		.then((list) => {
 			workflows = list;
@@ -71,8 +74,11 @@ function startRun(): void {
 
 /** Findings carry repo-relative paths; the editor needs the absolute one.
  *  Workspace == repo root in the common case; a subfolder workspace opens
- *  the relative path against the root we have (documented limitation). */
+ *  the relative path against the root we have (documented limitation). An
+ *  absolute path (single-file targets echo what the material header showed)
+ *  passes through. */
 function findingPath(file: string): string {
+	if (file.startsWith('/')) return file;
 	return ui.workspacePath ? `${ui.workspacePath.replace(/\/+$/, '')}/${file}` : file;
 }
 
@@ -140,11 +146,6 @@ function fmtElapsed(startMs: number): string {
 				<span>{t('agents.target')}</span>
 				<select
 					bind:value={targetKind}
-					onchange={() => {
-						if (targetKind === 'file' && filePath === '' && ui.workspacePath) {
-							filePath = ui.workspacePath;
-						}
-					}}
 				>
 					<option value="diff">{t('agents.targetDiff')}</option>
 					<option value="file">{t('agents.targetFile')}</option>
@@ -211,7 +212,7 @@ function fmtElapsed(startMs: number): string {
 											{#if f.suggestion}
 												<p class="ffix">{f.suggestion}</p>
 											{/if}
-											<span class="floc">{f.file}:{f.line}</span>
+											<span class="floc">{f.line > 0 ? `${f.file}:${f.line}` : f.file}</span>
 										</div>
 									</li>
 								{/each}

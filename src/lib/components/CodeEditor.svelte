@@ -28,13 +28,17 @@ let {
 	/** "Open at line" request (Phase 3c findings): on every new seq the view
 	 *  scrolls to the 1-based line and puts the cursor there. The host only
 	 *  passes it when it names the tab this editor shows. */
-	reveal = null
+	reveal = null,
+	/** Called after the scroll, so the host can clear the request and a stale
+	 *  one cannot re-fire on a later manual reopen of the file. */
+	onRevealConsumed = () => {}
 }: {
 	doc?: string;
 	filename?: string;
 	onChange?: (doc: string) => void;
 	onSave?: () => void;
 	reveal?: { path: string; line: number; seq: number } | null;
+	onRevealConsumed?: () => void;
 } = $props();
 
 let host = $state<HTMLDivElement | undefined>(undefined);
@@ -145,6 +149,7 @@ $effect(() => {
 		selection: { anchor: pos },
 		effects: EditorView.scrollIntoView(pos, { y: 'center' })
 	});
+	onRevealConsumed();
 });
 
 onDestroy(() => view?.destroy());

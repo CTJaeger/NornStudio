@@ -40,6 +40,7 @@ const active = $derived(ui.activeTab);
 						doc={active.content}
 						filename={active.name}
 						reveal={ui.reveal && ui.reveal.path === active.path ? ui.reveal : null}
+						onRevealConsumed={() => (ui.reveal = null)}
 						onChange={(doc) => ui.updateTabContent(active.path, doc)}
 						onSave={() => void ui.saveActiveTab()}
 					/>
