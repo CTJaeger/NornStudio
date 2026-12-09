@@ -217,11 +217,10 @@ fn collect_diff_material(
                 Ok(text) => text,
                 Err(e) => {
                     log::warn!("review material: {e}");
-                    out.push_str(&format!(
-                        "=== file: {} (untracked, unreadable) ===\n",
-                        entry.path
-                    ));
-                    used += entry.path.chars().count();
+                    let marker =
+                        format!("=== file: {} (untracked, unreadable) ===\n", entry.path);
+                    used += marker.chars().count();
+                    out.push_str(&marker);
                     continue;
                 }
             }
@@ -240,11 +239,12 @@ fn collect_diff_material(
                 Ok(_) => String::new(),
                 Err(e) => {
                     log::warn!("review material: diff of {} failed: {e}", entry.path);
-                    out.push_str(&format!(
+                    let marker = format!(
                         "=== file: {} ({}, diff failed) ===\n",
                         entry.path, entry.status
-                    ));
-                    used += entry.path.chars().count();
+                    );
+                    used += marker.chars().count();
+                    out.push_str(&marker);
                     continue;
                 }
             }
@@ -252,12 +252,14 @@ fn collect_diff_material(
         if body.is_empty() {
             continue;
         }
-        out.push_str(&format!(
-            "=== file: {} ({}) ===\n",
-            entry.path, entry.status
-        ));
-        out.push_str(&cap_file(&body));
-        used += body.chars().count();
+        // Header and capped body both count towards the cap, so the
+        // assembled material never overruns MAX_MATERIAL_CHARS by more
+        // than the entry that crossed the line.
+        let header = format!("=== file: {} ({}) ===\n", entry.path, entry.status);
+        let capped = cap_file(&body);
+        used += header.chars().count() + capped.chars().count();
+        out.push_str(&header);
+        out.push_str(&capped);
     }
     out
 }
@@ -283,11 +285,12 @@ fn read_capped(path: &str) -> Result<String, String> {
 }
 
 fn cap_file(text: &str) -> String {
-    let mut capped: String = text.chars().take(MAX_PER_FILE_CHARS).collect();
-    if text.chars().count() > MAX_PER_FILE_CHARS {
-        capped.push_str("\n... file truncated ...\n");
+    // One scan: nth() locates the cut byte without materialising the prefix
+    // first (take + count used to walk the string twice).
+    match text.char_indices().nth(MAX_PER_FILE_CHARS) {
+        Some((cut, _)) => format!("{}\n... file truncated ...\n", &text[..cut]),
+        None => text.to_string(),
     }
-    capped
 }
 
 /// Starts one review run: a normal turn (governor, cancellation and the
