@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-09
+
+### Added
+
+- **Stack-aware audit pipeline** — the Agents view gets an Audit tab. Stack
+  detection reads root markers (Cargo.toml, package.json + lockfile kind,
+  go.mod, pyproject.toml/requirements) and derives one fixed-argv stage per
+  detected toolchain; the wire carries stage ids only, so the tool surface
+  cannot be widened from the UI. Stages run sequentially with per-stage
+  timeouts (10 min build-class, 5 min audit-class) and capped output; a
+  missing binary shows as "skipped: tool not installed" instead of a
+  failure, and a manifest-less workspace degrades to review-only. One
+  approval per run via the launch form; stage cards show status chips,
+  findings chips that reveal file:line in the editor, and a raw-tail
+  disclosure.
+- **Chained specialist reviews** — an optional toggle runs the four Phase
+  3c review workflows (security, performance, correctness, vulnerability)
+  sequentially over the worktree diff; each review is a child task with
+  capped findings, cancelled on stop or at the poll cap.
+- **Findings report file** — an optional toggle writes the aggregated
+  findings to `audit-findings.md` at the workspace root. When a report
+  already exists the launch form asks to append (dated `## Run …` sections)
+  or start fresh (`audit-findings-<timestamp>.md`); a report over 1 MiB is
+  never appended to and diverts to a fresh file.
+
+### Fixed
+
+- **Waiting-approval status on the wire** — the backend serialized
+  `WaitingApproval` as `waitingapproval` while the frontend spells it
+  `waiting_approval`, so the waiting chip and strip segment never lit; the
+  wire now uses snake_case.
+- **Stop during a deterministic stage** — a stop click now kills the
+  running stage's child within one poll tick instead of leaving it to run
+  to the stage timeout.
+- **Terminal detail on no-tool-call turns** — a turn that finished without
+  tool calls or findings no longer keeps its initial "starting" detail on
+  the done card.
+
 ## [0.22.0] - 2026-12-09
 
 ### Added
