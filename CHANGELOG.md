@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-09
+
+### Added
+
+- **Specialist review workflows** — a built-in registry (Security review,
+  Performance review, Correctness review, Vulnerability scan) with fixed
+  English model-facing prompts that live in the backend; the launch form in
+  the Agents view sends only a workflow id, so the review surface cannot be
+  widened from the UI. A run is a normal turn on any user-picked provider,
+  attached to the active conversation, reusing the Phase 3b turn runner
+  (governor, cancellation, registry, follow view).
+- **`report_finding` tool** — reviewers report findings as schema-validated
+  tool calls; a malformed call comes back to the model as a tool error it
+  can fix instead of failing the turn. Findings land on the task in the
+  follow view as a severity-chipped list (critical / warning / note);
+  clicking a chip opens the file in the editor scrolled to the line.
+- **Review targets** — the whole worktree diff (per-file diffs against
+  HEAD, untracked files ride as full content, capped with visible
+  truncation markers and per-entry degrade markers) or a single file.
+- **Agents activity-bar entry** — the follow view now has its own rail
+  button; before, it was only reachable through the chat strip segment
+  that exists while a task runs.
+
+### Fixed
+
+- **Review material assembly** — the git repo and HEAD tree open once per
+  run instead of being re-discovered per changed file; the material cap
+  now counts headers, capped bodies and degrade markers exactly, and the
+  per-file cap scans the file once.
+- **Agents empty-state text** — sized like the rest of the view instead of
+  falling back to the UA default.
+
 ## [0.21.0] - 2026-12-09
 
 ### Added
