@@ -73,11 +73,18 @@ pub fn load_for_turn(app: &AppHandle, conversation_id: Option<&str>) -> Option<S
 }
 
 /// Capped copy of a memory doc for the system section; the cut is visible.
+/// The cap is in BYTES (what the provider counts), cut at a char boundary so
+/// a multibyte doc cannot inflate past it.
 fn cap_for_injection(text: &str) -> String {
-    let mut injected: String = text.chars().take(MEMORY_INJECT_CAP).collect();
-    if text.len() > MEMORY_INJECT_CAP {
-        injected.push_str("\n\n[memory truncated at the injection cap]");
+    if text.len() <= MEMORY_INJECT_CAP {
+        return text.to_string();
     }
+    let mut cut = MEMORY_INJECT_CAP;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mut injected = text[..cut].to_string();
+    injected.push_str("\n\n[memory truncated at the injection cap]");
     injected
 }
 
@@ -91,7 +98,18 @@ mod tests {
         let injected = cap_for_injection(&long);
         let marker = "\n\n[memory truncated at the injection cap]";
         assert!(injected.ends_with(marker));
-        assert_eq!(injected.chars().count(), MEMORY_INJECT_CAP + marker.chars().count());
+        // The cap is in bytes: the cut body plus the marker must fit it.
+        assert!(injected.len() <= MEMORY_INJECT_CAP + marker.len());
+        assert!(injected.len() >= MEMORY_INJECT_CAP);
+    }
+
+    #[test]
+    fn cap_cuts_multibyte_docs_at_a_char_boundary() {
+        let long = "ä".repeat(MEMORY_INJECT_CAP);
+        let injected = cap_for_injection(&long);
+        let marker = "\n\n[memory truncated at the injection cap]";
+        assert!(injected.ends_with(marker));
+        assert!(injected.len() <= MEMORY_INJECT_CAP + marker.len());
     }
 
     #[test]
