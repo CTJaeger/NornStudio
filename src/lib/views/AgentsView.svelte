@@ -9,9 +9,12 @@ import { agents } from '../stores/agents.svelte';
 import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import {
+	auditPlan,
+	auditStart,
 	workflowList,
 	workflowStart,
 	type AgentTask,
+	type AuditPlan,
 	type WorkflowInfo
 } from '../ipc';
 
@@ -36,6 +39,7 @@ onMount(() => {
 		.catch(() => undefined);
 	if (providerId === '') {
 		providerId = chat.activeProvider?.id ?? chat.providers[0]?.id ?? '';
+		reviewProviderId = providerId;
 	}
 });
 
@@ -80,6 +84,86 @@ function startRun(): void {
 function findingPath(file: string): string {
 	if (file.startsWith('/')) return file;
 	return ui.workspacePath ? `${ui.workspacePath.replace(/\/+$/, '')}/${file}` : file;
+}
+
+/** Audit tab (Phase 3d): detected stages + the run controls. The plan
+ *  reloads whenever the workspace changes — a different folder means a
+ *  different toolchain. */
+let tab = $state<'tasks' | 'audit'>('tasks');
+let plan = $state<AuditPlan | null>(null);
+let selected = $state<Record<string, boolean>>({});
+let runReviews = $state(false);
+let reviewProviderId = $state('');
+let writeReport = $state(false);
+let reportMode = $state<'append' | 'fresh'>('append');
+let auditError = $state<string | null>(null);
+let launchingAudit = $state(false);
+
+function loadPlan(): void {
+	void auditPlan(ui.workspacePath)
+		.then((p) => {
+			plan = p;
+			const sel: Record<string, boolean> = {};
+			for (const s of p.stages) sel[s.id] = true;
+			selected = sel;
+		})
+		.catch(() => undefined);
+}
+let lastWs = $state<string | null>(ui.workspacePath);
+onMount(loadPlan);
+$effect(() => {
+	// Workspace swaps re-derive the stage list; the assignment below is the
+	// trigger's own state, so the effect settles after one extra run.
+	const ws = ui.workspacePath;
+	if (ws !== lastWs) {
+		lastWs = ws;
+		loadPlan();
+	}
+});
+
+const auditTasks = $derived(agents.tasks.filter((x) => x.kind === 'audit'));
+
+function startAudit(): void {
+	auditError = null;
+	if (!ui.workspacePath) {
+		auditError = t('agents.needWorkspace');
+		return;
+	}
+	const stageIds = Object.entries(selected)
+		.filter(([, on]) => on)
+		.map(([id]) => id);
+	let config = null;
+	if (runReviews) {
+		const p = chat.providers.find((x) => x.id === reviewProviderId);
+		if (!p) {
+			auditError = t('agents.needProvider');
+			return;
+		}
+		const model =
+			chat.activeProvider?.id === p.id && chat.activeModel ? chat.activeModel : p.model;
+		config = { ...p, model };
+	}
+	if (stageIds.length === 0 && !runReviews) {
+		auditError = t('audit.nothingSelected');
+		return;
+	}
+	launchingAudit = true;
+	void auditStart({
+		channel: crypto.randomUUID(),
+		workspaceRoot: ui.workspacePath,
+		stageIds,
+		runReviews,
+		writeReport,
+		reportMode: writeReport ? reportMode : null,
+		config,
+		conversation: chat.active?.id ?? null
+	})
+		.catch((err: unknown) => {
+			auditError = String(err);
+		})
+		.finally(() => {
+			launchingAudit = false;
+		});
 }
 
 /** Ticks so live elapsed times move; only while something is live. */
@@ -129,9 +213,134 @@ function fmtElapsed(startMs: number): string {
 	<div class="head">
 		<h1>{t('agents.title')}</h1>
 		<span class="hint">{t('agents.hint')}</span>
+		<div class="tabs" role="tablist">
+			<button
+				type="button"
+				class="tab"
+				class:active={tab === 'tasks'}
+				onclick={() => (tab = 'tasks')}>{t('agents.tabTasks')}</button
+			>
+			<button
+				type="button"
+				class="tab"
+				class:active={tab === 'audit'}
+				onclick={() => (tab = 'audit')}>{t('agents.tabAudit')}</button
+			>
+		</div>
 	</div>
 
-	<section class="launch">
+	{#if tab === 'audit'}
+		<section class="launch">
+			<h2>{t('audit.title')}</h2>
+			{#if plan && plan.stages.length > 0}
+				<div class="stages">
+					{#each plan.stages as st (st.id)}
+						<label class="stage-check">
+							<input type="checkbox" bind:checked={selected[st.id]} />
+							<span>{st.label}</span>
+							<code>{st.id}</code>
+						</label>
+					{/each}
+				</div>
+			{:else}
+				<p class="hint">{t('audit.noStages')}</p>
+			{/if}
+			<div class="row">
+				<label class="check">
+					<input type="checkbox" bind:checked={runReviews} />
+					<span>{t('audit.reviews')}</span>
+				</label>
+				{#if runReviews}
+					<label class="field">
+						<span>{t('agents.provider')}</span>
+						<select bind:value={reviewProviderId}>
+							{#each chat.providers as p (p.id)}
+								<option value={p.id}>{p.name}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+				<label class="check">
+					<input type="checkbox" bind:checked={writeReport} />
+					<span>{t('audit.report')}</span>
+				</label>
+				{#if writeReport && plan?.report_exists}
+					<label class="field">
+						<span>{t('audit.reportMode')}</span>
+						<select bind:value={reportMode}>
+							<option value="append">{t('audit.append')}</option>
+							<option value="fresh">{t('audit.fresh')}</option>
+						</select>
+					</label>
+				{/if}
+				<button class="run" disabled={launchingAudit} onclick={startAudit}>{t('audit.run')}</button>
+			</div>
+			{#if auditError}
+				<p class="launch-error">{auditError}</p>
+			{/if}
+		</section>
+
+		{#if auditTasks.length === 0}
+			<p class="empty">{t('audit.none')}</p>
+		{:else}
+			{#each auditTasks as task (task.id)}
+				<article class="task" data-live={isLive(task)}>
+					<header>
+						<span class="chip" data-status={task.status}>{t(`agents.status.${task.status}`)}</span>
+						<span class="label">{task.label}</span>
+						{#if isLive(task)}
+							<span class="elapsed">{fmtElapsed(task.started_ms)}</span>
+						{/if}
+						{#if isLive(task) && task.cancel_channel !== null}
+							<button class="stop" onclick={() => agents.stop(task.id)}>{t('agents.stop')}</button>
+						{/if}
+					</header>
+					{#if task.detail}
+						<p class="detail">{task.detail}</p>
+					{/if}
+					{#each task.audit_stages as st (st.id)}
+						<div class="stage">
+							<div class="stage-head">
+								<span class="schip" data-st={st.status}>{st.status}</span>
+								<span class="stage-label">{st.label}</span>
+								<span class="stage-detail">{st.detail}</span>
+							</div>
+							{#if st.findings.length > 0}
+								<ul class="findings">
+									{#each st.findings as f, i (i)}
+										<li>
+											<button
+												class="sev"
+												data-sev={f.severity}
+												title={t('agents.revealHint')}
+												onclick={() => ui.revealLine(findingPath(f.file), f.line)}
+											>
+												{f.severity}
+											</button>
+											<div class="fbody">
+												<p class="fdesc">{f.description}</p>
+												{#if f.suggestion}
+													<p class="ffix">{f.suggestion}</p>
+												{/if}
+												<span class="floc">{f.line > 0 ? `${f.file}:${f.line}` : f.file}</span>
+											</div>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+							{#if st.tail}
+								<details class="tail">
+									<summary>{t('audit.tail')}</summary>
+									<pre>{st.tail}</pre>
+								</details>
+							{/if}
+						</div>
+					{/each}
+				</article>
+			{/each}
+		{/if}
+	{:else}
+		<section class="launch">
 		<h2>{t('agents.launchTitle')}</h2>
 		<div class="row">
 			<label class="field">
@@ -235,6 +444,7 @@ function fmtElapsed(startMs: number): string {
 				{/each}
 			</section>
 		{/each}
+	{/if}
 	{/if}
 </div>
 
@@ -460,5 +670,111 @@ function fmtElapsed(startMs: number): string {
 	}
 	.ok[data-ok='pending'] {
 		opacity: 0.6;
+	}
+	.head .tabs {
+		margin-left: auto;
+		display: flex;
+		gap: 4px;
+	}
+	.tabs .tab {
+		border: 1px solid var(--border, #333);
+		border-radius: 999px;
+		background: none;
+		color: var(--fg-muted);
+		font-size: 0.75rem;
+		padding: 0.15rem 0.8rem;
+		cursor: pointer;
+	}
+	.tabs .tab.active {
+		color: var(--accent, #6c93ff);
+		border-color: var(--accent, #6c93ff);
+	}
+	.stages {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		margin-bottom: 0.5rem;
+	}
+	.stage-check,
+	.check {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-size: 0.78rem;
+		cursor: pointer;
+	}
+	.stage-check code {
+		opacity: 0.5;
+		font-size: 0.68rem;
+	}
+	.check input,
+	.stage-check input {
+		accent-color: var(--accent, #6c93ff);
+	}
+	.stage {
+		border-top: 1px solid var(--border, #333);
+		margin-top: 0.5rem;
+		padding-top: 0.4rem;
+	}
+	.stage-head {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+	.schip {
+		font-size: 0.68rem;
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		border: 1px solid;
+		text-transform: lowercase;
+		flex-shrink: 0;
+	}
+	.schip[data-st='ok'] {
+		color: #7ec97e;
+		border-color: #7ec97e;
+	}
+	.schip[data-st='warn'] {
+		color: #e8b34b;
+		border-color: #e8b34b;
+	}
+	.schip[data-st='fail'],
+	.schip[data-st='timeout'] {
+		color: #e06c6c;
+		border-color: #e06c6c;
+	}
+	.schip[data-st='skipped'] {
+		color: var(--fg-muted);
+		border-color: var(--border, #333);
+	}
+	.schip[data-st='running'] {
+		color: var(--accent, #6c93ff);
+		border-color: var(--accent, #6c93ff);
+	}
+	.stage-label {
+		font-size: 0.8rem;
+		font-family: monospace;
+	}
+	.stage-detail {
+		font-size: 0.72rem;
+		opacity: 0.6;
+		word-break: break-all;
+	}
+	.tail {
+		margin-top: 0.3rem;
+	}
+	.tail summary {
+		font-size: 0.72rem;
+		cursor: pointer;
+		opacity: 0.7;
+	}
+	.tail pre {
+		font-size: 0.68rem;
+		background: var(--bg-main, #111);
+		border: 1px solid var(--border, #333);
+		border-radius: 4px;
+		padding: 0.4rem;
+		overflow-x: auto;
+		max-height: 16rem;
 	}
 </style>

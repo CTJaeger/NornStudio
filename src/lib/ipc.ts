@@ -412,6 +412,52 @@ export interface AgentTask {
 	tools: AgentToolStep[];
 	/** Review findings reported during a workflow turn (Phase 3c). */
 	findings: AgentFinding[];
+	/** Audit pipeline stages (Phase 3d); empty outside audit runs. */
+	audit_stages: AuditStage[];
+}
+
+/** One stage of an audit run (Phase 3d): a fixed-argv tool, a chained
+ *  review, or both — status doubles as the wire spelling. */
+export interface AuditStage {
+	id: string;
+	label: string;
+	status: 'running' | 'ok' | 'warn' | 'fail' | 'skipped' | 'timeout';
+	detail: string;
+	findings: AgentFinding[];
+	tail: string;
+}
+
+/** What the launch form shows before a run: the detected stages and
+ *  whether a findings file already sits in the workspace root. */
+export interface AuditPlan {
+	stages: { id: string; label: string }[];
+	report_exists: boolean;
+}
+
+export function auditPlan(root: string | null): Promise<AuditPlan> {
+	return invoke<AuditPlan>('audit_plan', { root });
+}
+
+export function auditStart(args: {
+	channel: string;
+	workspaceRoot: string;
+	stageIds: string[];
+	runReviews: boolean;
+	writeReport: boolean;
+	reportMode: 'append' | 'fresh' | null;
+	config: ProviderConfig | null;
+	conversation: string | null;
+}): Promise<void> {
+	return invoke<void>('audit_start', {
+		channel: args.channel,
+		workspaceRoot: args.workspaceRoot,
+		stageIds: args.stageIds,
+		runReviews: args.runReviews,
+		writeReport: args.writeReport,
+		reportMode: args.reportMode,
+		config: args.config,
+		conversation: args.conversation
+	});
 }
 
 /** Late attach / mount: the current task tree. */
