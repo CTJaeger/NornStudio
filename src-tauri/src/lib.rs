@@ -4,12 +4,15 @@
 //! (see [`commands`]).
 
 mod commands;
+mod logging;
 mod providers;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // RUST_LOG controls verbosity (npm run dev:debug sets it); default is warn+.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Inside an AppImage (or with NORN_DEBUG_LOG) the same events also land
+    // in a persistent log file; see the logging module.
+    logging::init();
     tauri::Builder::default()
         // Folder picker for "Open Folder…" in the explorer view.
         .plugin(tauri_plugin_dialog::init())

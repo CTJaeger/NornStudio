@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.13] - 2026-12-10
+
+### Added
+
+- **Persistent log for AppImage runs** — inside an AppImage (or anywhere with
+  `NORN_DEBUG_LOG`), every event the console sees also appends to a log file:
+  `NORN_LOG_DIR` overrides the directory, otherwise the AppImage's own
+  `logs/norn-studio.log`. Panics write to the same file. Console behaviour and
+  `RUST_LOG` filtering are unchanged.
+
 ## [0.30.12] - 2026-12-10
 
 ### Changed
