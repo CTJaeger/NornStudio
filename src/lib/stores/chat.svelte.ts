@@ -164,9 +164,9 @@ export interface Conversation {
 	 *  open (the command's cwd IS the workspace root). */
 	execTools?: boolean;
 	/** Per-conversation approval mode (absent = ask every time): true skips
-	 *  the approval card for run_command in this conversation. Writes still
-	 *  ask. Unlike the toggles above this OPTS IN to less guarding, so the
-	 *  default is the guarded one. */
+	 *  the approval cards for run_command and write_file in this
+	 *  conversation. Unlike the toggles above this OPTS IN to less guarding,
+	 *  so the default is the guarded one. */
 	autoApprove?: boolean;
 	/** Project folder this conversation belongs to (Phase 4a); absent =
 	 *  legacy/global chat. The send path runs turns against the
@@ -1020,9 +1020,9 @@ class ChatStore {
 		}
 	}
 
-	/** Per-conversation approval mode: true skips the run_command approval
-	 *  card for this conversation (writes still ask). Opt-in — the default
-	 *  is the guarded one. */
+	/** Per-conversation approval mode: true skips the run_command and
+	 *  write_file approval cards for this conversation. Opt-in — the
+	 *  default is the guarded one. */
 	setAutoApprove(on: boolean): void {
 		const conv = this.active;
 		if (conv) {
@@ -1719,8 +1719,8 @@ class ChatStore {
 					// root when open, the home directory otherwise. The scope key
 					// makes "always allow" conversation-scoped, not turn-scoped.
 					settings.commandTools && conv.execTools !== false,
-					// Approval mode (per-conversation opt-in): skips the run_command
-					// card for this conversation; writes still ask.
+					// Approval mode (per-conversation opt-in): skips the command and
+					// write cards for this conversation.
 					this.autoApproveOn,
 					conv.id
 				);

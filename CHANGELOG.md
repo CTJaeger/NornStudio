@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **"Auto-approve" also covers file writes** — the per-conversation toggle
+  now skips the command AND write approval cards (it used to skip commands
+  only, so file writes still showed a card even with the toggle on). Still
+  per-conversation and opt-in; chats without the toggle stay guarded.
+
 ## [0.30.1] - 2026-12-10
 
 ### Changed

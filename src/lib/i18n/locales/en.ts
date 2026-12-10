@@ -256,7 +256,7 @@ export default {
 	'chat.commandTools': 'Cmd',
 	'chat.commandToolsHint': 'Let the model run commands in the workspace during this chat. Commands wait for your approval unless Auto-approve is on (per conversation; the global Settings opt-out wins).',
 	'chat.autoApprove': 'Auto-approve',
-	'chat.autoApproveHint': 'Skip the approval card for commands in this chat — the model runs them without asking. File writes still ask. Per conversation; off by default.',
+	'chat.autoApproveHint': 'Skip the approval cards in this chat — the model runs commands and writes files without asking. Per conversation; off by default.',
 	'chat.approvalTitle': 'The model wants to run this command:',
 	'chat.approvalTitleWrite': 'The model wants to write this file:',
 	'chat.approvalRun': 'Run',

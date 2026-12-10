@@ -257,7 +257,7 @@ export default {
 	'chat.commandTools': 'Befehle',
 	'chat.commandToolsHint': 'Dem Modell erlauben, in diesem Chat Befehle im Workspace auszuführen. Befehle warten auf deine Freigabe, außer Auto-Freigabe ist aktiv (pro Chat; das globale Settings-Opt-out hat Vorrang).',
 	'chat.autoApprove': 'Auto-Freigabe',
-	'chat.autoApproveHint': 'Freigabekarte für Befehle in diesem Chat überspringen — das Modell führt sie ohne Rückfrage aus. Datei-Änderungen fragen weiterhin nach. Pro Chat; standardmäßig aus.',
+	'chat.autoApproveHint': 'Freigabekarten in diesem Chat überspringen — das Modell führt Befehle aus und ändert Dateien ohne Rückfrage. Pro Chat; standardmäßig aus.',
 	'chat.approvalTitle': 'Das Modell möchte diesen Befehl ausführen:',
 	'chat.approvalTitleWrite': 'Das Modell möchte diese Datei schreiben:',
 	'chat.approvalRun': 'Ausführen',

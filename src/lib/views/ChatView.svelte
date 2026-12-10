@@ -1233,8 +1233,8 @@ function newChat(): void {
 						{t('chat.commandTools')}
 					</label>
 					<!-- Approval mode: per-conversation opt-in that skips the
-					     run_command approval card. Only meaningful with command
-					     tools on, so it hides with them; writes still ask. -->
+					     command and write approval cards. Only meaningful with
+					     command tools on, so it hides with them. -->
 					<label class="auto-compact" title={t('chat.autoApproveHint')}>
 						<input
 							type="checkbox"

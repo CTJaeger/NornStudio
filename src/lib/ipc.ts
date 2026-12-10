@@ -328,8 +328,8 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  tools. `execTools` (Phase 1f) does the same for run_command, which Rust
  *  additionally requires a workspace for (the command's cwd IS the workspace
  *  root). `autoApprove` is the per-conversation approval mode: true skips
- *  the approval card for run_command (writes still ask); absent/false = ask
- *  for every command not on the "always allow" list.
+ *  the approval cards for run_command and write_file; absent/false = ask
+ *  for everything not on the "always allow" list.
  *  `execScope` is the conversation id the Rust side keys its "always allow"
  *  argv set by (per-send stream channels would only suppress one turn). */
 export function chatStream(

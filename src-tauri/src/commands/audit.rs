@@ -954,7 +954,7 @@ pub async fn audit_start(
                         web_tools: Some(false),
                         exec_tools: Some(false),
                         exec_scope: Some(conversation.clone().unwrap_or_else(|| channel.clone())),
-                        auto_approve_commands: false,
+                        auto_approve: false,
                         kind: "review".into(),
                         label: format!("{} (audit)", def.name),
                         report_finding: true,
