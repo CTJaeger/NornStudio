@@ -757,6 +757,7 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
             "3": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["1", 1] } },
             "4": { "class_type": "EmptyLatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
             "5": { "class_type": "KSampler", "inputs": {
+                "model": ["1", 0],
                 "seed": seed, "steps": steps, "cfg": 7.0,
                 "sampler_name": "euler", "scheduler": "normal",
                 "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
@@ -781,7 +782,8 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
                 "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
                 // Ming latents are 5-D (16 ch, 1 frame), like the video-style empty latent.
                 "4": { "class_type": "EmptyHunyuanLatentVideo", "inputs": { "width": width, "height": height, "length": 1, "batch_size": 1 } },
-                "5": { "class_type": "TextEncodeMingImageEdit", "inputs": { "clip": ["2", 0], "prompt": text } },
+                // `images` is a required input of the node even when empty.
+                "5": { "class_type": "TextEncodeMingImageEdit", "inputs": { "clip": ["2", 0], "prompt": text, "images": [] } },
                 "5n": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["5", 0] } },
                 "6": { "class_type": "KSampler", "inputs": {
                     "model": ["1", 0], "positive": ["5", 0], "negative": ["5n", 0],
@@ -1446,6 +1448,148 @@ mod tests {
         // the qwen unet must not pair with the wrong qwen encoder.
         assert!(build_image_graph(spec("qwen", &z_clips, &z_vaes)).is_err());
         assert!(build_image_graph(spec("moss", &[], &m_vaes)).is_err());
+    }
+
+    #[test]
+    fn every_graph_arm_provides_every_required_input() {
+        // Required-input map pinned from the live /object_info on gx10
+        // (ComfyUI 0.46.3, 2026-12-10). An arm missing one of these keys
+        // fails server-side validation before anything renders; the
+        // checkpoint arm shipped without KSampler's `model` from 0.30.5 to
+        // 0.30.9 and the ming arm without the encoder's empty `images`.
+        let required: &[(&str, &[&str])] = &[
+            ("CheckpointLoaderSimple", &["ckpt_name"]),
+            ("CLIPTextEncode", &["clip", "text"]),
+            ("EmptyLatentImage", &["batch_size", "height", "width"]),
+            (
+                "KSampler",
+                &[
+                    "cfg",
+                    "denoise",
+                    "latent_image",
+                    "model",
+                    "negative",
+                    "positive",
+                    "sampler_name",
+                    "scheduler",
+                    "seed",
+                    "steps",
+                ],
+            ),
+            ("VAEDecode", &["samples", "vae"]),
+            ("SaveImage", &["filename_prefix", "images"]),
+            ("UNETLoader", &["unet_name", "weight_dtype"]),
+            ("CLIPLoader", &["clip_name", "type"]),
+            ("VAELoader", &["vae_name"]),
+            (
+                "EmptyHunyuanLatentVideo",
+                &["batch_size", "height", "length", "width"],
+            ),
+            ("TextEncodeMingImageEdit", &["clip", "images", "prompt"]),
+            ("ConditioningZeroOut", &["conditioning"]),
+            ("QwenImage21Cache", &["device", "dtype", "model"]),
+            (
+                "TextEncodeQwenImage21",
+                &["clip", "images", "negative_prompt", "prompt", "resolution"],
+            ),
+            ("EmptySD3LatentImage", &["batch_size", "height", "width"]),
+            ("EmptyFlux2LatentImage", &["batch_size", "height", "width"]),
+            (
+                "SkipLayerGuidanceDiTSimple",
+                &[
+                    "double_layers",
+                    "end_percent",
+                    "model",
+                    "single_layers",
+                    "start_percent",
+                ],
+            ),
+        ];
+        fn spec<'a>(
+            family: &'a str,
+            clips: &'a [String],
+            vaes: &'a [String],
+        ) -> ImageGraphSpec<'a> {
+            ImageGraphSpec {
+                family,
+                model: "m.safetensors",
+                prompt: "x",
+                negative: "",
+                width: 512,
+                height: 512,
+                steps: 9,
+                seed: 1,
+                clips,
+                vaes,
+            }
+        }
+        let c = |s: &str| vec![s.to_string()];
+        let graphs = [
+            (
+                "checkpoint",
+                build_image_graph(spec("checkpoint", &[], &[])).unwrap(),
+            ),
+            (
+                "ming",
+                build_image_graph(spec(
+                    "ming",
+                    &c("ming_clip.safetensors"),
+                    &c("ming_vae.safetensors"),
+                ))
+                .unwrap(),
+            ),
+            (
+                "qwen",
+                build_image_graph(spec(
+                    "qwen",
+                    &c("qwen3vl_8b.safetensors"),
+                    &c("qwen_image_vae.safetensors"),
+                ))
+                .unwrap(),
+            ),
+            (
+                "zimage",
+                build_image_graph(spec(
+                    "zimage",
+                    &c("qwen_3_4b.safetensors"),
+                    &c("ae.safetensors"),
+                ))
+                .unwrap(),
+            ),
+            (
+                "flux3",
+                build_image_graph(spec(
+                    "flux3",
+                    &c("qwen3vl_4b.safetensors"),
+                    &c("flux2-vae.safetensors"),
+                ))
+                .unwrap(),
+            ),
+            (
+                "moss",
+                build_image_graph(spec(
+                    "moss",
+                    &c("qwen3.5_9b_bf16.safetensors"),
+                    &c("flux2-vae_small.safetensors"),
+                ))
+                .unwrap(),
+            ),
+        ];
+        for (family, graph) in graphs {
+            for (node_id, node) in graph.as_object().expect("graph object") {
+                let class = node["class_type"].as_str().expect("class_type");
+                let Some((_, keys)) = required.iter().find(|(n, _)| *n == class) else {
+                    continue;
+                };
+                let inputs = node["inputs"].as_object().expect("inputs object");
+                for key in *keys {
+                    assert!(
+                        inputs.contains_key(*key),
+                        "{family} graph node {node_id} ({class}) is missing required input {key}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

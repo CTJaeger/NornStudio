@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.10] - 2026-12-10
+
+### Fixed
+
+- **`generate_image` checkpoint workflow passes server validation** — the
+  checkpoint graph's `KSampler` missed the required `model` link, so every
+  default-checkpoint render was refused by ComfyUI with "Prompt outputs
+  failed validation" from 0.30.5 on; the ming arm likewise now passes the
+  encoder node's required (empty) `images` input. All six graph arms were
+  re-validated against the live server, and a regression test pins the
+  live required-input map so a missing input fails `cargo test` instead of
+  the server.
+
 ## [0.30.9] - 2026-12-10
 
 ### Fixed
