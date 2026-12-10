@@ -15,7 +15,6 @@ use tauri::Emitter;
 use tokio::sync::oneshot;
 
 use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
-use crate::commands::workflows;
 use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
@@ -23,6 +22,7 @@ use crate::commands::rules::{self, ChatRulesRequest};
 use crate::commands::search;
 use crate::commands::skills;
 use crate::commands::web;
+use crate::commands::workflows;
 use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many

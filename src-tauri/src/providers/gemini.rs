@@ -37,7 +37,7 @@ fn gemini_role(role: &str) -> &'static str {
 /// per-call ids, so the loop's synthesized call id carries the function name
 /// (`name#seq`) and the response name is parsed back out of the id.
 fn content_for(m: &ChatMessage) -> serde_json::Value {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     if m.role == "assistant" && m.tool_calls.as_deref().is_some_and(|c| !c.is_empty()) {
         let parts: Vec<_> = m
             .tool_calls
@@ -186,7 +186,13 @@ pub async fn stream(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
                 continue;
             };
-            apply_chunk(&value, &mut usage, &mut tool_calls, &mut call_seq, &on_event);
+            apply_chunk(
+                &value,
+                &mut usage,
+                &mut tool_calls,
+                &mut call_seq,
+                &on_event,
+            );
         }
     }
     Ok(super::StreamOutcome { usage, tool_calls })

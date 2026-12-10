@@ -165,7 +165,9 @@ fn migrate_legacy_global(app: &tauri::AppHandle) -> bool {
     if content.is_empty() {
         return false;
     }
-    if let Some(dir) = target.parent() && std::fs::create_dir_all(dir).is_err() {
+    if let Some(dir) = target.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
         return false;
     }
     std::fs::write(&target, content).is_ok()

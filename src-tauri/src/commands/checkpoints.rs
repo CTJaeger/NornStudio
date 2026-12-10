@@ -86,8 +86,8 @@ fn write_doc_atomic(dir: &Path, id: &str, doc: &CheckpointDoc) -> Result<(), Str
     let path = doc_path(dir, id);
     let bytes =
         serde_json::to_vec(doc).map_err(|e| format!("cannot serialize checkpoints: {e}"))?;
-    let temp =
-        tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("cannot create temp file: {e}"))?;
+    let temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("cannot create temp file: {e}"))?;
     std::fs::write(temp.path(), &bytes).map_err(|e| format!("cannot write temp file: {e}"))?;
     temp.persist(&path)
         .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
@@ -252,7 +252,10 @@ mod tests {
         let loaded = load_doc(&doc_path(dir.path(), "conv"));
         assert_eq!(loaded.snapshots.len(), MAX_SNAPSHOTS);
         assert_eq!(loaded.snapshots.first().unwrap().id, "cp-3");
-        assert_eq!(loaded.snapshots.last().unwrap().id, format!("cp-{}", MAX_SNAPSHOTS + 2));
+        assert_eq!(
+            loaded.snapshots.last().unwrap().id,
+            format!("cp-{}", MAX_SNAPSHOTS + 2)
+        );
     }
 
     #[test]
@@ -260,6 +263,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(doc_path(dir.path(), "conv"), "{ not json").unwrap();
         assert!(load_doc(&doc_path(dir.path(), "conv")).snapshots.is_empty());
-        assert!(load_doc(&doc_path(dir.path(), "missing")).snapshots.is_empty());
+        assert!(
+            load_doc(&doc_path(dir.path(), "missing"))
+                .snapshots
+                .is_empty()
+        );
     }
 }

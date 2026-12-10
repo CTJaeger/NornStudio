@@ -89,8 +89,7 @@ fn search(args: &Value, root: &Path) -> Result<String, String> {
     } else {
         pattern.to_string()
     };
-    let re =
-        regex::Regex::new(&full_pattern).map_err(|e| format!("invalid pattern: {e}"))?;
+    let re = regex::Regex::new(&full_pattern).map_err(|e| format!("invalid pattern: {e}"))?;
 
     let walker = ignore::WalkBuilder::new(&scope)
         .git_ignore(true)
@@ -257,14 +256,15 @@ mod tests {
     #[test]
     fn refuses_bad_pattern_and_escape() {
         let dir = ws();
-        assert!(
-            execute("search", &json!({ "pattern": "[" }).to_string(), dir.path())
-                .is_err()
-        );
+        assert!(execute("search", &json!({ "pattern": "[" }).to_string(), dir.path()).is_err());
         let long = "a".repeat(MAX_PATTERN_CHARS + 1);
         assert!(
-            execute("search", &json!({ "pattern": long }).to_string(), dir.path())
-                .is_err()
+            execute(
+                "search",
+                &json!({ "pattern": long }).to_string(),
+                dir.path()
+            )
+            .is_err()
         );
         assert!(
             execute(

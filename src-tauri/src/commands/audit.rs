@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::State;
 
-use crate::commands::agents::{now_ms, AgentState, AuditStage, Finding, Severity, TaskStatus};
+use crate::commands::agents::{AgentState, AuditStage, Finding, Severity, TaskStatus, now_ms};
 use crate::commands::runner::{self, ChatState, TurnRequest};
 use crate::providers::{ChatMessage, ProviderConfig};
 
@@ -212,7 +212,9 @@ pub fn audit_plan(root: Option<String>) -> AuditPlan {
                 label: s.label.into(),
             })
             .collect(),
-        report_exists: std::path::Path::new(&root).join("audit-findings.md").exists(),
+        report_exists: std::path::Path::new(&root)
+            .join("audit-findings.md")
+            .exists(),
     }
 }
 
@@ -238,9 +240,7 @@ struct StageRun {
 
 /// Reads a pipe into a capped buffer on its own thread and hands the bytes
 /// back; the pipe closes when the child dies, so the thread ends with it.
-fn read_capped_stream<R: std::io::Read + Send + 'static>(
-    reader: R,
-) -> mpsc::Receiver<Vec<u8>> {
+fn read_capped_stream<R: std::io::Read + Send + 'static>(reader: R) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut limited = reader.take(MAX_STREAM_BYTES);
@@ -460,7 +460,10 @@ fn parse_cargo_audit_json(stdout: &str) -> Vec<Finding> {
             suggestion: String::new(),
         });
     };
-    if let Some(list) = v.pointer("/vulnerabilities/list").and_then(|l| l.as_array()) {
+    if let Some(list) = v
+        .pointer("/vulnerabilities/list")
+        .and_then(|l| l.as_array())
+    {
         for entry in list {
             push(Severity::Warning, entry);
         }
@@ -503,10 +506,7 @@ fn parse_npm_audit_json(stdout: &str) -> Vec<Finding> {
             Some("moderate") | Some("low") => Severity::Note,
             _ => continue,
         };
-        let range = entry
-            .get("range")
-            .and_then(|r| r.as_str())
-            .unwrap_or("?");
+        let range = entry.get("range").and_then(|r| r.as_str()).unwrap_or("?");
         let mut desc = format!("{name} {range} ({})", sev.label());
         if let Some(via) = entry.get("via").and_then(|v| v.as_array()) {
             let titles: Vec<&str> = via
@@ -611,8 +611,16 @@ pub(crate) fn utc_stamp() -> (String, String) {
     let tod = secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     (
-        format!("{y:04}{m:02}{d:02}-{:02}{:02}", tod / 3600, (tod % 3600) / 60),
-        format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", tod / 3600, (tod % 3600) / 60),
+        format!(
+            "{y:04}{m:02}{d:02}-{:02}{:02}",
+            tod / 3600,
+            (tod % 3600) / 60
+        ),
+        format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+            tod / 3600,
+            (tod % 3600) / 60
+        ),
     )
 }
 
@@ -693,7 +701,11 @@ fn fresh_report_path(root: &str) -> std::path::PathBuf {
 /// sections in one file; fresh starts a timestamped file. Never overwrites
 /// `audit-findings.md` silently: append is the only path that touches it
 /// beyond a brand-new file.
-fn write_findings_file(root: &str, mode: Option<&str>, task: &crate::commands::agents::AgentTask) -> Result<String, String> {
+fn write_findings_file(
+    root: &str,
+    mode: Option<&str>,
+    task: &crate::commands::agents::AgentTask,
+) -> Result<String, String> {
     let section = build_report_section(task);
     let base = std::path::Path::new(root).join("audit-findings.md");
     // First run lands on the plain name; "fresh" with the base already
@@ -729,8 +741,7 @@ fn write_findings_file(root: &str, mode: Option<&str>, task: &crate::commands::a
     } else {
         format!("{existing}\n{section}")
     };
-    std::fs::write(&path, content)
-        .map_err(|e| format!("writing the report failed: {e}"))?;
+    std::fs::write(&path, content).map_err(|e| format!("writing the report failed: {e}"))?;
     Ok(path.display().to_string())
 }
 
@@ -744,7 +755,13 @@ fn push_stage(agents: &AgentState, app: &tauri::AppHandle, task_id: &str, stage:
     agents.update(app, task_id, |t| t.audit_stages.push(stage));
 }
 
-fn close_stage(agents: &AgentState, app: &tauri::AppHandle, task_id: &str, id: &str, result: AuditStage) {
+fn close_stage(
+    agents: &AgentState,
+    app: &tauri::AppHandle,
+    task_id: &str,
+    id: &str,
+    result: AuditStage,
+) {
     agents.update(app, task_id, |t| {
         if let Some(slot) = t.audit_stages.iter_mut().find(|s| s.id == id) {
             *slot = result;
@@ -816,71 +833,93 @@ pub async fn audit_start(
     // "running" task would tick forever in the strip and the follow view.
     let mut report_detail: Option<String> = None;
     let body: Result<(), String> = async {
-    for stage in &stages {
-        if task_stopped(&agents, &channel) {
-            break;
-        }
-        push_stage(
-            &agents,
-            &app,
-            &channel,
-            AuditStage {
-                id: stage.id.into(),
-                label: stage.label.into(),
-                status: "running",
-                detail: format!("{} {}", stage.program, stage.args.join(" ")),
-                findings: Vec::new(),
-                tail: String::new(),
-            },
-        );
-        let stage_def = stage.clone();
-        let root_for_run = root.clone();
-        let agents_for_stop = agents.clone();
-        let channel_for_stop = channel.clone();
-        let mut run = tokio::task::spawn_blocking(move || {
-            run_stage(&stage_def, &root_for_run, &move || task_stopped(&agents_for_stop, &channel_for_stop))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        let (status, detail) = finalize(&run);
-        let findings = std::mem::take(&mut run.findings);
-        let tail = std::mem::take(&mut run.tail);
-        close_stage(
-            &agents,
-            &app,
-            &channel,
-            stage.id,
-            AuditStage {
-                id: stage.id.into(),
-                label: stage.label.into(),
-                status,
-                detail,
-                findings,
-                tail,
-            },
-        );
-    }
-
-    if run_reviews && !task_stopped(&agents, &channel) {
-        // The guard above rejected a missing provider; unwrap is total here.
-        let cfg = config.clone().ok_or("chained reviews need a provider")?;
-        let root_for_mat = root.clone();
-        let material =
-            tokio::task::spawn_blocking(move || crate::commands::workflows::review_material(&root_for_mat))
-                .await
-                .map_err(|e| e.to_string())?;
-        // One clone for all reviewers: the material is up to ~200 KB and a
-        // per-workflow clone would copy it once per review stage.
-        let (material_ok, material_err) = match material {
-            Ok(m) => (Some(m), None),
-            Err(e) => (None, Some(e)),
-        };
-        for def in crate::commands::workflows::review_workflows() {
+        for stage in &stages {
             if task_stopped(&agents, &channel) {
                 break;
             }
-            let stage_id = format!("review-{}", def.id);
-            let Some(material_ok) = &material_ok else {
+            push_stage(
+                &agents,
+                &app,
+                &channel,
+                AuditStage {
+                    id: stage.id.into(),
+                    label: stage.label.into(),
+                    status: "running",
+                    detail: format!("{} {}", stage.program, stage.args.join(" ")),
+                    findings: Vec::new(),
+                    tail: String::new(),
+                },
+            );
+            let stage_def = stage.clone();
+            let root_for_run = root.clone();
+            let agents_for_stop = agents.clone();
+            let channel_for_stop = channel.clone();
+            let mut run = tokio::task::spawn_blocking(move || {
+                run_stage(&stage_def, &root_for_run, &move || {
+                    task_stopped(&agents_for_stop, &channel_for_stop)
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let (status, detail) = finalize(&run);
+            let findings = std::mem::take(&mut run.findings);
+            let tail = std::mem::take(&mut run.tail);
+            close_stage(
+                &agents,
+                &app,
+                &channel,
+                stage.id,
+                AuditStage {
+                    id: stage.id.into(),
+                    label: stage.label.into(),
+                    status,
+                    detail,
+                    findings,
+                    tail,
+                },
+            );
+        }
+
+        if run_reviews && !task_stopped(&agents, &channel) {
+            // The guard above rejected a missing provider; unwrap is total here.
+            let cfg = config.clone().ok_or("chained reviews need a provider")?;
+            let root_for_mat = root.clone();
+            let material = tokio::task::spawn_blocking(move || {
+                crate::commands::workflows::review_material(&root_for_mat)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            // One clone for all reviewers: the material is up to ~200 KB and a
+            // per-workflow clone would copy it once per review stage.
+            let (material_ok, material_err) = match material {
+                Ok(m) => (Some(m), None),
+                Err(e) => (None, Some(e)),
+            };
+            for def in crate::commands::workflows::review_workflows() {
+                if task_stopped(&agents, &channel) {
+                    break;
+                }
+                let stage_id = format!("review-{}", def.id);
+                let Some(material_ok) = &material_ok else {
+                    push_stage(
+                        &agents,
+                        &app,
+                        &channel,
+                        AuditStage {
+                            id: stage_id.clone(),
+                            label: def.name.into(),
+                            status: "skipped",
+                            detail: format!(
+                                "material: {}",
+                                material_err.as_deref().unwrap_or("unavailable")
+                            ),
+                            findings: Vec::new(),
+                            tail: String::new(),
+                        },
+                    );
+                    continue;
+                };
+                let child_channel = format!("{channel}/review/{}", def.id);
                 push_stage(
                     &agents,
                     &app,
@@ -888,58 +927,84 @@ pub async fn audit_start(
                     AuditStage {
                         id: stage_id.clone(),
                         label: def.name.into(),
-                        status: "skipped",
-                        detail: format!(
-                            "material: {}",
-                            material_err.as_deref().unwrap_or("unavailable")
-                        ),
+                        status: "running",
+                        detail: "reviewer turn running".to_string(),
                         findings: Vec::new(),
                         tail: String::new(),
                     },
                 );
-                continue;
-            };
-            let child_channel = format!("{channel}/review/{}", def.id);
-            push_stage(
-                &agents,
-                &app,
-                &channel,
-                AuditStage {
-                    id: stage_id.clone(),
-                    label: def.name.into(),
-                    status: "running",
-                    detail: "reviewer turn running".to_string(),
-                    findings: Vec::new(),
-                    tail: String::new(),
-                },
-            );
-            let message =
-                crate::commands::workflows::review_message(def, material_ok);
-            if let Err(e) = runner::start_turn(
-                app.clone(),
-                &chat,
-                agents.clone(),
-                child_channel.clone(),
-                TurnRequest {
-                    config: cfg.clone(),
-                    messages: vec![ChatMessage {
-                        role: "user".into(),
-                        content: message,
-                        tool_calls: None,
-                        tool_call_id: None,
-                        attachments: None,
-                    }],
-                    rules: None,
-                    workspace_root: None,
-                    skill_names: None,
-                    web_tools: Some(false),
-                    exec_tools: Some(false),
-                    exec_scope: Some(conversation.clone().unwrap_or_else(|| channel.clone())),
-                    kind: "review".into(),
-                    label: format!("{} (audit)", def.name),
-                    report_finding: true,
-                },
-            ) {
+                let message = crate::commands::workflows::review_message(def, material_ok);
+                if let Err(e) = runner::start_turn(
+                    app.clone(),
+                    &chat,
+                    agents.clone(),
+                    child_channel.clone(),
+                    TurnRequest {
+                        config: cfg.clone(),
+                        messages: vec![ChatMessage {
+                            role: "user".into(),
+                            content: message,
+                            tool_calls: None,
+                            tool_call_id: None,
+                            attachments: None,
+                        }],
+                        rules: None,
+                        workspace_root: None,
+                        skill_names: None,
+                        web_tools: Some(false),
+                        exec_tools: Some(false),
+                        exec_scope: Some(conversation.clone().unwrap_or_else(|| channel.clone())),
+                        kind: "review".into(),
+                        label: format!("{} (audit)", def.name),
+                        report_finding: true,
+                    },
+                ) {
+                    close_stage(
+                        &agents,
+                        &app,
+                        &channel,
+                        &stage_id,
+                        AuditStage {
+                            id: stage_id.clone(),
+                            label: def.name.into(),
+                            status: "skipped",
+                            detail: format!("turn could not start: {e}"),
+                            findings: Vec::new(),
+                            tail: String::new(),
+                        },
+                    );
+                    continue;
+                }
+                wait_review(&agents, &app, &chat, &channel, &child_channel).await;
+                let child = agents.get(&child_channel);
+                // A runaway reviewer must not bloat the snapshot events or the
+                // report: the same per-stage cap the parsers use applies here.
+                let capped = |t: &crate::commands::agents::AgentTask| -> Vec<Finding> {
+                    t.findings
+                        .iter()
+                        .take(MAX_FINDINGS_PER_STAGE)
+                        .cloned()
+                        .collect()
+                };
+                let (status, findings) = match &child {
+                    Some(t) if t.status == TaskStatus::Done => {
+                        if t.findings.is_empty() {
+                            ("ok", Vec::new())
+                        } else {
+                            ("warn", capped(t))
+                        }
+                    }
+                    Some(t) if t.status == TaskStatus::Failed => ("fail", capped(t)),
+                    // A cancelled reviewer (audit stop or poll cap) may still hold
+                    // partial findings; keep them so the report shows what was
+                    // found before the cut instead of dropping it.
+                    Some(t) if t.status == TaskStatus::Stopped => ("skipped", capped(t)),
+                    _ => ("skipped", Vec::new()),
+                };
+                let detail = child
+                    .as_ref()
+                    .map(|t| t.detail.clone())
+                    .unwrap_or_else(|| "review task vanished".to_string());
                 close_stage(
                     &agents,
                     &app,
@@ -948,85 +1013,39 @@ pub async fn audit_start(
                     AuditStage {
                         id: stage_id.clone(),
                         label: def.name.into(),
-                        status: "skipped",
-                        detail: format!("turn could not start: {e}"),
-                        findings: Vec::new(),
+                        status,
+                        detail,
+                        findings,
                         tail: String::new(),
                     },
                 );
-                continue;
             }
-            wait_review(&agents, &app, &chat, &channel, &child_channel).await;
-            let child = agents.get(&child_channel);
-            // A runaway reviewer must not bloat the snapshot events or the
-            // report: the same per-stage cap the parsers use applies here.
-            let capped = |t: &crate::commands::agents::AgentTask| -> Vec<Finding> {
-                t.findings
-                    .iter()
-                    .take(MAX_FINDINGS_PER_STAGE)
-                    .cloned()
-                    .collect()
-            };
-            let (status, findings) = match &child {
-                Some(t) if t.status == TaskStatus::Done => {
-                    if t.findings.is_empty() {
-                        ("ok", Vec::new())
-                    } else {
-                        ("warn", capped(t))
-                    }
-                }
-                Some(t) if t.status == TaskStatus::Failed => ("fail", capped(t)),
-                // A cancelled reviewer (audit stop or poll cap) may still hold
-                // partial findings; keep them so the report shows what was
-                // found before the cut instead of dropping it.
-                Some(t) if t.status == TaskStatus::Stopped => ("skipped", capped(t)),
-                _ => ("skipped", Vec::new()),
-            };
-            let detail = child
-                .as_ref()
-                .map(|t| t.detail.clone())
-                .unwrap_or_else(|| "review task vanished".to_string());
-            close_stage(
-                &agents,
-                &app,
-                &channel,
-                &stage_id,
-                AuditStage {
-                    id: stage_id.clone(),
-                    label: def.name.into(),
-                    status,
-                    detail,
-                    findings,
-                    tail: String::new(),
-                },
-            );
         }
-    }
 
-    if write_report {
-        // A stopped audit still writes its report on purpose: stage
-        // children are cooperative (they run to their cap), and the partial
-        // results are the useful part of a stop.
-        let task = agents.get(&channel);
-        if let Some(task) = &task {
-            let root_for_report = root.clone();
-            let mode = report_mode.clone();
-            let task_for_write = task.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                write_findings_file(&root_for_report, mode.as_deref(), &task_for_write)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            let detail = match written {
-                Ok(path) => format!("report: {path}"),
-                Err(e) => format!("report failed: {e}"),
-            };
-            report_detail = Some(detail.clone());
-            agents.update(&app, &channel, move |t| {
-                t.detail = detail;
-            });
+        if write_report {
+            // A stopped audit still writes its report on purpose: stage
+            // children are cooperative (they run to their cap), and the partial
+            // results are the useful part of a stop.
+            let task = agents.get(&channel);
+            if let Some(task) = &task {
+                let root_for_report = root.clone();
+                let mode = report_mode.clone();
+                let task_for_write = task.clone();
+                let written = tokio::task::spawn_blocking(move || {
+                    write_findings_file(&root_for_report, mode.as_deref(), &task_for_write)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                let detail = match written {
+                    Ok(path) => format!("report: {path}"),
+                    Err(e) => format!("report failed: {e}"),
+                };
+                report_detail = Some(detail.clone());
+                agents.update(&app, &channel, move |t| {
+                    t.detail = detail;
+                });
+            }
         }
-    }
 
         Ok(())
     }
@@ -1051,11 +1070,7 @@ pub async fn audit_start(
     }
     agents.update(&app, &channel, |t| {
         if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
-            let done = t
-                .audit_stages
-                .iter()
-                .filter(|s| s.status == "ok")
-                .count();
+            let done = t.audit_stages.iter().filter(|s| s.status == "ok").count();
             t.status = TaskStatus::Done;
             // Keep the report outcome visible instead of clobbering it with
             // the stage count.

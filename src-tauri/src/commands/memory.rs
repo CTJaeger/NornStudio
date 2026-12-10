@@ -334,8 +334,7 @@ pub fn append_note(
     let parent = path
         .parent()
         .ok_or_else(|| "invalid memory path".to_string())?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create memory dir: {e}"))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create memory dir: {e}"))?;
     // The doc has two writers — the editor save and the model — so the whole
     // read-build-rename span holds the same in-flight reservation the save
     // path takes: an append and a save (or a second append from another
@@ -360,8 +359,7 @@ pub fn append_note(
     let updated = build_note(&existing, &text)?;
     let temp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| format!("cannot create temp file: {e}"))?;
-    std::fs::write(temp.path(), &updated)
-        .map_err(|e| format!("cannot write temp file: {e}"))?;
+    std::fs::write(temp.path(), &updated).map_err(|e| format!("cannot write temp file: {e}"))?;
     temp.persist(&path)
         .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
     Ok(())

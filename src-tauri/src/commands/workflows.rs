@@ -124,8 +124,7 @@ pub fn report_finding_spec() -> ToolSpec {
     ToolSpec {
         name: "report_finding".into(),
         description:
-            "Record one review finding. Call this once per concrete issue, as you find it."
-                .into(),
+            "Record one review finding. Call this once per concrete issue, as you find it.".into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -231,7 +230,9 @@ fn collect_diff_material(
     let mut used = 0usize;
     for entry in &status.entries {
         if used >= MAX_MATERIAL_CHARS {
-            out.push_str("\n... material truncated: the change is larger than the review cap ...\n");
+            out.push_str(
+                "\n... material truncated: the change is larger than the review cap ...\n",
+            );
             break;
         }
         let body = if entry.status == "untracked" {
@@ -244,8 +245,7 @@ fn collect_diff_material(
                 Ok(text) => text,
                 Err(e) => {
                     log::warn!("review material: {e}");
-                    let marker =
-                        format!("=== file: {} (untracked, unreadable) ===\n", entry.path);
+                    let marker = format!("=== file: {} (untracked, unreadable) ===\n", entry.path);
                     used += marker.chars().count();
                     out.push_str(&marker);
                     continue;
@@ -351,9 +351,7 @@ pub async fn workflow_start(
 
     let message = format!(
         "{}--- REVIEW MATERIAL ---\n{}\n\n{}",
-        def.prompt,
-        material,
-        REPORT_RULES
+        def.prompt, material, REPORT_RULES
     );
     let scope = conversation.unwrap_or_else(|| channel.clone());
     runner::start_turn(

@@ -203,12 +203,7 @@ fn evict_past_cap(map: &mut HashMap<String, AgentTask>) {
     }
     let mut ids: Vec<(String, u64)> = map
         .iter()
-        .filter(|(_, t)| {
-            !matches!(
-                t.status,
-                TaskStatus::Running | TaskStatus::WaitingApproval
-            )
-        })
+        .filter(|(_, t)| !matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval))
         .map(|(id, t)| (id.clone(), t.started_ms))
         .collect();
     ids.sort_by_key(|(_, ms)| *ms);
@@ -265,8 +260,7 @@ pub fn agent_stop_task(
 ) -> Result<(), String> {
     let task = agents.get(&id).ok_or("unknown task")?;
     let channel = task.cancel_channel.ok_or("task is not cancellable")?;
-    let had_handle =
-        crate::commands::runner::cancel_turn(&app, &chat, agents.inner(), &channel)?;
+    let had_handle = crate::commands::runner::cancel_turn(&app, &chat, agents.inner(), &channel)?;
     // Audit runs (Phase 3d) have no inflight join handle — the engine
     // cooperatively polls its own task status — so a stop with no handle
     // still has to park the task as Stopped for the engine to see.
