@@ -599,27 +599,42 @@ struct GenerateImageArgs {
 /// One loader's candidate list from /object_info/<node>. A fetch or shape
 /// failure is an error, not an empty list: "nothing installed" and "could
 /// not ask the server" must not look the same in the tool's error.
+/// The model-name list of one loader node out of an /object_info/<node>
+/// answer. `input.required` is a map of input-name to [[candidates]] — the
+/// list lives at `required[<key>][0]`. Pure so a fixture pins the shape:
+/// the old chain indexed `required` itself with `[0]`, an object lookup
+/// that always yields None, so every list parsed empty and the tool
+/// claimed the server had no models (root cause of the generate_image
+/// failure from 0.30.5 on).
+fn parse_loader_list(v: &Value, node: &str, key: &str) -> Option<Vec<String>> {
+    v.get(node)?
+        .get("input")?
+        .get("required")?
+        .get(key)?
+        .get(0)?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// One loader's candidate list from /object_info/<node>. A fetch or shape
+/// failure is an error, not an empty list: "nothing installed" and "could
+/// not ask the server" must not look the same in the tool's error.
 async fn loader_names(
     client: &reqwest::Client,
     base: &str,
     node: &str,
+    key: &str,
 ) -> Result<Vec<String>, String> {
     let v = get_json(client, &format!("{base}/object_info/{node}"))
         .await
         .ok_or_else(|| {
             format!("{node}: no answer from {base} (unreachable, non-2xx, or non-JSON)")
         })?;
-    v.get(node)
-        .and_then(|n| n.get("input"))
-        .and_then(|i| i.get("required"))
-        .and_then(|r| r.get(0))
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+    parse_loader_list(&v, node, key)
         .ok_or_else(|| format!("{node}: unexpected response shape from {base}"))
 }
 
@@ -928,14 +943,15 @@ pub async fn generate_image(
     // server side. Diffusion models (diffusion_models/) load through
     // UNETLoader and get a family graph; checkpoints keep the classic graph.
     let mut list_notes: Vec<String> = Vec::new();
-    let checkpoints = match loader_names(&client, base, "CheckpointLoaderSimple").await {
+    let checkpoints = match loader_names(&client, base, "CheckpointLoaderSimple", "ckpt_name").await
+    {
         Ok(v) => v,
         Err(e) => {
             list_notes.push(e);
             Vec::new()
         }
     };
-    let unets = match loader_names(&client, base, "UNETLoader").await {
+    let unets = match loader_names(&client, base, "UNETLoader", "unet_name").await {
         Ok(v) => v,
         Err(e) => {
             list_notes.push(e);
@@ -975,10 +991,10 @@ pub async fn generate_image(
         seed: now_millis() as i64,
         // Companion lists may degrade to empty: the family's pick reports a
         // missing companion on its own.
-        clips: &loader_names(&client, base, "CLIPLoader")
+        clips: &loader_names(&client, base, "CLIPLoader", "clip_name")
             .await
             .unwrap_or_default(),
-        vaes: &loader_names(&client, base, "VAELoader")
+        vaes: &loader_names(&client, base, "VAELoader", "vae_name")
             .await
             .unwrap_or_default(),
     })?;
@@ -1430,5 +1446,29 @@ mod tests {
         // the qwen unet must not pair with the wrong qwen encoder.
         assert!(build_image_graph(spec("qwen", &z_clips, &z_vaes)).is_err());
         assert!(build_image_graph(spec("moss", &[], &m_vaes)).is_err());
+    }
+
+    #[test]
+    fn loader_lists_parse_from_the_live_object_info_shape() {
+        // The live /object_info/<node> shape (gx10, ComfyUI 0.46.3):
+        // required is a map whose single name input wraps the candidates
+        // in one extra array. Indexing `required` with [0] (the old bug)
+        // would parse nothing.
+        let v = json!({"UNETLoader": {"input": {"required": {
+            "unet_name": [["qwen_image_2.1_int8_convrot.safetensors", "z_image_turbo_bf16.safetensors"]],
+            "weight_dtype": [["default", "fp8", "fp16"]]
+        }}}});
+        assert_eq!(
+            parse_loader_list(&v, "UNETLoader", "unet_name"),
+            Some(vec![
+                "qwen_image_2.1_int8_convrot.safetensors".to_string(),
+                "z_image_turbo_bf16.safetensors".to_string()
+            ])
+        );
+        // A wrong key or a missing node yields None, never a guess.
+        assert_eq!(parse_loader_list(&v, "UNETLoader", "clip_name"), None);
+        assert_eq!(parse_loader_list(&v, "VAELoader", "vae_name"), None);
+        let array_required = json!({"X": {"input": {"required": [["a.safetensors"]]}}});
+        assert_eq!(parse_loader_list(&array_required, "X", "unet_name"), None);
     }
 }
