@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Startup lands on the welcome screen** — the last opened project is no
+  longer reopened automatically at startup (that behaviour since the
+  workspace phases flashed the welcome screen briefly before jumping into
+  the project). The project's session memory — tabs, last view,
+  conversation — still restores as soon as it is picked again from the
+  welcome shortcuts or the Projects page.
+
 ## [0.30.0] - 2026-12-10
 
 ### Added

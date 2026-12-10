@@ -183,14 +183,9 @@ $effect(() => {
 
 const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null);
 
-onMount(() => {
-	// 4a: reopen the app and land where it was left — the last project with
-	// its session (view, tabs, conversation). Welcome only when none.
-	void (async () => {
-		const path = await workspaces.resolveStartup();
-		if (path !== null) await ui.openWorkspace(path);
-	})();
-});
+// Startup lands on the welcome screen: the last project is NOT re-opened
+// automatically (user decision 2026-12-10). Its session memory still
+// restores tabs and view the moment a project is picked again.
 </script>
 
 <div

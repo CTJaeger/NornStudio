@@ -344,13 +344,6 @@ class WorkspacesStore {
 		}
 	}
 
-	/** The project to auto-restore at startup: the current one, when its
-	 *  folder is still on disk. A missing folder does NOT clear the record —
-	 *  the Projects page flags it and offers re-link. */
-	async resolveStartup(): Promise<string | null> {
-		if (this.currentPath === null) return null;
-		return (await this.pathExists(this.currentPath)) ? this.currentPath : null;
-	}
 }
 
 export const workspaces = new WorkspacesStore();
