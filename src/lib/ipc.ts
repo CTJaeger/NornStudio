@@ -327,7 +327,9 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  Settings opt-out (default on). Rust fails closed — false sends no web
  *  tools. `execTools` (Phase 1f) does the same for run_command, which Rust
  *  additionally requires a workspace for (the command's cwd IS the workspace
- *  root); every command still waits for the user's approval card.
+ *  root). `autoApprove` is the per-conversation approval mode: true skips
+ *  the approval card for run_command (writes still ask); absent/false = ask
+ *  for every command not on the "always allow" list.
  *  `execScope` is the conversation id the Rust side keys its "always allow"
  *  argv set by (per-send stream channels would only suppress one turn). */
 export function chatStream(
@@ -339,6 +341,7 @@ export function chatStream(
 	skillNames: string[] | null,
 	webTools: boolean,
 	execTools: boolean,
+	autoApprove: boolean,
 	execScope: string | null
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
@@ -350,6 +353,7 @@ export function chatStream(
 		skillNames,
 		webTools,
 		execTools,
+		autoApprove,
 		execScope
 	});
 }

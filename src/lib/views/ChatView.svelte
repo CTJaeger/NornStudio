@@ -1232,6 +1232,17 @@ function newChat(): void {
 						/>
 						{t('chat.commandTools')}
 					</label>
+					<!-- Approval mode: per-conversation opt-in that skips the
+					     run_command approval card. Only meaningful with command
+					     tools on, so it hides with them; writes still ask. -->
+					<label class="auto-compact" title={t('chat.autoApproveHint')}>
+						<input
+							type="checkbox"
+							checked={chat.autoApproveOn}
+							onchange={(e) => chat.setAutoApprove(e.currentTarget.checked)}
+						/>
+						{t('chat.autoApprove')}
+					</label>
 				{/if}
 				<span class="spacer"></span>
 				{#if chat.queuedCount > 0}

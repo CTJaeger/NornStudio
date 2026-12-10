@@ -163,6 +163,11 @@ export interface Conversation {
 	 *  narrows: the global Settings opt-out wins, and a workspace must be
 	 *  open (the command's cwd IS the workspace root). */
 	execTools?: boolean;
+	/** Per-conversation approval mode (absent = ask every time): true skips
+	 *  the approval card for run_command in this conversation. Writes still
+	 *  ask. Unlike the toggles above this OPTS IN to less guarding, so the
+	 *  default is the guarded one. */
+	autoApprove?: boolean;
 	/** Project folder this conversation belongs to (Phase 4a); absent =
 	 *  legacy/global chat. The send path runs turns against the
 	 *  conversation's workspace, and the Projects page counts these. */
@@ -177,12 +182,13 @@ export interface Conversation {
 	lastCompactTokens?: number | null;
 }
 
-/** The three per-chat toggles as they apply before any conversation exists
+/** The per-chat toggles as they apply before any conversation exists
  *  (and as the seed for conversations created from here on). */
 interface NewChatPrefs {
 	autoCompact: boolean;
 	webTools: boolean;
 	execTools: boolean;
+	autoApprove: boolean;
 }
 
 const PROVIDERS_KEY = 'ai-studio.providers';
@@ -505,13 +511,13 @@ function loadList<T>(key: string, valid: (v: unknown) => v is T): T[] {
 /** The per-chat toggle defaults: each field must be a real boolean, anything
  *  else falls back to "on" (the documented default of every toggle). */
 function loadNewChatPrefs(): NewChatPrefs {
-	const prefs: NewChatPrefs = { autoCompact: true, webTools: true, execTools: true };
+	const prefs: NewChatPrefs = { autoCompact: true, webTools: true, execTools: true, autoApprove: false };
 	if (!browser) return prefs;
 	try {
 		const raw: unknown = JSON.parse(localStorage.getItem(NEW_CHAT_PREFS_KEY) ?? 'null');
 		if (raw && typeof raw === 'object') {
 			const r = raw as Record<string, unknown>;
-			for (const k of ['autoCompact', 'webTools', 'execTools'] as const) {
+			for (const k of ['autoCompact', 'webTools', 'execTools', 'autoApprove'] as const) {
 				if (typeof r[k] === 'boolean') prefs[k] = r[k] as boolean;
 			}
 		}
@@ -903,7 +909,7 @@ class ChatStore {
 	 *  conversation exists the provider picker already shows via the fallback
 	 *  chain — the toggles must not vanish there); a new conversation seeds
 	 *  from these, then the conversation's own fields take over. */
-	newChatPrefs = $state<NewChatPrefs>({ autoCompact: true, webTools: true, execTools: true });
+	newChatPrefs = $state<NewChatPrefs>({ autoCompact: true, webTools: true, execTools: true, autoApprove: false });
 
 	/** Model the next turn uses: conversation override, then the strip pick
 	 *  (only when it belongs to the active provider), then the provider's
@@ -1010,6 +1016,20 @@ class ChatStore {
 			this.persistConversations();
 		} else {
 			this.newChatPrefs = { ...this.newChatPrefs, execTools: on };
+			this.persistNewChatPrefs();
+		}
+	}
+
+	/** Per-conversation approval mode: true skips the run_command approval
+	 *  card for this conversation (writes still ask). Opt-in — the default
+	 *  is the guarded one. */
+	setAutoApprove(on: boolean): void {
+		const conv = this.active;
+		if (conv) {
+			conv.autoApprove = on;
+			this.persistConversations();
+		} else {
+			this.newChatPrefs = { ...this.newChatPrefs, autoApprove: on };
 			this.persistNewChatPrefs();
 		}
 	}
@@ -1123,8 +1143,8 @@ class ChatStore {
 		return this.conversations.find((c) => c.id === this.activeId);
 	}
 
-	/** The three toggles as the composer shows them: the conversation's own
-	 *  flag when one is open (absent = on, exactly as the send path reads it),
+	/** The composer toggles as the composer shows them: the conversation's own
+	 *  flag when one is open (absent = the documented default of each),
 	 *  else the pre-conversation default. */
 	get autoCompactOn(): boolean {
 		const c = this.active;
@@ -1137,6 +1157,12 @@ class ChatStore {
 	get execToolsOn(): boolean {
 		const c = this.active;
 		return c ? c.execTools !== false : this.newChatPrefs.execTools;
+	}
+	/** Approval mode: absent means ASK (the guarded default), so this reads
+	 *  `=== true` where the toggles above read `!== false`. */
+	get autoApproveOn(): boolean {
+		const c = this.active;
+		return c ? c.autoApprove === true : this.newChatPrefs.autoApprove;
 	}
 
 	selectConversation(id: string): void {
@@ -1290,6 +1316,7 @@ class ChatStore {
 			autoCompact: this.newChatPrefs.autoCompact,
 			webTools: this.newChatPrefs.webTools,
 			execTools: this.newChatPrefs.execTools,
+			autoApprove: this.newChatPrefs.autoApprove,
 			// 4a: a chat created inside a project belongs to it — the send
 			// path runs its turns against this folder, not whatever happens
 			// to be open when the chat is reopened.
@@ -1692,6 +1719,9 @@ class ChatStore {
 					// root when open, the home directory otherwise. The scope key
 					// makes "always allow" conversation-scoped, not turn-scoped.
 					settings.commandTools && conv.execTools !== false,
+					// Approval mode (per-conversation opt-in): skips the run_command
+					// card for this conversation; writes still ask.
+					this.autoApproveOn,
 					conv.id
 				);
 				// Stop may have landed while the invoke was in flight: the backend
@@ -2253,6 +2283,7 @@ class ChatStore {
 				// runs commands and never needs skill instructions.
 				null,
 				null,
+				false,
 				false,
 				false,
 				null

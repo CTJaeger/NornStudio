@@ -166,7 +166,9 @@ fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Re
 /// is off, never "guess the user's intent". `exec_scope` is the conversation
 /// id the "always allow" set is keyed by (a stream channel is per-send, so
 /// keying on it would only suppress prompts within one turn).
-// Eleven parameters, but each IS one field of the IPC wire contract — grouping
+// `auto_approve` (per-conversation approval mode) skips the approval card for
+// run_command when on; it fails CLOSED like the tool flags — absent means ask.
+// Twelve parameters, but each IS one field of the IPC wire contract — grouping
 // them would change what the frontend sends.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -183,6 +185,7 @@ pub async fn chat_stream(
     web_tools: Option<bool>,
     exec_tools: Option<bool>,
     exec_scope: Option<String>,
+    auto_approve: Option<bool>,
 ) -> Result<(), String> {
     let agents = agents.inner().clone();
 
@@ -211,6 +214,7 @@ pub async fn chat_stream(
             web_tools,
             exec_tools,
             exec_scope,
+            auto_approve_commands: auto_approve.unwrap_or(false),
             report_finding: false,
         },
     )?;

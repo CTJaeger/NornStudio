@@ -132,6 +132,9 @@ struct ApprovalCtx {
     allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
     allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     approval_ids: Arc<AtomicU64>,
+    /// Per-conversation approval mode: true skips the approval card for
+    /// run_command entirely. Writes stay guarded either way.
+    auto_commands: bool,
     /// Registry + task so the parked card shows up in the follow view, and
     /// the app handle to push the snapshot with.
     app: tauri::AppHandle,
@@ -151,6 +154,10 @@ pub struct TurnRequest {
     pub exec_tools: Option<bool>,
     /// The conversation id the "always allow" set is keyed by.
     pub exec_scope: Option<String>,
+    /// Per-conversation approval mode: true skips the approval card for
+    /// run_command (the chat's "auto-approve commands" toggle). Fail-closed:
+    /// absent means ask. Writes stay guarded regardless.
+    pub auto_approve_commands: bool,
     /// Task family for the follow view: "chat" or "review".
     pub kind: String,
     /// Human label: the model id for chat turns, the workflow name for reviews.
@@ -183,6 +190,7 @@ pub fn start_turn(
         web_tools,
         exec_tools,
         exec_scope,
+        auto_approve_commands,
         kind,
         label,
         report_finding,
@@ -408,6 +416,7 @@ pub fn start_turn(
                 allowed: allowed.clone(),
                 allowed_classes: allowed_classes.clone(),
                 approval_ids: approval_ids.clone(),
+                auto_commands: auto_approve_commands,
                 app: app_for_task.clone(),
                 agents: agents.clone(),
                 task_id: channel_for_approval.clone(),
@@ -763,15 +772,21 @@ async fn await_approval(
     emit: &(dyn Fn(ChatEvent) + Sync),
 ) -> Result<(), String> {
     let preapproved = match class {
-        ActionClass::Command => ctx
-            .allowed
-            .lock()
-            .map(|m| {
-                let key = argv_key(&argv);
-                m.get(scope)
-                    .is_some_and(|list| list.iter().any(|a| a == &key))
-            })
-            .unwrap_or(false),
+        // Auto-approve mode first: it skips the card for EVERY command in
+        // this conversation, the exact-argv allowlist only for remembered
+        // ones. Writes never short-circuit here.
+        ActionClass::Command => {
+            ctx.auto_commands
+                || ctx
+                    .allowed
+                    .lock()
+                    .map(|m| {
+                        let key = argv_key(&argv);
+                        m.get(scope)
+                            .is_some_and(|list| list.iter().any(|a| a == &key))
+                    })
+                    .unwrap_or(false)
+        }
         ActionClass::Write => ctx
             .allowed_classes
             .lock()
@@ -782,6 +797,7 @@ async fn await_approval(
             .unwrap_or(false),
     };
     if preapproved {
+        log::debug!("approval skipped for {target} (auto mode or allowlist)");
         return Ok(());
     }
     // The id keeps the CHANNEL prefix (not the scope): chat_cancel and the
