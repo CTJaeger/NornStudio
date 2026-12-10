@@ -287,6 +287,14 @@ pub fn chat_cancel(
     runner::cancel_turn(&app, &state, agents.inner(), &channel).map(|_| ())
 }
 
+/// A message typed while a turn runs: it joins the running turn at the next
+/// round boundary (the frontend still queues it as the fallback when the turn
+/// ends first, so nothing is dropped either way).
+#[tauri::command]
+pub fn chat_inject(channel: String, text: String) {
+    runner::midturn_inject(&channel, text);
+}
+
 /// Current slot usage + governor cap for one provider (status strip).
 #[tauri::command]
 pub fn chat_status(state: State<'_, ChatState>, config: ProviderConfig) -> ChatStatus {

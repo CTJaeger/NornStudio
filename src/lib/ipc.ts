@@ -243,6 +243,9 @@ export type ChatEvent =
 	/** The round limit was reached mid-work: the loop pauses and continues
 	 *  by itself; the bubble shows the pause while it lasts. */
 	| { type: 'auto_continue'; after_secs: number }
+	/** A mid-turn user message joined the running turn at a round boundary;
+	 *  the transcript shows its line inline. */
+	| { type: 'injected'; text: string }
 	/** The model wants to run a command or write a file (Phase 1f / 3a); the
 	 *  turn is parked until the user answers through `chatToolDecision`.
 	 *  `class`+`target` drive the card's label; `argv`/`cwd` stay for the
@@ -384,6 +387,11 @@ export function chatStream(
 /** Aborts the running stream for a channel; partial text stays as final. */
 export function chatCancel(channel: string): Promise<void> {
 	return invoke<void>('chat_cancel', { channel });
+}
+
+/** Asks the running turn on `channel` to absorb a message typed mid-turn. */
+export function chatInject(channel: string, text: string): Promise<void> {
+	return invoke<void>('chat_inject', { channel, text });
 }
 
 /** The user's answer to a parked command approval (Phase 1f). `always`

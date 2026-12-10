@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.14] - 2026-12-10
+
+### Changed
+
+- **Transcript layout for running and settled turns** — process activity no
+  longer lives inside the chat bubble: narration paragraphs (each with a
+  right-aligned arrival time) and human-readable tool lines render as flat
+  lines outside the bubble, and the bubble carries only the final report —
+  the trailing prose block. Settled turns keep the same split via persisted
+  transcript segments; legacy messages render as before.
+
+### Added
+
+- **Mid-turn messages join the running turn** — a message typed while a turn
+  runs now shows as a flat line in the transcript and is injected into the
+  running turn at its next round boundary (a new `chat_inject` command plus
+  an `injected` event), instead of only waiting as a provisional bubble. If
+  the turn ends before the boundary, the queued-message fallback still sends
+  it as its own turn, so nothing is dropped.
+
 ## [0.30.13] - 2026-12-10
 
 ### Added

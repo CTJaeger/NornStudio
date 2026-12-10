@@ -15,6 +15,7 @@ import { browser } from '$app/env';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
 	chatCancel,
+	chatInject,
 	chatQuestionAnswer,
 	chatStatus,
 	chatStream,
@@ -128,6 +129,15 @@ export interface ChatMsg {
 	/** Workspace file tool runs this turn produced (shown as a log line per
 	 *  call: name, target path, outcome). */
 	tools?: ToolActivity[];
+	/** Ordered transcript segments (prose blocks, tool rows, mid-turn user
+	 *  lines) for turns that had tool activity: the flat lines render outside
+	 *  the bubble, the trailing prose block becomes the bubble's final report.
+	 *  Absent on legacy messages and tool-less turns. */
+	segs?: MsgSeg[];
+	/** A mid-turn user message: typed while a turn ran and injected into it.
+	 *  It rides in the history as a real user message but renders as a flat
+	 *  line inside the turn transcript, not as its own bubble. */
+	midTurn?: boolean;
 	/** Phase 1g: images / PDFs / text files attached to this turn (user
 	 *  messages). `data` is absent on a placeholder chip (payload not stored
 	 *  this session) — those are never sent, and a send that meets one says so
@@ -140,7 +150,9 @@ export interface ChatMsg {
 function appendProseSeg(state: ChatStream, text: string): void {
 	const last = state.segments[state.segments.length - 1];
 	if (last && last.kind === 'prose') last.text += text;
-	else state.segments.push({ kind: 'prose', text });
+	// The arrival time labels the prose block in the flat transcript; it is
+	// set once per block, not per delta.
+	else state.segments.push({ kind: 'prose', text, at: Date.now() });
 }
 
 /** One workspace file tool run inside a turn. */
@@ -159,12 +171,22 @@ export interface ToolActivity {
 	at?: number;
 }
 
-/** One live-bubble segment: prose blocks and tool rows in call order, so a
- *  running turn reads as alternating paragraphs and tool lines instead of a
- *  single growing paragraph next to one tool line. */
+/** One live-turn segment: prose blocks, tool rows and mid-turn user lines in
+ *  call order, so a running turn reads as alternating paragraphs, tool lines
+ *  and the lines the user typed into it. */
 export type StreamSeg =
-	| { kind: 'prose'; text: string }
-	| { kind: 'tool'; tool: ToolActivity };
+	| { kind: 'prose'; text: string; at?: number }
+	| { kind: 'tool'; tool: ToolActivity }
+	| { kind: 'user'; text: string };
+
+/** One persisted transcript segment of an assistant turn: prose blocks
+ *  (with their arrival time), tool rows (index into the message's tools
+ *  array) and mid-turn user lines. Absent on legacy messages, which render
+ *  as one full-text bubble. */
+export type MsgSeg =
+	| { kind: 'p'; text: string; at?: number }
+	| { kind: 't'; index: number }
+	| { kind: 'u'; text: string };
 
 /** A persisted conversation. */
 export interface Conversation {
@@ -1521,6 +1543,14 @@ class ChatStore {
 		if (this.isBusy(conv.id)) {
 			this.queued = [...this.queued, { conversationId: conv.id, text: trimmed, attachments }];
 			ui.setStatus(t('chat.queuedTitle'));
+			// Mid-turn injection (user ask 2026-12-10): the running turn drains
+			// the injection at its next round boundary and joins the message
+			// inline. The queued entry stays until the `injected` event retires
+			// it — if the turn ends first, the flush sends it as its own turn.
+			const live = this.streams[conv.id];
+			if (live && attachments.length === 0) {
+				void chatInject(live.channel, trimmed).catch(() => undefined);
+			}
 			return;
 		}
 
@@ -1717,6 +1747,25 @@ class ChatStore {
 							// Stop click can catch it.
 							state.autoContinueSecs = event.payload.after_secs;
 							break;
+						case 'injected': {
+							// A mid-turn message joined the running turn: its line
+							// shows inline in the transcript, and it rides the NEXT
+							// turn's history as a real user message — flagged midTurn
+							// so the list renders it inside this turn, not as a bubble.
+							state.segments.push({ kind: 'user', text: event.payload.text });
+							conv!.messages = [
+								...conv!.messages,
+								{ role: 'user', content: event.payload.text, midTurn: true }
+							];
+							// Retire the queued entry it was typed from (the oldest
+							// injectable one; injections arrive in queue order).
+							const qi = this.queued.findIndex(
+								(q) => q.conversationId === conv!.id && q.attachments.length === 0
+							);
+							if (qi !== -1) this.queued = this.queued.filter((_, i) => i !== qi);
+							this.persistConversations();
+							break;
+						}
 						case 'approval_request':
 							// The turn is parked in Rust until the user answers;
 							// the card renders from this state (Phase 1f).
@@ -1746,8 +1795,9 @@ class ChatStore {
 							const text = state.text;
 							const chars = state.historyChars;
 							const tools = state.tools;
+							const segments = state.segments;
 							this.closeStream(conv.id);
-							this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools);
+							this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments);
 							if (tools.some((tool) => tool.name === 'write_file' && tool.ok === true)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
@@ -1760,8 +1810,9 @@ class ChatStore {
 							const text = state.text;
 							const chars = state.historyChars;
 							const tools = state.tools;
+							const segments = state.segments;
 							this.closeStream(conv.id);
-							this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools);
+							this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools, segments);
 							this.flushQueueFor(conv.id);
 							break;
 						}
@@ -1861,7 +1912,7 @@ class ChatStore {
 		}
 		// Claim finalization synchronously *before* awaiting: a `done` event or a
 		// second Stop click must not write over this result.
-		const { text, conversationId: streamConvId, assistantIndex, mode } = state;
+		const { text, conversationId: streamConvId, assistantIndex, mode, segments } = state;
 		// The assistant slot OBJECT, captured before the cancel await below: a new
 		// send during that await can re-index conv.messages, so the deferred
 		// writeFinal must resolve the slot by identity, not the captured index.
@@ -1896,7 +1947,7 @@ class ChatStore {
 		// re-indexed the history; indexOf -1 = the slot was replaced away —
 		// nothing left to finalize.
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
-		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled');
+		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled', undefined, undefined, segments);
 	}
 
 	/** Detaches one stream's event listener and marks it finished. The
@@ -1912,6 +1963,26 @@ class ChatStore {
 		void un?.();
 	}
 
+	/** The persisted transcript split for a settled turn: only turns that
+	 *  actually had process activity (tool rows or mid-turn user lines) carry
+	 *  segs — a pure prose answer renders as one bubble either way. Tool rows
+	 *  store their index into the message's tools array, which was pushed in
+	 *  the same order as the segments. */
+	private static msgSegs(segments: StreamSeg[] | undefined): MsgSeg[] | undefined {
+		if (!segments?.length) return undefined;
+		if (!segments.some((s) => s.kind !== 'prose')) return undefined;
+		let ti = 0;
+		const out: MsgSeg[] = [];
+		for (const s of segments) {
+			if (s.kind === 'prose') out.push({ kind: 'p', text: s.text, at: s.at });
+			else if (s.kind === 'tool') {
+				out.push({ kind: 't', index: ti });
+				ti += 1;
+			} else out.push({ kind: 'u', text: s.text });
+		}
+		return out;
+	}
+
 	/** Writes the final assistant message; single writer per turn.
 	 *  `historyChars` (the chars sent this turn) plus a reported
 	 *  `input_tokens` re-anchor the token estimate for the next turn. */
@@ -1922,12 +1993,20 @@ class ChatStore {
 		usage: Usage | null,
 		failure?: string,
 		historyChars?: number,
-		tools?: ToolActivity[]
+		tools?: ToolActivity[],
+		segments?: StreamSeg[]
 	): void {
+		const segs = ChatStore.msgSegs(segments);
 		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
 			i === assistantIndex
-				? { ...m, content: text, failed: failure, ...(tools?.length ? { tools } : {}) }
+				? {
+						...m,
+						content: text,
+						failed: failure,
+						...(tools?.length ? { tools } : {}),
+						...(segs ? { segs } : {})
+					}
 				: m
 		);
 		conv.usage = usage ?? conv.usage;

@@ -11,7 +11,14 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
-import { chat, providerModelsList, SKILL_TOKEN_TAIL, insertSkillToken } from '../stores/chat.svelte';
+import {
+	chat,
+	providerModelsList,
+	SKILL_TOKEN_TAIL,
+	insertSkillToken,
+	type MsgSeg,
+	type StreamSeg
+} from '../stores/chat.svelte';
 import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
@@ -59,14 +66,40 @@ function toolTarget(args: string): string {
 	}
 }
 
-/** Wall-clock label for a tool row (progress pacing in the live view). */
-function clockLabel(at?: number): string {
+/** Wall-clock label for a prose block in the flat transcript (the reference
+ *  look puts one right-aligned time per paragraph, not per tool row). */
+function timeLabel(at?: number): string {
 	if (!at) return '';
 	return new Date(at).toLocaleTimeString([], {
 		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit'
+		minute: '2-digit'
 	});
+}
+
+/** The settled transcript split: flat lines (everything but the trailing
+ *  prose block) plus the bubble's final report. `tail: null` means the turn
+ *  ended on process activity — no bubble. Returns null when the message has
+ *  no persisted segments (legacy / tool-less turns render as one bubble). */
+function splitMsgSegs(segs: MsgSeg[] | undefined): { flat: MsgSeg[]; tail: string | null } | null {
+	if (!segs?.length) return null;
+	let tail: string | null = null;
+	for (let i = segs.length - 1; i >= 0; i--) {
+		const s = segs[i];
+		if (s.kind === 'p') {
+			tail = s.text;
+			break;
+		}
+		break; // ended on a tool row or a user line: no bubble
+	}
+	return { flat: tail === null ? segs : segs.slice(0, -1), tail };
+}
+
+/** The live transcript split, same rule: the trailing prose block (while it
+ *  streams) is the bubble's final report; everything before it is flat. */
+function splitStreamSegs(segs: StreamSeg[]): { flat: StreamSeg[]; tail: string | null } {
+	const last = segs[segs.length - 1];
+	const tail = last && last.kind === 'prose' ? last.text : null;
+	return { flat: tail === null ? segs : segs.slice(0, -1), tail };
 }
 
 function avatarName(msg: { role: string; provider?: string }): string {
@@ -859,7 +892,8 @@ function newChat(): void {
 					     rendered under it. Only settled messages cite — a streaming
 					     slot has no final text yet. -->
 					{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
-					{#if !streamingSlot}
+					{@const segsView = msg.role === 'assistant' ? splitMsgSegs(msg.segs) : null}
+					{#if !streamingSlot && !msg.midTurn}
 					<div
 						class="msg"
 						class:user={msg.role === 'user'}
@@ -884,7 +918,84 @@ function newChat(): void {
 						<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
 					{/if}
 				</div>
-						<div class="body">
+						<!-- Transcript turns (user ask 2026-12-10): the flat process
+						     lines (narration with a right-aligned time, tool rows,
+						     mid-turn user lines) sit OUTSIDE the bubble; the
+						     trailing prose block is the bubble's final report. -->
+					{#if segsView}
+						<div class="stream-col">
+							{#if msg.tools?.some((tool) => tool.unrun)}
+								<p class="stopped-note">
+									{t('chat.stoppedNote')}
+									<span class="stopped-reason">{msg.tools.find((tool) => tool.unrun)?.detail}</span>
+									{t('chat.stoppedHint')}
+								</p>
+							{/if}
+							{#each segsView.flat as seg}
+								{#if seg.kind === 'p'}
+									<p class="seg-prose">
+										<span class="seg-at">{timeLabel(seg.at)}</span>
+										{@html renderMarkdown(seg.text)}
+									</p>
+								{:else if seg.kind === 'u'}
+									<div class="seg-user">
+										<span class="plain">{seg.text}</span>
+									</div>
+								{:else}
+									{@const tool = msg.tools?.[seg.index]}
+									{#if tool}
+										<div class="tool-line seg-tool">
+											<span class="tool-name">{tool.name}</span>
+											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+											{#if tool.unrun}
+												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+											{:else if tool.ok === true}
+												<span class="tool-ok">✓</span>
+											{:else if tool.ok === false}
+												<span class="tool-fail" title={tool.detail}>✕</span>
+											{:else}
+												<span class="tool-run">…</span>
+											{/if}
+										</div>
+									{/if}
+								{/if}
+							{/each}
+							{#if segsView.tail !== null || msg.failed || images.length || citations.length}
+								<div class="body">
+									{#if segsView.tail !== null}
+										{@html renderMarkdown(segsView.tail)}
+									{/if}
+									{#if images.length}
+										<div class="thumbs">
+											{#each images as img}
+												<ImageThumb path={img.path} label={img.label} />
+											{/each}
+										</div>
+									{/if}
+									{#if citations.length}
+										<div class="sources">
+											<span class="sources-label">{t('chat.sources')}</span>
+											{#each citations as url (url)}
+												<button
+													class="source-chip"
+													title={url}
+													onclick={() => openCitation(url)}
+												>
+													{citationHost(url)}
+												</button>
+											{/each}
+										</div>
+									{/if}
+									{#if msg.failed}
+										<p class="failed">
+											{msg.failed === 'cancelled' ? t('chat.cancelled') : `${t('chat.failed')}: ${msg.failed}`}
+										</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					{:else}
+					<div class="body">
 							<!-- Sent attachments (Phase 1g): image thumbnails and
 							     file chips. Payload-less placeholders (reloaded from
 							     disk, data stripped) still name themselves. -->
@@ -945,7 +1056,6 @@ function newChat(): void {
 									<div class="tool-log">
 										{#each msg.tools as tool (tool)}
 											<div class="tool-line">
-												<span class="tool-at">{clockLabel(tool.at)}</span>
 												<span class="tool-name">{tool.name}</span>
 												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
 												{#if tool.unrun}
@@ -995,6 +1105,7 @@ function newChat(): void {
 								</p>
 							{/if}
 						</div>
+						{/if}
 					</div>
 					{/if}
 				{:else}
@@ -1009,12 +1120,12 @@ function newChat(): void {
 				     once, so the bubble renders the active one's stream. -->
 				{#if chat.activeStream !== null}
 					{@const stream = chat.activeStream}
+					{@const live = splitStreamSegs(stream.segments)}
 					<div class="msg assistant">
 						<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
 						<div class="stream-col">
-							<div class="body">
-								<!-- Auto-compaction runs as a real model turn; it must be
-								     visible while it streams. -->
+							<!-- Auto-compaction runs as a real model turn; it must be
+							     visible while it streams. -->
 								{#if stream.mode === 'compact'}
 									<p class="compacting">{t('chat.status.compacting')}</p>
 								{/if}
@@ -1176,17 +1287,22 @@ function newChat(): void {
 										<p class="question-hint">{t('chat.questionHint')}</p>
 									</div>
 								{/if}
-								<!-- Ordered live view (user ask 2026-12-10): prose
-								     blocks and timestamped tool rows in call order, so
-								     progress reads as alternating paragraphs and lines
-								     instead of one growing paragraph plus a single tool
-								     line and a cursor. -->
-								{#each stream.segments as seg}
+								<!-- Transcript layout (user ask 2026-12-10): the flat
+								     process lines sit OUTSIDE the bubble; the trailing
+								     prose block is the bubble's final report and grows
+								     into it while it streams. -->
+								{#each live.flat as seg}
 									{#if seg.kind === 'prose'}
-										<p class="seg-prose">{@html renderMarkdown(seg.text)}</p>
+										<p class="seg-prose">
+											<span class="seg-at">{timeLabel(seg.at)}</span>
+											{@html renderMarkdown(seg.text)}
+										</p>
+									{:else if seg.kind === 'user'}
+										<div class="seg-user">
+											<span class="plain">{seg.text}</span>
+										</div>
 									{:else}
 										<div class="tool-line seg-tool">
-											<span class="tool-at">{clockLabel(seg.tool.at)}</span>
 											<span class="tool-name">{seg.tool.name}</span>
 											<span class="tool-arg">{toolTarget(seg.tool.arguments)}</span>
 											{#if seg.tool.unrun}
@@ -1201,24 +1317,27 @@ function newChat(): void {
 										</div>
 									{/if}
 								{/each}
-								{#if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
+								{#if live.tail !== null}
+									<div class="body">
+										{@html renderMarkdown(live.tail)}
+										<p class="seg-prose"><span class="cursor">▍</span></p>
+									</div>
+								{:else if stream.segments.length === 0}
 									<p class="seg-prose"><span class="cursor">▍</span></p>
 								{/if}
-							</div>
 						</div>
 					</div>
 				{/if}
 
 				<!-- Messages typed while a turn runs (user ask 2026-12-10): they
-				     queue in the store and show here as provisional bubbles with
-				     a queued chip; the flush sends them when the turn ends. -->
+				     queue in the store and show here as flat lines in the
+				     transcript; the running turn drains them inline at its next
+				     round boundary, and the flush sends whatever is left when
+				     the turn ends. -->
 				{#each chat.queuedForActive as q, qi (qi)}
-					<div class="msg user queued">
-						<div class="role"><Icon name="user" size={18} /></div>
-						<div class="body">
-							<span class="plain">{q.text}</span>
-							<span class="queued-chip">{t('chat.queuedLabel')}</span>
-						</div>
+					<div class="seg-user queued-line">
+						<span class="plain">{q.text}</span>
+						<span class="queued-chip">{t('chat.queuedLabel')}</span>
 					</div>
 				{/each}
 			</div>
@@ -2008,9 +2127,28 @@ function newChat(): void {
 	.seg-tool {
 		margin: 0.25em 0;
 	}
-	.tool-at {
+	/* Right-aligned arrival time of a prose block in the flat transcript —
+	   one time per paragraph, not per tool row (the reference look). */
+	.seg-at {
+		float: right;
 		opacity: 0.65;
 		font-variant-numeric: tabular-nums;
+		font-size: 11px;
+		margin-left: 8px;
+	}
+	/* Mid-turn user lines: flat transcript lines, not bubbles. */
+	.seg-user {
+		display: flex;
+		gap: 6px;
+		align-items: baseline;
+		font-size: 12px;
+		color: var(--fg-muted);
+	}
+	.seg-user .plain {
+		color: var(--fg);
+	}
+	.queued-line {
+		margin: 2px 0;
 	}
 	.tool-name {
 		color: var(--fg);

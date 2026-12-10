@@ -328,6 +328,12 @@ pub enum ChatEvent {
         options: Vec<QuestionOption>,
         timeout_secs: u64,
     },
+    /// A mid-turn user message joined the running turn (typed while it ran):
+    /// the loop drains the injection at a round boundary and the UI shows the
+    /// line inline in the transcript, next to the following tool result.
+    Injected {
+        text: String,
+    },
     Done {
         usage: Option<Usage>,
     },

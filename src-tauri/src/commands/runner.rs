@@ -39,6 +39,49 @@ pub const MAX_TOOL_ROUNDS: u32 = 96;
 /// await, so a Stop click (task abort) cancels it mid-pause.
 const AUTO_CONTINUE_PAUSE_SECS: u64 = 3;
 
+/// Messages typed while a turn runs join the RUNNING turn (user ask
+/// 2026-12-10): the frontend queues them and calls `chat_inject`; the loop
+/// drains the queue at every round boundary and pushes the texts into the
+/// model history as user messages. Keyed by the turn's channel and cleared
+/// when the turn ends — an entry that never drains still flushes as its own
+/// turn afterwards, so nothing is lost either way.
+type InjectQueue = std::collections::VecDeque<String>;
+
+static INJECTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, InjectQueue>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// A poisoned lock still holds usable data; losing queued user messages over
+/// it is not worth panicking here.
+fn injects_lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, InjectQueue>>
+{
+    match INJECTS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Queues one mid-turn message for the turn on `channel`.
+pub fn midturn_inject(channel: &str, text: String) {
+    injects_lock()
+        .entry(channel.to_string())
+        .or_default()
+        .push_back(text);
+}
+
+/// Drains everything queued for `channel` at one round boundary.
+pub fn midturn_take(channel: &str) -> Vec<String> {
+    match injects_lock().get_mut(channel) {
+        Some(queue) => queue.drain(..).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Drops whatever is left for `channel` when the turn ends.
+pub fn midturn_clear(channel: &str) {
+    injects_lock().remove(channel);
+}
+
 /// How often a turn may retry after the model server rejected its tool
 /// call's JSON arguments (malformed or truncated string). Two attempts
 /// cover a slip of escaping; a stubborn model fails the turn instead of
@@ -512,6 +555,19 @@ pub fn start_turn(
             let mut rounds = 0u32;
             let mut parse_retries = 0u32;
             loop {
+                // Mid-turn injections join here: a message typed while the
+                // turn runs rides into the next model call as a user message
+                // and the UI shows its line inline in the transcript.
+                for text in midturn_take(&channel_for_approval) {
+                    history.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: text.clone(),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        attachments: None,
+                    });
+                    emit(ChatEvent::Injected { text });
+                }
                 let mut specs = Vec::new();
                 if file_tools_on {
                     specs.extend(file_tools::tool_specs());
@@ -838,6 +894,7 @@ pub fn start_turn(
                 }
             });
             log::info!("turn done after {rounds} tool round(s)");
+            midturn_clear(&channel_for_approval);
             emit(ChatEvent::Done { usage });
             Ok(())
         }
@@ -853,6 +910,7 @@ pub fn start_turn(
                 }
             });
             log::warn!("turn failed: {message}");
+            midturn_clear(&channel_for_approval);
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
         // Remove our own handle so the map does not grow one entry per turn;
