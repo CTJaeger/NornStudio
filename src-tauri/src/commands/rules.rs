@@ -2,8 +2,10 @@
 //!
 //! Three scopes, combined in order (global → project → provider; later wins
 //! on conflict, all are sent):
-//! - **global**: a user-level rules file stored in the app config dir
-//!   (`rules/global.md`), edited from the chat strip's rules menu (the user
+//! - **global**: the user-level agent rules file `~/.agents/AGENTS.md` —
+//!   the same cross-tool convention as the project scope (moved off the app
+//!   config dir on 2026-12-10; the old `rules/global.md` is migrated once).
+//!   Edited from the chat strip's rules menu or the Rules page (the user
 //!   asked 2026-12-06 that rules stay out of Settings — they are always on).
 //! - **project**: `AGENTS.md` (the emerging cross-tool standard) and
 //!   `NORN.md` recognised at the opened workspace root — direct children
@@ -103,6 +105,9 @@ pub struct RulesReport {
     pub text: String,
     /// True when any scope was truncated (the UI warns explicitly).
     pub truncated: bool,
+    /// True when this report performed the one-time move of the old
+    /// config-dir global rules file to ~/.agents/AGENTS.md (the UI says so).
+    pub global_migrated: bool,
 }
 
 /// What `chat_stream` receives for one turn: where project rules live and
@@ -116,13 +121,54 @@ pub struct ChatRulesRequest {
     pub enabled: RulesEnabled,
 }
 
-/// App config dir location of the global rules file.
-fn global_rules_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+/// User-level agent rules file: `~/.agents/AGENTS.md`, the same convention
+/// other agent tools read (and the same file the user's standing rules for
+/// their assistants live in). Moved off the app config dir on 2026-12-10;
+/// the old location is migrated once (see [`migrate_legacy_global`]).
+fn global_rules_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "cannot resolve home directory".to_string())?;
+    Ok(home.join(".agents").join("AGENTS.md"))
+}
+
+/// The pre-migration location: the app config dir. Kept as the migration
+/// source only — nothing writes here anymore.
+fn legacy_global_rules_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
         .map_err(|e| format!("cannot resolve config dir: {e}"))?;
     Ok(dir.join("rules").join("global.md"))
+}
+
+/// One-time move of the old config-dir global rules file to `~/.agents/
+/// AGENTS.md`: copies the content when the new file is absent and the old
+/// one exists with content. The old file is NEVER deleted (the user's data
+/// stays where it was); the report flags the migration so the UI says so.
+fn migrate_legacy_global(app: &tauri::AppHandle) -> bool {
+    let legacy = match legacy_global_rules_path(app) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let target = match global_rules_path() {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    if target.exists() || !legacy.is_file() {
+        return false;
+    }
+    let content = match std::fs::read(&legacy) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    if content.is_empty() {
+        return false;
+    }
+    if let Some(dir) = target.parent() && std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    std::fs::write(&target, content).is_ok()
 }
 
 /// One loaded rule source: text plus whether the cap cut it.
@@ -591,6 +637,9 @@ fn build_report(
         scopes,
         text,
         truncated,
+        // Pure assembler: the migration flag is stamped by the caller that
+        // had the app handle (load_and_assemble).
+        global_migrated: false,
     }
 }
 
@@ -605,7 +654,8 @@ pub fn load_and_assemble(
     provider_instructions: Option<&str>,
     enabled: &RulesEnabled,
 ) -> Result<RulesReport, String> {
-    let path = global_rules_path(app)?;
+    let migrated = migrate_legacy_global(app);
+    let path = global_rules_path()?;
     // The global load is best-effort: a corrupt or
     // over-cap global file must not null the whole report — that would hide
     // the only in-app repair path (the strip's "Open global rules file",
@@ -647,7 +697,7 @@ pub fn load_and_assemble(
     } else {
         (None, None)
     };
-    Ok(build_report(
+    let report = build_report(
         enabled,
         global.as_ref(),
         global_error.as_deref(),
@@ -655,7 +705,11 @@ pub fn load_and_assemble(
         root.as_deref(),
         root_error.as_deref(),
         provider_instructions,
-    ))
+    );
+    Ok(RulesReport {
+        global_migrated: migrated,
+        ..report
+    })
 }
 
 /// Creates the global rules file empty if it does not exist yet, and returns
@@ -668,8 +722,8 @@ pub fn load_and_assemble(
 /// the file at the same instant — cannot clobber freshly written content
 ///. An already-existing file is left untouched.
 #[tauri::command]
-pub fn rules_global_ensure(app: tauri::AppHandle) -> Result<String, String> {
-    let path = global_rules_path(&app)?;
+pub fn rules_global_ensure(_app: tauri::AppHandle) -> Result<String, String> {
+    let path = global_rules_path()?;
     let dir = path
         .parent()
         .ok_or_else(|| "global rules path has no parent".to_string())?;
@@ -690,8 +744,8 @@ pub fn rules_global_ensure(app: tauri::AppHandle) -> Result<String, String> {
 /// the chat strip's "Open global rules file" never dead-ends — even when the
 /// file is corrupt/oversized or the last report failed.
 #[tauri::command]
-pub fn rules_global_path(app: tauri::AppHandle) -> Result<String, String> {
-    Ok(global_rules_path(&app)?.to_string_lossy().into_owned())
+pub fn rules_global_path(_app: tauri::AppHandle) -> Result<String, String> {
+    Ok(global_rules_path()?.to_string_lossy().into_owned())
 }
 
 /// Assembled rules report for the strip chips. Reads the same sources

@@ -62,6 +62,23 @@ registerModule({
 	load: async () => ({ component: (await import('../views/ProjectsView.svelte')).default })
 });
 
+/** Rules (5): the rules page's entry — a filled sheet with rule lines
+ *  (Strato grammar: one fill shape plus stroke paths, 24x24). */
+export const ICON_RULES = `<path d="M6 3.5h9.5L19 7v13.5H6Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M15.5 3.5V7H19M9.2 11h5.6M9.2 14h5.6M9.2 17h3.8"/>`;
+
+registerModule({
+	id: 'core.rules',
+	name: 'Rules',
+	version: '0.1.0',
+	description:
+		'All rule sources in one page: the global agent rules (~/.agents/AGENTS.md), the project AGENTS.md/NORN.md and the provider instructions — view, create and edit.',
+	surface: 'main',
+	icon: ICON_RULES,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/RulesView.svelte')).default })
+});
+
 registerModule({
 	id: 'core.editor',
 	name: 'Editor',

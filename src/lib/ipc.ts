@@ -633,6 +633,9 @@ export interface RulesReport {
 	text: string;
 	/** True when any scope was truncated (the UI warns explicitly). */
 	truncated: boolean;
+	/** True when this report performed the one-time move of the old
+	 *  config-dir global rules file to ~/.agents/AGENTS.md. */
+	global_migrated: boolean;
 }
 
 /** The global rules file path — resolvable independently of any report, so

@@ -9,16 +9,19 @@
  * never disagree with what the model receives.
  *
  * Provider instructions ride on the provider record (chat store); the global
- * rules file lives in the app config dir and is edited through the built-in
- * editor. Neither is stored here — only the toggles and the last report.
+ * rules file is ~/.agents/AGENTS.md (migrated once from the app config dir,
+ * Phase 5) and is edited through the built-in editor or the Rules page.
+ * Neither is stored here — only the toggles and the last report.
  */
 import { browser } from '$app/env';
+import { t } from '../i18n';
 import {
 	rulesReport,
 	type RuleScopeReport,
 	type RulesEnabled,
 	type RulesReport
 } from '../ipc';
+import { ui } from './ui.svelte';
 
 const RULES_KEY = 'ai-studio.rules';
 
@@ -60,6 +63,9 @@ class RulesStore {
 	 *  one. */
 	private refreshSeq = 0;
 
+	/** True once the global-rules migration note has been shown this run. */
+	private migrationAnnounced = false;
+
 	private persist(): void {
 		if (browser) localStorage.setItem(RULES_KEY, JSON.stringify(this.enabled));
 	}
@@ -99,6 +105,12 @@ class RulesStore {
 			if (seq !== this.refreshSeq) return;
 			this.report = report;
 			this.reportFailed = false;
+			// The one-time config-dir → ~/.agents/AGENTS.md move happened on
+			// this (or an earlier) report: say so once per app run.
+			if (report.global_migrated && !this.migrationAnnounced) {
+				this.migrationAnnounced = true;
+				ui.setStatus(t('rules.migrated'));
+			}
 		} catch {
 			// Keep the last good report: a transient IPC failure must not wipe
 			// the chips. The next refresh replaces it. Flag

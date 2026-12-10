@@ -15,6 +15,7 @@ import {
 	ICON_CHAT,
 	ICON_GIT,
 	ICON_PROJECTS,
+	ICON_RULES,
 	ICON_SETTINGS,
 	ICON_SKILLS,
 	ICON_TOOLS
@@ -111,6 +112,8 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 const agentsModule = allModules().find((m) => m.id === 'core.agents');
 // Project workspaces (4a): the organisation page, fixed entry above chat.
 const projectsModule = allModules().find((m) => m.id === 'core.projects');
+// Rules page (Phase 5): every rule source in one view, same fixed entry.
+const rulesModule = allModules().find((m) => m.id === 'core.rules');
 
 /** Rail toggle (4a): re-clicking the active entry leaves the module — with a
  *  project open that means its chat surface (the workspace home), without one
@@ -124,14 +127,21 @@ function toggleMain(id: string): void {
 // change, so reopening the project restores them. All notes skip the restore
 // window: they read the LIVE ui state, and during a swap that state belongs
 // to the project being left, not the one being restored. The view note also
-// never records the image viewer (it needs an open image) or the projects
-// page (the overview is where projects are opened FROM, so recording it would
-// land the next open back on the page the user just left).
+// never records the image viewer (it needs an open image), the projects page
+// (the overview is where projects are opened FROM, so recording it would
+// land the next open back on the page the user just left) or the rules page
+// (project-independent settings, same reason as projects).
 $effect(() => {
 	const view = ui.mainView;
 	const path = ui.workspacePath;
 	if (ui.restoring) return;
-	if (path === null || view === null || view === 'core.imageviewer' || view === 'core.projects') {
+	if (
+		path === null ||
+		view === null ||
+		view === 'core.imageviewer' ||
+		view === 'core.projects' ||
+		view === 'core.rules'
+	) {
 		return;
 	}
 	workspaces.noteView(path, view);
@@ -252,6 +262,28 @@ onMount(() => {
 				>
 					<!-- Strato-set inner markup (assets/icons/strato). -->
 					{@html ICON_PROJECTS}
+				</svg>
+			</button>
+		{/if}
+		<!-- Rules (Phase 5): all rule sources on one page, below Projects. -->
+		{#if rulesModule && isActive(rulesModule)}
+			<button
+				class:active={ui.mainView === 'core.rules'}
+				title={rulesModule.name}
+				onclick={() => toggleMain('core.rules')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_RULES}
 				</svg>
 			</button>
 		{/if}

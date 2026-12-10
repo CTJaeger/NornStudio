@@ -779,6 +779,30 @@ localStorage is shared across webviews.
       provider/model; Agents view project filter
 - [x] i18n en/de; gates + audit + review passes
 
+## Phase 5 — Rules page + shared global rules (→ 0.29.0)
+
+User request: the Rules menu opened a config-dir `global.md`, but the usual
+global agent rules file is `AGENTS.md` — the same file Claude-style agents
+read. Decision (asked 2026-12-10): the global scope becomes
+`~/.agents/AGENTS.md`, with a one-time migration from the old config-dir
+file (content copied, the old file kept, a status note announces the move).
+Plus a Rules page where every rule source is visible, openable and editable.
+
+- [x] Global scope switches to `~/.agents/AGENTS.md`; `rules_global_path`
+      and `rules_global_ensure` follow; one-time copy migration from the
+      config dir when the target is absent (legacy file never deleted),
+      `global_migrated` flag on the report, announced once per run
+- [x] `core.rules` main-surface module + rail button (below Projects, Strato
+      document icon): Global row (path, chars/truncation/error from the
+      report, create when missing, open in editor), Project rows for
+      `AGENTS.md`/`NORN.md` under the open workspace (missing/create/open),
+      Provider rows with instruction preview opening the provider manager;
+      per-scope toggles mirror the strip's rules menu
+- [x] Session memory never records the rules page as a project view
+      (project-independent settings)
+- [x] p521 lockfile bump (cargo audit advisory via `age`, scrypt-only use)
+- [x] i18n en/de; gates + audit + review passes
+
 ## Long-Term Vision (post-MVP)
 
 - [ ] MCP (Model Context Protocol) client support

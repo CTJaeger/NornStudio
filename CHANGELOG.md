@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-10
+
+### Changed
+
+- **The global rules file is now `~/.agents/AGENTS.md`** — the same file the
+  usual agent tooling reads, instead of a config-dir `global.md`. Existing
+  installs migrate once: the old content is copied to the new location and
+  the old file is kept; a status note announces the move. The strip's Rules
+  menu and "Open global rules file" follow the new path.
+
+### Added
+
+- **Rules page** — a new activity-bar entry (below Projects) lists every
+  rule source on one page: the global `~/.agents/AGENTS.md` (path, size,
+  truncation and read errors straight from the assembly report, with
+  create-and-open when the file does not exist yet), the open workspace's
+  `AGENTS.md` and `NORN.md`, and each provider's standing instructions with
+  a preview and a jump to the provider editor. Per-scope toggles mirror the
+  strip's rules menu; the page is never recorded as a project view.
+
+### Fixed
+
+- Bumped the `p521` lockfile entry to 0.14.1, clearing the cargo-audit
+  advisory (the key vault only uses age's scrypt passphrase path, so the
+  flagged signing APIs were never reached).
+
 ## [0.28.0] - 2026-12-09
 
 ### Added
