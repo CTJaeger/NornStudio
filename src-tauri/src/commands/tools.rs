@@ -596,25 +596,31 @@ struct GenerateImageArgs {
     steps: Option<u32>,
 }
 
-/// One loader's candidate list from /object_info/<node>; empty when the
-/// server does not know the node or the call failed.
-async fn loader_names(client: &reqwest::Client, base: &str, node: &str) -> Vec<String> {
-    get_json(client, &format!("{base}/object_info/{node}"))
+/// One loader's candidate list from /object_info/<node>. A fetch or shape
+/// failure is an error, not an empty list: "nothing installed" and "could
+/// not ask the server" must not look the same in the tool's error.
+async fn loader_names(
+    client: &reqwest::Client,
+    base: &str,
+    node: &str,
+) -> Result<Vec<String>, String> {
+    let v = get_json(client, &format!("{base}/object_info/{node}"))
         .await
-        .and_then(|v| {
-            v.get(node)
-                .and_then(|n| n.get("input"))
-                .and_then(|i| i.get("required"))
-                .and_then(|r| r.get(0))
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
+        .ok_or_else(|| {
+            format!("{node}: no answer from {base} (unreachable, non-2xx, or non-JSON)")
+        })?;
+    v.get(node)
+        .and_then(|n| n.get("input"))
+        .and_then(|i| i.get("required"))
+        .and_then(|r| r.get(0))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
         })
-        .unwrap_or_default()
+        .ok_or_else(|| format!("{node}: unexpected response shape from {base}"))
 }
 
 /// The diffusion family a unet file name belongs to. Every family listed
@@ -921,14 +927,30 @@ pub async fn generate_image(
     // a hand-typed name could point a loader outside its folder on the
     // server side. Diffusion models (diffusion_models/) load through
     // UNETLoader and get a family graph; checkpoints keep the classic graph.
-    let checkpoints = loader_names(&client, base, "CheckpointLoaderSimple").await;
-    let unets = loader_names(&client, base, "UNETLoader").await;
+    let mut list_notes: Vec<String> = Vec::new();
+    let checkpoints = match loader_names(&client, base, "CheckpointLoaderSimple").await {
+        Ok(v) => v,
+        Err(e) => {
+            list_notes.push(e);
+            Vec::new()
+        }
+    };
+    let unets = match loader_names(&client, base, "UNETLoader").await {
+        Ok(v) => v,
+        Err(e) => {
+            list_notes.push(e);
+            Vec::new()
+        }
+    };
     if checkpoints.is_empty() && unets.is_empty() {
-        return Err(
-            "generate_image: the server has no checkpoints and no diffusion models \
-             installed (or is not a running ComfyUI server)"
-                .to_string(),
-        );
+        return Err(if list_notes.is_empty() {
+            format!("generate_image: {base} lists no checkpoints and no diffusion models")
+        } else {
+            format!(
+                "generate_image: could not read the model lists from {base}: {}",
+                list_notes.join("; ")
+            )
+        });
     }
     let (family, model) = resolve_image_model(args.model.as_deref(), &checkpoints, &unets)?;
     let steps = args
@@ -951,8 +973,14 @@ pub async fn generate_image(
         height,
         steps,
         seed: now_millis() as i64,
-        clips: &loader_names(&client, base, "CLIPLoader").await,
-        vaes: &loader_names(&client, base, "VAELoader").await,
+        // Companion lists may degrade to empty: the family's pick reports a
+        // missing companion on its own.
+        clips: &loader_names(&client, base, "CLIPLoader")
+            .await
+            .unwrap_or_default(),
+        vaes: &loader_names(&client, base, "VAELoader")
+            .await
+            .unwrap_or_default(),
     })?;
     let queued: Value = client
         .post(format!("{base}/prompt"))
