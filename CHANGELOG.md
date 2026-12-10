@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.7] - 2026-12-10
+
+### Added
+
+- **`generate_image` reaches diffusion models** — the tool is no longer
+  checkpoint-only: ming and qwen diffusion models (the `diffusion_models/`
+  folder) get their own verified workflow graphs with family-specific step
+  defaults and the RGBA triggers that keep native transparency. Model names
+  resolve against the server's own loader lists; anything else (video
+  models, unverified diffusion weights) gets a clear error pointing at
+  hand-built workflows instead of a silent guess.
+
+### Fixed
+
+- **Question cards render correctly in the webview** — option rows are
+  `role=button` divs with block-level label/description spans instead of
+  flex `<button>`s, which the webview mis-measured into overlapping rows.
+
 ## [0.30.6] - 2026-12-10
 
 ### Added

@@ -27,7 +27,8 @@ Settings → Modules.
   probes their capabilities, registers text servers as providers in one
   click, and tells every chat turn which endpoints are connected — including
   a `generate_image` tool that renders images on the connected ComfyUI
-  server and returns the saved file's path.
+  server — checkpoints plus ming/qwen diffusion models with native
+  transparency — and returns the saved file's path.
 - **Web access** — `web_search` and `web_fetch` tools behind a strict
   outbound guard: http/https only, no embedded credentials, every DNS answer
   checked against loopback/private/link-local/metadata/reserved space, the
@@ -70,7 +71,7 @@ Settings → Modules.
 
 ## Status
 
-Version 0.30.6 — Phases 0 through 5 complete (skeleton, provider registry &
+Version 0.30.7 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project
