@@ -1061,8 +1061,9 @@ fn generate_image_spec() -> ToolSpec {
                       machine (local network, no internet needed). Returns the local \
                       path of the saved image. Use for icons, concept art or any \
                       picture the task needs. Default: the server's installed \
-                      checkpoint; name a diffusion model (ming or qwen family) via \
-                      \"model\" for native-transparent (RGBA) artwork."
+                      checkpoint; name a supported diffusion model (ming/qwen \
+                      for native-transparent RGBA artwork, plus z-image, \
+                      flux3-klein and moss) via \"model\"."
             .to_string(),
         input_schema: json!({
             "type": "object",

@@ -874,6 +874,17 @@ and the DOM drop both recurse per nesting level, so deeply-nested hostile
 pages could hang or abort the process beyond the download cap; the walker is
 additionally depth-capped with an iterative text collector.
 
+## Future ideas (not scheduled)
+
+- **Video generation path** — the gx10 ComfyUI also holds video models
+  (ltx-2.5-22b-distilled, minimax_h3). `generate_image` refuses them on
+  purpose; when a video surface is built, it should follow the same shape:
+  per-family verified graphs resolved against the server's loader lists,
+  family-specific sampler defaults, and a saved-file path returned to the
+  model. The MOSS start-frame scripts under
+  `~/Videos/AI/the-last-library-tests/` are a working reference for the
+  image-side companion (text encoder, VAE, guidance) wiring.
+
 ## Working Agreements
 
 - One phase at a time; pause and re-approve on architectural pivots (global rule §8).

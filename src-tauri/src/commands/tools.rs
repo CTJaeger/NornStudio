@@ -617,15 +617,21 @@ async fn loader_names(client: &reqwest::Client, base: &str, node: &str) -> Vec<S
         .unwrap_or_default()
 }
 
-/// The diffusion family a unet file name belongs to. Only these two have
-/// verified graphs on the tool side (see the workflow notes); anything else
-/// would need its own loader/text-encoder/sampler wiring.
+/// The diffusion family a unet file name belongs to. Every family listed
+/// here has a graph verified on the live gx10 server; anything else would
+/// need its own loader/text-encoder/sampler wiring and stays refused.
 fn family_of_unet(name: &str) -> Option<&'static str> {
     let lower = name.to_lowercase();
     if lower.contains("ming") {
         Some("ming")
     } else if lower.contains("qwen") {
         Some("qwen")
+    } else if lower.contains("z_image") || lower.contains("zimage") {
+        Some("zimage")
+    } else if lower.contains("flux3") {
+        Some("flux3")
+    } else if lower.contains("moss") {
+        Some("moss")
     } else {
         None
     }
@@ -693,10 +699,11 @@ struct ImageGraphSpec<'a> {
 }
 
 /// The workflow for one model family. Checkpoints keep the classic
-/// CLIP-text graph; ming and qwen load through UNETLoader with their own
-/// text encoder, latent and sampler settings (the graphs verified on the
-/// live server, 2026-12-10) and carry the RGBA trigger so native
-/// transparency survives. Node ids stay stable across families so the poll
+/// CLIP-text graph; the diffusion families load through UNETLoader with
+/// their own text encoder, latent and sampler settings — every graph
+/// verified with a live render on the gx10 server (2026-12-10): ming and
+/// qwen carry the RGBA trigger so native transparency survives, the rest
+/// render plain images. Node ids stay stable across families so the poll
 /// finds the SaveImage output the same way. Pure — the tests pin the shapes.
 fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
     let ImageGraphSpec {
@@ -711,12 +718,16 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
         clips,
         vaes,
     } = spec;
+    // Companion files are matched strictly per family: a loose "contains"
+    // with a fallback would silently pair e.g. the qwen unet with the wrong
+    // qwen text encoder and render garbage instead of failing.
     let pick = |list: &[String], key: &str| -> Result<String, String> {
         list.iter()
-            .find(|n| n.to_lowercase().contains(key))
-            .or_else(|| list.first())
+            .find(|n| n.contains(key))
             .cloned()
-            .ok_or_else(|| format!("generate_image: no {key} text encoder/vae installed"))
+            .ok_or_else(|| {
+                format!("generate_image: no companion file matching \"{key}\" installed")
+            })
     };
     match family {
         "checkpoint" => Ok(json!({
@@ -761,7 +772,9 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
             }))
         }
         "qwen" => {
-            let (clip, vae) = (pick(clips, "qwen")?, pick(vaes, "qwen")?);
+            // The verified pair for Qwen-Image 2.1 is the 8B VL encoder;
+            // other qwen-named encoders belong to other families.
+            let (clip, vae) = (pick(clips, "qwen3vl_8b")?, pick(vaes, "qwen")?);
             let lower = prompt.to_lowercase();
             let text = if lower.contains("rgba") || lower.contains("transparent") {
                 prompt.to_string()
@@ -785,6 +798,77 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
                 } },
                 "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["3", 0] } },
                 "8": { "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": "norn" } },
+            }))
+        }
+        "zimage" => {
+            // The official ComfyUI Z-Image-Turbo graph (example workflow,
+            // verified live 2026-12-10): lumina2-typed qwen_3_4b encoder,
+            // SD3-style latent, 9 steps at cfg 1.
+            let (clip, vae) = (pick(clips, "qwen_3_4b")?, pick(vaes, "ae.")?);
+            Ok(json!({
+                "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
+                "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "lumina2" } },
+                "3": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
+                "4": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["2", 0] } },
+                "5": { "class_type": "EmptySD3LatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+                "6": { "class_type": "KSampler", "inputs": {
+                    "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0],
+                    "latent_image": ["5", 0], "seed": seed, "steps": steps, "cfg": 1.0,
+                    "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0
+                } },
+                "7": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+                "8": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["7", 0] } },
+                "9": { "class_type": "SaveImage", "inputs": { "images": ["8", 0], "filename_prefix": "norn" } },
+            }))
+        }
+        "flux3" => {
+            // FLUX.3 Klein distilled (HF comfy repo + live render): the
+            // Qwen3-VL-4B encoder typed flux3, flux2 latent, 16 steps at
+            // cfg 1 (the card's "no guidance" for the distilled checkpoint).
+            let (clip, vae) = (pick(clips, "qwen3vl_4b")?, pick(vaes, "flux2-vae")?);
+            Ok(json!({
+                "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
+                "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "flux3" } },
+                "3": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
+                "4": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["2", 0] } },
+                "5": { "class_type": "EmptyFlux2LatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+                "6": { "class_type": "KSampler", "inputs": {
+                    "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0],
+                    "latent_image": ["5", 0], "seed": seed, "steps": steps, "cfg": 1.0,
+                    "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0
+                } },
+                "7": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+                "8": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["7", 0] } },
+                "9": { "class_type": "SaveImage", "inputs": { "images": ["8", 0], "filename_prefix": "norn" } },
+            }))
+        }
+        "moss" => {
+            // MOSS Cat Tower (model-card settings from the production
+            // start-frame script): skip-layer guidance on the single DiT
+            // layers, qwen3.5-9B encoder typed moss_image, flux2 small VAE,
+            // 50 steps at cfg 3.
+            let (clip, vae) = (
+                pick(clips, "qwen3.5_9b_bf16")?,
+                pick(vaes, "flux2-vae_small")?,
+            );
+            Ok(json!({
+                "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
+                "slg": { "class_type": "SkipLayerGuidanceDiTSimple", "inputs": {
+                    "model": ["1", 0], "double_layers": "", "single_layers": "22,24,26",
+                    "start_percent": 0.35, "end_percent": 0.7
+                } },
+                "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "moss_image" } },
+                "3": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
+                "4": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["2", 0] } },
+                "5": { "class_type": "EmptyFlux2LatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+                "6": { "class_type": "KSampler", "inputs": {
+                    "model": ["slg", 0], "positive": ["3", 0], "negative": ["4", 0],
+                    "latent_image": ["5", 0], "seed": seed, "steps": steps, "cfg": 3.0,
+                    "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0
+                } },
+                "7": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+                "8": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["7", 0] } },
+                "9": { "class_type": "SaveImage", "inputs": { "images": ["8", 0], "filename_prefix": "norn" } },
             }))
         }
         other => Err(format!("generate_image: no built-in graph for {other}")),
@@ -852,6 +936,9 @@ pub async fn generate_image(
         .unwrap_or(match family {
             "ming" => 12,
             "qwen" => 40,
+            "zimage" => 9,
+            "flux3" => 16,
+            "moss" => 50,
             _ => 20,
         })
         .clamp(1, 100);
@@ -1171,11 +1258,17 @@ mod tests {
         assert!(resolve_image_model(Some("nope.safetensors"), &ckpts, &unets()).is_err());
         assert!(
             resolve_image_model(
-                Some("moss-cat-tower_v2.safetensors"),
+                Some("ltx-2.5-22b-distilled-transformer-bf16.safetensors"),
                 &[],
-                &["moss-cat-tower_v2.safetensors".to_string()]
+                &["ltx-2.5-22b-distilled-transformer-bf16.safetensors".to_string()]
             )
             .is_err()
+        );
+        // The newly wired families resolve.
+        let moss = vec!["moss-cat-tower_v2_int8-convrot.safetensors".to_string()];
+        assert_eq!(
+            resolve_image_model(Some(&moss[0]), &[], &moss),
+            Ok(("moss", moss[0].clone()))
         );
         // Nothing installed anywhere.
         assert!(resolve_image_model(None, &[], &[]).is_err());
@@ -1263,5 +1356,51 @@ mod tests {
         assert!(ckpt["7"]["class_type"] == "SaveImage" || ckpt["8"]["class_type"] == "SaveImage");
         // Unknown families are refused, not guessed.
         assert!(build_image_graph(spec("ltx", "ltx.safetensors", "x", &[], &[])).is_err());
+    }
+
+    #[test]
+    fn new_families_carry_their_verified_companions() {
+        fn spec<'a>(
+            family: &'a str,
+            clips: &'a [String],
+            vaes: &'a [String],
+        ) -> ImageGraphSpec<'a> {
+            ImageGraphSpec {
+                family,
+                model: "m.safetensors",
+                prompt: "x",
+                negative: "",
+                width: 512,
+                height: 512,
+                steps: 9,
+                seed: 1,
+                clips,
+                vaes,
+            }
+        }
+        let z_clips = vec!["qwen_3_4b.safetensors".to_string()];
+        let z_vaes = vec!["ae.safetensors".to_string()];
+        let z = build_image_graph(spec("zimage", &z_clips, &z_vaes)).unwrap();
+        assert_eq!(z["2"]["inputs"]["type"], "lumina2");
+        assert_eq!(z["5"]["class_type"], "EmptySD3LatentImage");
+
+        let f_clips = vec!["qwen3vl_4b_bf16.safetensors".to_string()];
+        let f_vaes = vec!["flux2-vae.safetensors".to_string()];
+        let f = build_image_graph(spec("flux3", &f_clips, &f_vaes)).unwrap();
+        assert_eq!(f["2"]["inputs"]["type"], "flux3");
+        assert_eq!(f["5"]["class_type"], "EmptyFlux2LatentImage");
+
+        let m_clips = vec!["qwen3.5_9b_bf16.safetensors".to_string()];
+        let m_vaes = vec!["flux2-vae_small.safetensors".to_string()];
+        let m = build_image_graph(spec("moss", &m_clips, &m_vaes)).unwrap();
+        assert_eq!(m["slg"]["class_type"], "SkipLayerGuidanceDiTSimple");
+        assert_eq!(m["6"]["inputs"]["model"], json!(["slg", 0]));
+        assert_eq!(m["6"]["inputs"]["cfg"], 3.0);
+        assert_eq!(m["2"]["inputs"]["type"], "moss_image");
+
+        // A missing companion is an error, never a silent first-list guess:
+        // the qwen unet must not pair with the wrong qwen encoder.
+        assert!(build_image_graph(spec("qwen", &z_clips, &z_vaes)).is_err());
+        assert!(build_image_graph(spec("moss", &[], &m_vaes)).is_err());
     }
 }
