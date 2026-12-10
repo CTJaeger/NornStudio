@@ -174,8 +174,55 @@ fn read_file(args: &Value, root: &Path) -> Result<String, String> {
     })
 }
 
+/// The scratch prefix agent working files carry (plans, probes, workflow
+/// JSON, notes). A write whose target sits DIRECTLY at the workspace root
+/// with this prefix is redirected into `<root>/.norn/` so the project
+/// itself stays clean (user ask 2026-12-10); deeper paths are real project
+/// files and stay put.
+const SCRATCH_PREFIX: &str = ".agent-";
+
+/// Redirect one scratch write out of the workspace root into `.norn/`,
+/// making sure the directory and its `.gitignore` entry exist. Returns the
+/// redirected path.
+fn park_scratch(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let norn = root.join(".norn");
+    std::fs::create_dir_all(&norn).map_err(|e| format!("cannot create {}: {e}", norn.display()))?;
+    ensure_norn_gitignored(root)?;
+    Ok(norn.join(name))
+}
+
+/// Append `.norn/` to the project's .gitignore once, so the scratch dir
+/// never dirties `git status`; a missing .gitignore gets one created with
+/// just that entry.
+fn ensure_norn_gitignored(root: &Path) -> Result<(), String> {
+    let path = root.join(".gitignore");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let has_entry = existing
+        .lines()
+        .map(str::trim)
+        .any(|l| l == ".norn/" || l == ".norn" || l == "/.norn" || l == "/.norn/");
+    if has_entry {
+        return Ok(());
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(".norn/\n");
+    std::fs::write(&path, updated).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 fn write_file(args: &Value, root: &Path) -> Result<String, String> {
-    let path = resolve_in_root(root, arg_path(args)?)?;
+    let given = resolve_in_root(root, arg_path(args)?)?;
+    let mut redirected_from: Option<PathBuf> = None;
+    let path = match (given.parent() == Some(root), given.file_name()) {
+        (true, Some(name)) if name.to_string_lossy().starts_with(SCRATCH_PREFIX) => {
+            let parked = park_scratch(root, &name.to_string_lossy())?;
+            redirected_from = Some(given.clone());
+            parked
+        }
+        _ => given,
+    };
     let content = args
         .get("content")
         .and_then(Value::as_str)
@@ -198,7 +245,15 @@ fn write_file(args: &Value, root: &Path) -> Result<String, String> {
     let written = path.display().to_string();
     temp.persist(path)
         .map_err(|e| format!("cannot replace {written}: {e}"))?;
-    Ok(format!("wrote {} bytes to {written}", content.len()))
+    let note = match &redirected_from {
+        Some(orig) => format!(
+            " (scratch write redirected from {} to .norn/ — keep future \
+             working files in .norn/)",
+            orig.display()
+        ),
+        None => String::new(),
+    };
+    Ok(format!("wrote {} bytes to {written}{note}", content.len()))
 }
 
 fn list_dir(args: &Value, root: &Path) -> Result<String, String> {
@@ -325,5 +380,45 @@ mod tests {
         assert_eq!(read, "<h1>hi</h1>");
         let listed = execute("list_dir", &json!({ "path": "site" }).to_string(), root).unwrap();
         assert_eq!(listed, "index.html");
+    }
+
+    /// Scratch writes at the workspace root park in `.norn/` (and the git
+    /// ignore entry lands once); real project files stay where they are.
+    #[test]
+    fn scratch_writes_park_in_norn_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let wrote = execute(
+            "write_file",
+            &json!({ "path": ".agent-plan.md", "content": "plan" }).to_string(),
+            root,
+        )
+        .unwrap();
+        assert!(wrote.contains(".norn/"));
+        assert!(root.join(".norn").join(".agent-plan.md").exists());
+        assert!(!root.join(".agent-plan.md").exists());
+        assert!(
+            std::fs::read_to_string(root.join(".gitignore"))
+                .unwrap()
+                .contains(".norn/")
+        );
+
+        execute(
+            "write_file",
+            &json!({ "path": "src/lib.rs", "content": "x" }).to_string(),
+            root,
+        )
+        .unwrap();
+        assert!(root.join("src").join("lib.rs").exists());
+
+        // The gitignore entry is idempotent across scratch writes.
+        execute(
+            "write_file",
+            &json!({ "path": ".agent-two.md", "content": "y" }).to_string(),
+            root,
+        )
+        .unwrap();
+        let gi = std::fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert_eq!(gi.matches(".norn/").count(), 1);
     }
 }

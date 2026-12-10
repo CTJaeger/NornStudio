@@ -421,6 +421,20 @@ pub fn start_turn(
             if let Some(note) = local_tools_note(local_tools.as_deref()) {
                 system_parts.push(note);
             }
+            // Scratch convention (user ask 2026-12-10): agent working files
+            // used to scatter dotfiles at the project root; the note moves
+            // them into `.norn/` (write_file enforces it for `.agent-*`).
+            if workspace_root.is_some() {
+                system_parts.push(
+                    "Workspace scratch convention: every temporary working file \
+                     you produce (plans, probes, workflow JSON, notes, intermediate \
+                     renders) goes into the `.norn/` directory at the workspace root \
+                     — create it when missing — never as dotfiles scattered at the \
+                     project root. Real project files (source, docs, assets) stay \
+                     where the project puts them."
+                        .to_string(),
+                );
+            }
             let system = if system_parts.is_empty() {
                 None
             } else {
