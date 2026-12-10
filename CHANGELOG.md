@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.5] - 2026-12-10
+
+### Added
+
+- **Local-tool context + `generate_image`** — every chat turn now carries
+  the Tools page's endpoint list (discovered or user-registered). The
+  runner adds a system-section note naming each endpoint and its
+  capability, so the model stops asking whether ComfyUI & friends are
+  reachable, and when a ComfyUI endpoint is present it gains a
+  `generate_image` tool: queue the fixed text-to-image workflow on the
+  server, poll the render, download the PNG and save it under the config
+  dir, returning the local path to the model.
+- **Decision cards, dialog style** — `ask_user` gained an optional card
+  title and per-option one-line descriptions; the card renders with a
+  header row (topic + countdown), the question, radio option rows, the
+  free-text "Other…" row and a hint footer.
+- **Composer queue while a turn runs** — messages typed mid-turn are no
+  longer blocked: they queue (badge + provisional bubble with a "queued"
+  chip) and flush when the turn ends; the send button stays next to Stop.
+- Tool-round ceiling raised 32 → 96 (a big rename/scaffold turn hit the
+  old bound mid-work).
+
+### Fixed
+
+- Settled turns keep the live tool-line look: one row with the last call
+  and a count, full log on click — the expanded log no longer re-appears
+  inside the answer bubble after the turn ends.
+
 ## [0.30.4] - 2026-12-10
 
 ### Added
