@@ -59,6 +59,16 @@ function toolTarget(args: string): string {
 	}
 }
 
+/** Wall-clock label for a tool row (progress pacing in the live view). */
+function clockLabel(at?: number): string {
+	if (!at) return '';
+	return new Date(at).toLocaleTimeString([], {
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit'
+	});
+}
+
 function avatarName(msg: { role: string; provider?: string }): string {
 	if (msg.role === 'user') return 'user';
 	const id = msg.provider ?? chat.active?.providerId;
@@ -348,20 +358,11 @@ $effect(() => {
 	const id = setInterval(() => (nowMs = Date.now()), 1000);
 	return () => clearInterval(id);
 });
-/** Expand toggle of the live tool line; a NEW turn starts collapsed so the
- *  growing log never pushes the view by itself (user ask 2026-12-10). */
-let toolsExpanded = $state(false);
 /** Per settled-message expansion of the compact tool line (keyed by message
  *  index): finished turns keep the live-line look, the full log stays one
  *  click away (user report 2026-12-10: the log re-appeared expanded inside
  *  the answer bubble after the turn ended). */
 let logExpanded = $state<Record<number, boolean>>({});
-let seenStream: object | null = null;
-$effect(() => {
-	const s: object | null = chat.activeStream;
-	if (s !== null && s !== seenStream) toolsExpanded = false;
-	seenStream = s;
-});
 /** "Other…" line of the decision question card; a NEW question starts with
  *  the line closed and empty. */
 let questionOther = $state(false);
@@ -944,6 +945,7 @@ function newChat(): void {
 									<div class="tool-log">
 										{#each msg.tools as tool (tool)}
 											<div class="tool-line">
+												<span class="tool-at">{clockLabel(tool.at)}</span>
 												<span class="tool-name">{tool.name}</span>
 												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
 												{#if tool.unrun}
@@ -1010,60 +1012,6 @@ function newChat(): void {
 					<div class="msg assistant">
 						<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
 						<div class="stream-col">
-							{#if stream.tools.length}
-								{@const live = stream.tools[stream.tools.length - 1]}
-								<!-- Live tool line (user ask 2026-12-10): plain text
-								     OUTSIDE the bubble — the latest call stays visible
-								     without the growing log pushing the view; clicking
-								     the line expands or collapses the full list.
-								     role=button div: a flex <button> collapses in the
-								     webview. -->
-								<div
-									class="tool-live"
-									role="button"
-									tabindex="0"
-									title={toolsExpanded ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-									onclick={() => (toolsExpanded = !toolsExpanded)}
-									onkeydown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											toolsExpanded = !toolsExpanded;
-										}
-									}}
-								>
-									<span class="tool-name">{live.name}</span>
-									<span class="tool-arg">{toolTarget(live.arguments)}</span>
-									{#if live.unrun}
-										<span class="tool-unrun" title={live.detail}>{t('chat.toolUnrun')}</span>
-									{:else if live.ok === true}
-										<span class="tool-ok">✓</span>
-									{:else if live.ok === false}
-										<span class="tool-fail" title={live.detail}>✕</span>
-									{:else}
-										<span class="tool-run">…</span>
-									{/if}
-									<span class="tool-count">{stream.tools.length}</span>
-								</div>
-								{#if toolsExpanded}
-									<div class="tool-log">
-										{#each stream.tools as tool (tool)}
-											<div class="tool-line">
-												<span class="tool-name">{tool.name}</span>
-												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-												{#if tool.unrun}
-													<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-												{:else if tool.ok === true}
-													<span class="tool-ok">✓</span>
-												{:else if tool.ok === false}
-													<span class="tool-fail" title={tool.detail}>✕</span>
-												{:else}
-													<span class="tool-run">…</span>
-												{/if}
-											</div>
-										{/each}
-									</div>
-								{/if}
-							{/if}
 							<div class="body">
 								<!-- Auto-compaction runs as a real model turn; it must be
 								     visible while it streams. -->
@@ -1228,8 +1176,34 @@ function newChat(): void {
 										<p class="question-hint">{t('chat.questionHint')}</p>
 									</div>
 								{/if}
-								{@html renderMarkdown(stream.text)}
-								<span class="cursor">▍</span>
+								<!-- Ordered live view (user ask 2026-12-10): prose
+								     blocks and timestamped tool rows in call order, so
+								     progress reads as alternating paragraphs and lines
+								     instead of one growing paragraph plus a single tool
+								     line and a cursor. -->
+								{#each stream.segments as seg}
+									{#if seg.kind === 'prose'}
+										<p class="seg-prose">{@html renderMarkdown(seg.text)}</p>
+									{:else}
+										<div class="tool-line seg-tool">
+											<span class="tool-at">{clockLabel(seg.tool.at)}</span>
+											<span class="tool-name">{seg.tool.name}</span>
+											<span class="tool-arg">{toolTarget(seg.tool.arguments)}</span>
+											{#if seg.tool.unrun}
+												<span class="tool-unrun" title={seg.tool.detail}>{t('chat.toolUnrun')}</span>
+											{:else if seg.tool.ok === true}
+												<span class="tool-ok">✓</span>
+											{:else if seg.tool.ok === false}
+												<span class="tool-fail" title={seg.tool.detail}>✕</span>
+											{:else}
+												<span class="tool-run">…</span>
+											{/if}
+										</div>
+									{/if}
+								{/each}
+								{#if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
+									<p class="seg-prose"><span class="cursor">▍</span></p>
+								{/if}
 							</div>
 						</div>
 					</div>
@@ -2022,6 +1996,21 @@ function newChat(): void {
 		display: flex;
 		gap: 6px;
 		align-items: baseline;
+	}
+	/* Live bubble segments: prose blocks get air between them so a running
+	   turn reads in order instead of as one paragraph. */
+	.seg-prose {
+		margin: 0 0 0.7em;
+	}
+	.seg-prose:last-of-type {
+		margin-bottom: 0;
+	}
+	.seg-tool {
+		margin: 0.25em 0;
+	}
+	.tool-at {
+		opacity: 0.65;
+		font-variant-numeric: tabular-nums;
 	}
 	.tool-name {
 		color: var(--fg);

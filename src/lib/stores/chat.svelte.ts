@@ -135,6 +135,14 @@ export interface ChatMsg {
 	attachments?: Attachment[];
 }
 
+/** Append streamed text to the trailing prose segment, starting a new one
+ *  after a tool row so prose blocks stay separate in the live bubble. */
+function appendProseSeg(state: ChatStream, text: string): void {
+	const last = state.segments[state.segments.length - 1];
+	if (last && last.kind === 'prose') last.text += text;
+	else state.segments.push({ kind: 'prose', text });
+}
+
 /** One workspace file tool run inside a turn. */
 export interface ToolActivity {
 	name: string;
@@ -146,7 +154,17 @@ export interface ToolActivity {
 	/** True when the tool loop ended before this call ran (round limit /
 	 *  tools off): rendered as "not run", never as a failure. */
 	unrun?: boolean;
+	/** Wall-clock ms when the call arrived: the live view labels each row
+	 *  with it so progress pacing stays readable (user ask 2026-12-10). */
+	at?: number;
 }
+
+/** One live-bubble segment: prose blocks and tool rows in call order, so a
+ *  running turn reads as alternating paragraphs and tool lines instead of a
+ *  single growing paragraph next to one tool line. */
+export type StreamSeg =
+	| { kind: 'prose'; text: string }
+	| { kind: 'tool'; tool: ToolActivity };
 
 /** A persisted conversation. */
 export interface Conversation {
@@ -566,6 +584,9 @@ export interface ChatStream {
 	historyChars: number;
 	/** Workspace tool runs so far this turn (live log in the bubble). */
 	tools: ToolActivity[];
+	/** Ordered live-bubble segments (prose blocks and tool rows); the tools
+	 *  array holds the same tool objects, so results update both. */
+	segments: StreamSeg[];
 	/** Round-limit auto-continue notice: seconds until the loop resumes by
 	 *  itself. Cleared when the first tool result of the new segment lands. */
 	autoContinueSecs?: number;
@@ -1633,7 +1654,8 @@ class ChatStore {
 					providerId: provider.id,
 					mode: 'turn',
 					historyChars,
-					tools: []
+					tools: [],
+					segments: []
 				}
 			};
 			// Name the operation in the status bar for the whole stream;
@@ -1647,13 +1669,18 @@ class ChatStore {
 					switch (event.payload.type) {
 						case 'delta':
 							state.text += event.payload.text;
+							appendProseSeg(state, event.payload.text);
 							break;
-						case 'tool_call':
-							state.tools.push({
+						case 'tool_call': {
+							const tool: ToolActivity = {
 								name: event.payload.name,
-								arguments: event.payload.arguments
-							});
+								arguments: event.payload.arguments,
+								at: Date.now()
+							};
+							state.tools.push(tool);
+							state.segments.push({ kind: 'tool', tool });
 							break;
+						}
 						case 'tool_result': {
 							// Work resumed: the auto-continue pause is over.
 							state.autoContinueSecs = undefined;
@@ -1669,17 +1696,21 @@ class ChatStore {
 							}
 							break;
 						}
-						case 'tool_unrun':
+						case 'tool_unrun': {
 							// The loop ended before this call ran: it lands in the
 							// log as "not run" so it never reads as a failed tool.
-							state.tools.push({
+							const tool: ToolActivity = {
 								name: event.payload.name,
 								arguments: event.payload.arguments,
 								ok: false,
 								unrun: true,
-								detail: event.payload.reason
-							});
+								detail: event.payload.reason,
+								at: Date.now()
+							};
+							state.tools.push(tool);
+							state.segments.push({ kind: 'tool', tool });
 							break;
+						}
 						case 'auto_continue':
 							// The loop hit the round limit and resumes by itself
 							// after a short pause; the bubble shows the pause so a
@@ -2252,7 +2283,8 @@ class ChatStore {
 				providerId: provider.id,
 				mode: 'compact',
 				historyChars: 0,
-				tools: []
+				tools: [],
+				segments: []
 			}
 		};
 		// Name the operation in the status bar from the moment the summary turn
@@ -2277,6 +2309,7 @@ class ChatStore {
 				switch (event.payload.type) {
 					case 'delta':
 						state.text += event.payload.text;
+						appendProseSeg(state, event.payload.text);
 						break;
 					case 'done': {
 						const text = state.text;

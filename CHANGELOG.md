@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.12] - 2026-12-10
+
+### Changed
+
+- **Live turns read in order** — the streaming bubble shows prose blocks and
+  timestamped tool rows in call order (paragraph, tool line, paragraph, …)
+  instead of one growing paragraph beside a single tool line and a cursor,
+  so progress stays visible during long agentic turns; settled messages keep
+  their compact line with the full log one click away.
+
 ## [0.30.11] - 2026-12-10
 
 ### Added
