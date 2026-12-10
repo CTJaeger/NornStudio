@@ -300,6 +300,16 @@ pub enum ChatEvent {
         /// counts down from this so a stall is visible, not silent.
         timeout_secs: u64,
     },
+    /// The model called ask_user (decision question): the turn PAUSES until
+    /// `chat_question_answer` delivers the chosen option or free text, which
+    /// goes back to the model as the tool result. `timeout_secs` counts down
+    /// in the card like the approval's.
+    QuestionRequest {
+        id: String,
+        question: String,
+        options: Vec<String>,
+        timeout_secs: u64,
+    },
     Done {
         usage: Option<Usage>,
     },

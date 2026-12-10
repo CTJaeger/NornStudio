@@ -15,6 +15,7 @@ import { browser } from '$app/env';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
 	chatCancel,
+	chatQuestionAnswer,
 	chatStatus,
 	chatStream,
 	chatToolDecision,
@@ -574,6 +575,16 @@ export interface ChatStream {
 		requestedAt: number;
 		timeoutSecs: number;
 	};
+	/** A decision question (ask_user) waiting for the user: the turn is
+	 *  parked in Rust until chatQuestionAnswer delivers the chosen option
+	 *  or free text, which goes back to the model as the tool result. */
+	question?: {
+		id: string;
+		question: string;
+		options: string[];
+		requestedAt: number;
+		timeoutSecs: number;
+	};
 }
 
 class ChatStore {
@@ -1045,6 +1056,17 @@ class ChatStore {
 		if (!stream || !approval) return;
 		stream.approval = undefined;
 		void chatToolDecision(approval.id, decision).catch(() => undefined);
+	}
+
+	/** Answers a parked ask_user question with the chosen option's text or
+	 *  the free-text line; the card clears immediately, like resolveApproval
+	 *  — a failed IPC just means the answer never arrived. */
+	answerQuestion(answer: string): void {
+		const stream = this.activeStream;
+		const question = stream?.question;
+		if (!stream || !question) return;
+		stream.question = undefined;
+		void chatQuestionAnswer(question.id, answer).catch(() => undefined);
 	}
 
 	addProvider(p: Provider): void {
@@ -1647,6 +1669,17 @@ class ChatStore {
 								target: event.payload.target,
 								argv: event.payload.argv,
 								cwd: event.payload.cwd,
+								requestedAt: Date.now(),
+								timeoutSecs: event.payload.timeout_secs
+							};
+							break;
+						case 'question_request':
+							// The turn is parked in Rust until the user answers
+							// with an option or free text (ask_user).
+							state.question = {
+								id: event.payload.id,
+								question: event.payload.question,
+								options: event.payload.options,
 								requestedAt: Date.now(),
 								timeoutSecs: event.payload.timeout_secs
 							};

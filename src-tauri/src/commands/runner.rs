@@ -23,7 +23,8 @@ use crate::commands::search;
 use crate::commands::skills;
 use crate::commands::web;
 use crate::commands::workflows;
-use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig};
+use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig, ToolSpec};
+use serde_json::json;
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many
 /// rounds ends with whatever text it has (runaway loops burn slots). 32
@@ -51,7 +52,19 @@ pub enum ApprovalDecision {
 /// approval id -> (argv, reply channel). The tool loop parks on the
 /// receiver; `chat_tool_decision` fills the sender. Dropped senders (turn
 /// cancelled) read as "denied" — the loop never hangs on a dead turn.
-pub type ApprovalMap = HashMap<String, (Vec<String>, oneshot::Sender<ApprovalDecision>)>;
+/// What a parked turn waits for: a command/write decision, or the text
+/// answer to an ask_user question. One map keeps the cancel purge and the
+/// task-exit cleanup working for both.
+pub enum Parked {
+    Command {
+        tx: oneshot::Sender<ApprovalDecision>,
+    },
+    Question {
+        tx: oneshot::Sender<String>,
+    },
+}
+
+pub type ApprovalMap = HashMap<String, Parked>;
 
 /// Shared state for in-flight streams, cancellation handles, and the
 /// command-approval machinery (Phase 1f).
@@ -446,6 +459,12 @@ pub fn start_turn(
                 if memory_note_on {
                     specs.push(crate::commands::memory::memory_note_spec());
                 }
+                if tools_enabled {
+                    // Decision questions (user ask 2026-12-10): the model can
+                    // park the turn on an option card instead of asking in
+                    // plain text and hoping for a follow-up message.
+                    specs.push(ask_user_spec());
+                }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = providers::stream_chat(
                     &config,
@@ -578,6 +597,9 @@ pub fn start_turn(
                         .await
                         .unwrap_or_else(|e| Err(format!("memory note task failed: {e}")))
                         .map(|()| "memory note recorded".to_string())
+                    } else if call.name == "ask_user" {
+                        ask_user(&call.arguments, &channel_for_approval, &approval_ctx, &emit)
+                            .await
                     } else if web_tools_on
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
                     {
@@ -811,7 +833,7 @@ async fn await_approval(
     ctx.approvals
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?
-        .insert(id.clone(), (argv.clone(), tx));
+        .insert(id.clone(), Parked::Command { tx });
     ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
         t.status = TaskStatus::WaitingApproval;
         t.detail = target.clone();
@@ -878,6 +900,103 @@ async fn await_approval(
             Ok(())
         }
     }
+}
+
+/// The ask_user tool spec: decision questions as option cards instead of
+/// plain-text questions the user has to answer in a follow-up message.
+fn ask_user_spec() -> ToolSpec {
+    ToolSpec {
+        name: "ask_user".to_string(),
+        description: "Ask the user a decision question and wait for the answer. Use it \
+                      whenever you are unsure which of several approaches, names or \
+                      values the user wants, instead of guessing or asking in plain \
+                      text. Give two to four short, concrete options; the user can pick \
+                      one or type their own answer."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "question": { "type": "string", "description": "The question, one sentence" },
+                "options": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Two to four short concrete options"
+                }
+            },
+            "required": ["question", "options"]
+        }),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AskUserArgs {
+    question: String,
+    options: Vec<String>,
+}
+
+/// One ask_user call: the turn parks like an approval, the card offers the
+/// options plus a free-text line, and the answer goes back to the model as
+/// the tool result. A timeout or a cancelled turn yields "no answer" instead
+/// of an error, so the model can proceed on its own judgment.
+async fn ask_user(
+    arguments: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<String, String> {
+    let args: AskUserArgs = serde_json::from_str(arguments).map_err(|e| {
+        format!(
+            "invalid ask_user arguments: {e} — expected a JSON object with \
+             \"question\" (string) and \"options\" (array of at least two strings)"
+        )
+    })?;
+    if args.options.len() < 2 {
+        return Err("ask_user needs at least two options".to_string());
+    }
+    let id = format!(
+        "{channel}:{}",
+        ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
+    );
+    let (tx, rx) = oneshot::channel();
+    ctx.approvals
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .insert(id.clone(), Parked::Question { tx });
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        t.status = TaskStatus::WaitingApproval;
+        t.detail = args.question.clone();
+    });
+    emit(ChatEvent::QuestionRequest {
+        id: id.clone(),
+        question: args.question.clone(),
+        options: args.options.clone(),
+        timeout_secs: APPROVAL_TIMEOUT.as_secs(),
+    });
+    let answer = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(Ok(text)) => text,
+        Err(_) => {
+            log::warn!(
+                "question {id} timed out after {}s — model proceeds without an answer",
+                APPROVAL_TIMEOUT.as_secs()
+            );
+            "the user did not answer in time; proceed with your best judgment and say so"
+                .to_string()
+        }
+        Ok(Err(_)) => {
+            log::warn!("question {id}: sender dropped (turn cancelled?) — model proceeds");
+            "the user did not answer; proceed with your best judgment and say so".to_string()
+        }
+    };
+    log::debug!("question {id}: answered");
+    if let Ok(mut map) = ctx.approvals.lock() {
+        map.remove(&id);
+    }
+    ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
+        if t.status == TaskStatus::WaitingApproval {
+            t.status = TaskStatus::Running;
+        }
+    });
+    Ok(answer)
 }
 
 /// One run_command call: ask the user (unless this exact argv is already

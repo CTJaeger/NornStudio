@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Decision question cards** — the model can call a new `ask_user` tool
+  with a question and two to four options; the turn parks like an approval
+  and a card shows the options as buttons plus an "Other…" line for free
+  text. The chosen answer goes back to the model as the tool result, so a
+  project no longer stalls on a plain-text question the user has to
+  answer in a follow-up message. A timeout lets the model proceed on its
+  own judgment.
+
 ## [0.30.3] - 2026-12-10
 
 ### Changed

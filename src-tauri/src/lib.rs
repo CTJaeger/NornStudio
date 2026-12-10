@@ -59,6 +59,7 @@ pub fn run() {
             commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,
             commands::chat::chat_tool_decision,
+            commands::chat::chat_question_answer,
             commands::chat::chat_status,
             commands::chat::provider_models_with_key,
             commands::rules::rules_global_ensure,

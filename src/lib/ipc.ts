@@ -255,6 +255,16 @@ export type ChatEvent =
 			 *  it; the card counts down from this. */
 			timeout_secs: number;
 	  }
+	/** The model called ask_user (decision question): the turn is parked
+	 *  until the user picks an option or types free text through
+	 *  `chatQuestionAnswer`; the answer goes back as the tool result. */
+	| {
+			type: 'question_request';
+			id: string;
+			question: string;
+			options: string[];
+			timeout_secs: number;
+	  }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
 
@@ -371,6 +381,12 @@ export function chatToolDecision(
 	decision: 'allow' | 'always' | 'deny'
 ): Promise<void> {
 	return invoke<void>('chat_tool_decision', { id, decision });
+}
+
+/** Answers a parked ask_user question: the chosen option's text or the
+ *  free text typed into the "other" line. */
+export function chatQuestionAnswer(id: string, answer: string): Promise<void> {
+	return invoke<void>('chat_question_answer', { id, answer });
 }
 
 /** One tool step inside an agent task (Phase 3b follow view). */

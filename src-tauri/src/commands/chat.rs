@@ -237,11 +237,38 @@ pub fn chat_tool_decision(
         .map_err(|_| "state lock poisoned".to_string())?
         .remove(&id);
     match entry {
-        Some((_, tx)) => {
+        Some(runner::Parked::Command { tx, .. }) => {
             let _ = tx.send(decision);
             Ok(())
         }
+        Some(runner::Parked::Question { .. }) => {
+            Err("that id parks a question — answer it with chat_question_answer".to_string())
+        }
         None => Err("no such pending approval (already answered or timed out)".to_string()),
+    }
+}
+
+/// Delivers the user's answer to a parked ask_user question: the chosen
+/// option's text or free text typed into the "other" line. The runner feeds
+/// it back to the model as the tool result.
+#[tauri::command]
+pub fn chat_question_answer(
+    state: State<'_, ChatState>,
+    id: String,
+    answer: String,
+) -> Result<(), String> {
+    let entry = state
+        .approvals
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .remove(&id);
+    match entry {
+        Some(runner::Parked::Question { tx }) => {
+            let _ = tx.send(answer);
+            Ok(())
+        }
+        Some(runner::Parked::Command { .. }) => Err("that id parks a command approval".to_string()),
+        None => Err("no such pending question (already answered or timed out)".to_string()),
     }
 }
 

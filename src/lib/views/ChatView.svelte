@@ -357,6 +357,26 @@ $effect(() => {
 	if (s !== null && s !== seenStream) toolsExpanded = false;
 	seenStream = s;
 });
+/** "Other…" line of the decision question card; a NEW question starts with
+ *  the line closed and empty. */
+let questionOther = $state(false);
+let questionText = $state('');
+let seenQuestionId: string | null = null;
+$effect(() => {
+	const id = chat.activeStream?.question?.id ?? null;
+	if (id !== seenQuestionId) {
+		seenQuestionId = id;
+		questionOther = false;
+		questionText = '';
+	}
+});
+function submitQuestionOther(): void {
+	const text = questionText.trim();
+	if (!text) return;
+	questionText = '';
+	questionOther = false;
+	chat.answerQuestion(text);
+}
 $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
@@ -1062,6 +1082,50 @@ function newChat(): void {
 									</div>
 								</div>
 							{/if}
+							{#if stream.question}
+								{@const question = stream.question}
+								{@const qRemaining = Math.max(
+									0,
+									question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
+								)}
+								<!-- Decision question (ask_user): the turn is parked in
+								     Rust until one of these answers; the options are
+								     buttons and "Other…" opens a free-text line. -->
+								<div class="question-card">
+									<p class="question-text">{question.question}</p>
+									<div class="question-options">
+										{#each question.options as option}
+											<button onclick={() => chat.answerQuestion(option)}>{option}</button>
+										{/each}
+										{#if questionOther}
+											<div class="question-other">
+												<input
+													bind:value={questionText}
+													placeholder={t('chat.questionOtherPlaceholder')}
+													onkeydown={(e) => {
+														if (e.key === 'Enter') submitQuestionOther();
+													}}
+												/>
+												<button
+													onclick={submitQuestionOther}
+													disabled={questionText.trim() === ''}>{t('chat.questionSend')}</button
+												>
+											</div>
+										{:else}
+											<button class="question-other-toggle" onclick={() => (questionOther = true)}>
+												{t('chat.questionOther')}
+											</button>
+										{/if}
+									</div>
+									<p class="approval-countdown">
+										{#if qRemaining > 0}
+											{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
+										{:else}
+											{t('chat.questionTimedOut')}
+										{/if}
+									</p>
+								</div>
+							{/if}
 							{@html renderMarkdown(stream.text)}
 							<span class="cursor">▍</span>
 						</div>
@@ -1701,6 +1765,36 @@ function newChat(): void {
 	}
 	.tool-count {
 		opacity: 0.7;
+	}
+	/* Decision question card (ask_user): options as buttons, "Other…" opens
+	   a free-text line; the countdown reuses the approval card's. */
+	.question-card {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		margin: 6px 0;
+		padding: 8px 12px;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--bg-hover);
+	}
+	.question-text {
+		margin: 0;
+		font-size: 13px;
+	}
+	.question-options {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+	}
+	.question-other {
+		display: flex;
+		gap: 6px;
+		flex: 1 1 100%;
+	}
+	.question-other input {
+		flex: 1;
 	}
 	.tool-line {
 		display: flex;
