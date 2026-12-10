@@ -61,7 +61,7 @@ Settings → Modules.
 
 ## Status
 
-Version 0.30.2 — Phases 0 through 5 complete (skeleton, provider registry &
+Version 0.30.3 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project
