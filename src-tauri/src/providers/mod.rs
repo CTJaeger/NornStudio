@@ -259,6 +259,15 @@ pub enum ActionClass {
     Command,
 }
 
+/// One ask_user option on the wire: the card renders label + an optional
+/// description line; the answer sent back is the label.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// Streamed chat events, forwarded to the frontend over Tauri events.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -306,8 +315,10 @@ pub enum ChatEvent {
     /// in the card like the approval's.
     QuestionRequest {
         id: String,
+        /// Short header topic for the card; None falls back to a generic one.
+        title: Option<String>,
         question: String,
-        options: Vec<String>,
+        options: Vec<QuestionOption>,
         timeout_secs: u64,
     },
     Done {

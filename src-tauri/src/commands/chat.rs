@@ -169,7 +169,9 @@ fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Re
 // `auto_approve` (per-conversation approval mode) skips the approval cards
 // for run_command and write_file when on; it fails CLOSED like the tool flags
 // — absent means ask.
-// Twelve parameters, but each IS one field of the IPC wire contract — grouping
+// `local_tools` carries the Tools page's endpoint list for the system note
+// and the generate_image surface; absent = nothing known.
+// Thirteen parameters, but each IS one field of the IPC wire contract — grouping
 // them would change what the frontend sends.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -187,6 +189,7 @@ pub async fn chat_stream(
     exec_tools: Option<bool>,
     exec_scope: Option<String>,
     auto_approve: Option<bool>,
+    local_tools: Option<Vec<runner::LocalToolEndpoint>>,
 ) -> Result<(), String> {
     let agents = agents.inner().clone();
 
@@ -217,6 +220,7 @@ pub async fn chat_stream(
             exec_scope,
             auto_approve: auto_approve.unwrap_or(false),
             report_finding: false,
+            local_tools,
         },
     )?;
     Ok(())

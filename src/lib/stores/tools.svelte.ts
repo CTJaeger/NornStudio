@@ -419,6 +419,30 @@ class ToolsStore {
 		ui.setStatus(t('tools.useDone').replace('{name}', name), 'ok');
 	}
 
+	/** The endpoint list the chat store rides on every turn (Rust turns it
+	 *  into a system-section note and the generate_image tool): the latest
+	 *  scan results plus registered endpoints the scan missed, deduped by
+	 *  base URL. Empty until the Tools page scans or a registration exists. */
+	modelEndpoints(): { name: string; flavor: string; base_url: string }[] {
+		const out: { name: string; flavor: string; base_url: string }[] = [];
+		const seen = new Set<string>();
+		for (const tool of this.tools) {
+			if (seen.has(tool.base_url)) continue;
+			seen.add(tool.base_url);
+			out.push({
+				name: toolDisplayName(tool.tool),
+				flavor: tool.tool,
+				base_url: tool.base_url
+			});
+		}
+		for (const reg of this.registered) {
+			if (seen.has(reg.baseUrl)) continue;
+			seen.add(reg.baseUrl);
+			out.push({ name: reg.name, flavor: reg.flavor, base_url: reg.baseUrl });
+		}
+		return out;
+	}
+
 	private persistRegistered(): void {
 		if (browser) localStorage.setItem(REGISTERED_KEY, JSON.stringify(this.registered));
 	}

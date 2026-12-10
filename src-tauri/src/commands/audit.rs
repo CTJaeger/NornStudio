@@ -958,6 +958,7 @@ pub async fn audit_start(
                         kind: "review".into(),
                         label: format!("{} (audit)", def.name),
                         report_finding: true,
+                        local_tools: None,
                     },
                 ) {
                     close_stage(

@@ -41,6 +41,7 @@ import {
 	type KeyStatus,
 	type ProbeInfo,
 	type ProviderConfig,
+	type QuestionOption,
 	type ProviderKind,
 	type SkillsReport,
 	type Usage
@@ -51,6 +52,10 @@ import { rules } from './rules.svelte';
 import { settings } from './settings.svelte';
 import { ui } from './ui.svelte';
 import { workspaces } from './workspaces.svelte';
+// Circular with the tools store (it imports chat for "Use"); only the
+// runtime call in send() touches it, so both modules can initialise in any
+// order.
+import { tools } from './tools.svelte';
 
 /** Persisted provider record (identical shape to the Rust ProviderConfig). */
 export type Provider = ProviderConfig;
@@ -580,8 +585,10 @@ export interface ChatStream {
 	 *  or free text, which goes back to the model as the tool result. */
 	question?: {
 		id: string;
+		/** Short header topic; absent falls back to a generic label. */
+		title?: string | null;
 		question: string;
-		options: string[];
+		options: QuestionOption[];
 		requestedAt: number;
 		timeoutSecs: number;
 	};
@@ -641,6 +648,14 @@ class ChatStore {
 	/** Queue depth for the composer badge: the ACTIVE conversation's queue. */
 	get queuedCount(): number {
 		return this.queued.filter((q) => q.conversationId === this.activeId).length;
+	}
+
+	/** The queued messages of the active conversation, in send order — the
+	 *  view renders them as provisional bubbles until the flush sends them. */
+	get queuedForActive(): { text: string; attachments: Attachment[] }[] {
+		return this.queued
+			.filter((q) => q.conversationId === this.activeId)
+			.map((q) => ({ text: q.text, attachments: q.attachments }));
 	}
 
 	/** The active conversation's running stream, or null. */
@@ -1678,6 +1693,7 @@ class ChatStore {
 							// with an option or free text (ask_user).
 							state.question = {
 								id: event.payload.id,
+								title: event.payload.title ?? null,
 								question: event.payload.question,
 								options: event.payload.options,
 								requestedAt: Date.now(),
@@ -1755,7 +1771,11 @@ class ChatStore {
 					// Approval mode (per-conversation opt-in): skips the command and
 					// write cards for this conversation.
 					this.autoApproveOn,
-					conv.id
+					conv.id,
+					// Tools page endpoints: system-section note + generate_image
+					// surface (user report 2026-12-10: the model kept asking
+					// whether ComfyUI was reachable).
+					tools.modelEndpoints()
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second

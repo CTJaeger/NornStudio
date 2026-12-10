@@ -351,6 +351,11 @@ $effect(() => {
 /** Expand toggle of the live tool line; a NEW turn starts collapsed so the
  *  growing log never pushes the view by itself (user ask 2026-12-10). */
 let toolsExpanded = $state(false);
+/** Per settled-message expansion of the compact tool line (keyed by message
+ *  index): finished turns keep the live-line look, the full log stays one
+ *  click away (user report 2026-12-10: the log re-appeared expanded inside
+ *  the answer bubble after the turn ended). */
+let logExpanded = $state<Record<number, boolean>>({});
 let seenStream: object | null = null;
 $effect(() => {
 	const s: object | null = chat.activeStream;
@@ -481,12 +486,12 @@ $effect(() => {
 function send(): void {
 	const text = input;
 	const atts = pending;
-	// The store's busy getter covers BOTH phases of a send (the pre-stream
-	// claim and the running stream): clearing the input while a send is in
-	// flight but not yet streaming would silently lose the message when the
-	// store's guard rejects the second send. An attachment-only turn (no text)
-	// is valid (Phase 1g).
-	if ((!text.trim() && atts.length === 0) || chat.busy) return;
+	// A send while a turn runs is NOT dropped: the store queues it (badge +
+	// provisional bubble) and flushes it when the turn ends. The old UI guard
+	// blocked those sends and the composer hid the send button behind Stop,
+	// so the queue could never fill (user report 2026-12-10). An
+	// attachment-only turn (no text) is valid (Phase 1g).
+	if (!text.trim() && atts.length === 0) return;
 	input = '';
 	pending = [];
 	void chat.send(text, atts);
@@ -886,23 +891,54 @@ function newChat(): void {
 							</p>
 						{/if}
 						{#if msg.tools?.length}
-							<div class="tool-log">
-								{#each msg.tools as tool (tool)}
-									<div class="tool-line">
-										<span class="tool-name">{tool.name}</span>
-										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-										{#if tool.unrun}
-											<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-										{:else if tool.ok === true}
-											<span class="tool-ok">✓</span>
-										{:else if tool.ok === false}
-											<span class="tool-fail" title={tool.detail}>✕</span>
-										{:else}
-											<span class="tool-run">…</span>
-										{/if}
-									</div>
-								{/each}
+							{@const settled = msg.tools[msg.tools.length - 1]}
+							<!-- Settled turns keep the live-line look: one row with
+							     the last call and a count, full log on click. -->
+							<div
+								class="tool-live"
+								role="button"
+								tabindex="0"
+								title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+								onclick={() => (logExpanded[i] = !logExpanded[i])}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										logExpanded[i] = !logExpanded[i];
+									}
+								}}
+							>
+								<span class="tool-name">{settled.name}</span>
+								<span class="tool-arg">{toolTarget(settled.arguments)}</span>
+								{#if settled.unrun}
+									<span class="tool-unrun" title={settled.detail}>{t('chat.toolUnrun')}</span>
+								{:else if settled.ok === true}
+									<span class="tool-ok">✓</span>
+								{:else if settled.ok === false}
+									<span class="tool-fail" title={settled.detail}>✕</span>
+								{:else}
+									<span class="tool-run">…</span>
+								{/if}
+								<span class="tool-count">{msg.tools.length}</span>
 							</div>
+							{#if logExpanded[i]}
+								<div class="tool-log">
+									{#each msg.tools as tool (tool)}
+										<div class="tool-line">
+											<span class="tool-name">{tool.name}</span>
+											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+											{#if tool.unrun}
+												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+											{:else if tool.ok === true}
+												<span class="tool-ok">✓</span>
+											{:else if tool.ok === false}
+												<span class="tool-fail" title={tool.detail}>✕</span>
+											{:else}
+												<span class="tool-run">…</span>
+											{/if}
+										</div>
+									{/each}
+								</div>
+							{/if}
 						{/if}
 						{#if msg.role === 'assistant' || msg.compacted}
 							{@const html = renderMarkdown(msg.content)}
@@ -1092,13 +1128,35 @@ function newChat(): void {
 								     Rust until one of these answers; the options are
 								     buttons and "Other…" opens a free-text line. -->
 								<div class="question-card">
+									<div class="question-head">
+										<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
+										<span class="approval-countdown">
+											{#if qRemaining > 0}
+												{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
+											{:else}
+												{t('chat.questionTimedOut')}
+											{/if}
+										</span>
+									</div>
 									<p class="question-text">{question.question}</p>
 									<div class="question-options">
 										{#each question.options as option}
-											<button onclick={() => chat.answerQuestion(option)}>{option}</button>
+											<button
+												class="question-option"
+												onclick={() => chat.answerQuestion(option.label)}
+											>
+												<span class="question-radio" aria-hidden="true"></span>
+												<span class="question-option-body">
+													<span class="question-option-label">{option.label}</span>
+													{#if option.description}
+														<span class="question-option-desc">{option.description}</span>
+													{/if}
+												</span>
+											</button>
 										{/each}
 										{#if questionOther}
 											<div class="question-other">
+												<span class="question-radio" aria-hidden="true"></span>
 												<input
 													bind:value={questionText}
 													placeholder={t('chat.questionOtherPlaceholder')}
@@ -1112,18 +1170,15 @@ function newChat(): void {
 												>
 											</div>
 										{:else}
-											<button class="question-other-toggle" onclick={() => (questionOther = true)}>
-												{t('chat.questionOther')}
+											<button class="question-option question-other-row" onclick={() => (questionOther = true)}>
+												<span class="question-radio" aria-hidden="true"></span>
+												<span class="question-option-body">
+													<span class="question-option-label">{t('chat.questionOther')}</span>
+												</span>
 											</button>
 										{/if}
 									</div>
-									<p class="approval-countdown">
-										{#if qRemaining > 0}
-											{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
-										{:else}
-											{t('chat.questionTimedOut')}
-										{/if}
-									</p>
+									<p class="question-hint">{t('chat.questionHint')}</p>
 								</div>
 							{/if}
 							{@html renderMarkdown(stream.text)}
@@ -1132,6 +1187,19 @@ function newChat(): void {
 					</div>
 				</div>
 			{/if}
+
+			<!-- Messages typed while a turn runs (user ask 2026-12-10): they
+			     queue in the store and show here as provisional bubbles with
+			     a queued chip; the flush sends them when the turn ends. -->
+			{#each chat.queuedForActive as q, qi (qi)}
+				<div class="msg user queued">
+					<div class="role"><Icon name="user" size={18} /></div>
+					<div class="body">
+						<span class="plain">{q.text}</span>
+						<span class="queued-chip">{t('chat.queuedLabel')}</span>
+					</div>
+				</div>
+			{/each}
 		</div>
 
 		<footer class="composer" class:dragover={dragOver}>
@@ -1374,7 +1442,8 @@ function newChat(): void {
 				{/if}
 				<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
 				     the running stream): a hung status IPC would otherwise leave
-				     the composer with no cancel affordance. -->
+				     the composer with no cancel affordance. Send stays visible
+				     while busy: those sends queue and flush at turn end. -->
 				{#if chat.busy}
 					<button
 						class="danger icon round"
@@ -1384,19 +1453,18 @@ function newChat(): void {
 					>
 						<Icon name="stop" size={13} />
 					</button>
-				{:else}
-					<!-- Icon-only send (the Strato set has a send glyph); the label
-					     stays for screen readers and the tooltip. -->
-					<button
-						class="icon round bare"
-						onclick={send}
-						disabled={!input.trim() && pending.length === 0}
-						title={t('chat.send')}
-						aria-label={t('chat.send')}
-					>
-						<Icon name="send" size={16} />
-					</button>
 				{/if}
+				<!-- Icon-only send (the Strato set has a send glyph); the label
+				     stays for screen readers and the tooltip. -->
+				<button
+					class="icon round bare"
+					onclick={send}
+					disabled={!input.trim() && pending.length === 0}
+					title={chat.busy ? t('chat.queueSend') : t('chat.send')}
+					aria-label={t('chat.send')}
+				>
+					<Icon name="send" size={16} />
+				</button>
 			</div>
 		</footer>
 
@@ -1768,15 +1836,30 @@ function newChat(): void {
 	}
 	/* Decision question card (ask_user): options as buttons, "Other…" opens
 	   a free-text line; the countdown reuses the approval card's. */
+	/* Decision card (ask_user): dialog-style layout — header row with the
+	   topic and the countdown, the question, radio option rows with an
+	   optional description line, free-text row, hint footer. */
 	.question-card {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 10px;
 		margin: 6px 0;
-		padding: 8px 12px;
+		padding: 10px 12px;
 		border: 1px solid var(--border);
 		border-radius: 10px;
 		background: var(--bg-hover);
+	}
+	.question-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+		padding-bottom: 6px;
+		border-bottom: 1px solid var(--border);
+	}
+	.question-title {
+		font-size: 13px;
+		font-weight: 600;
 	}
 	.question-text {
 		margin: 0;
@@ -1784,17 +1867,75 @@ function newChat(): void {
 	}
 	.question-options {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		align-items: center;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.question-option {
+		display: flex;
+		gap: 8px;
+		align-items: flex-start;
+		width: 100%;
+		padding: 6px 8px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--fg);
+		text-align: left;
+		font: inherit;
+		cursor: pointer;
+	}
+	.question-option:hover {
+		background: var(--accent-soft, var(--bg-hover));
+	}
+	.question-radio {
+		flex: 0 0 auto;
+		width: 12px;
+		height: 12px;
+		margin-top: 3px;
+		border: 1px solid var(--border);
+		border-radius: 50%;
+	}
+	.question-option:hover .question-radio {
+		border-color: var(--accent);
+	}
+	.question-option-body {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.question-option-label {
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.question-option-desc {
+		font-size: 12px;
+		color: var(--fg-muted);
 	}
 	.question-other {
 		display: flex;
 		gap: 6px;
-		flex: 1 1 100%;
+		align-items: center;
+		padding: 4px 8px;
 	}
 	.question-other input {
 		flex: 1;
+	}
+	.question-hint {
+		margin: 0;
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	/* Queued mid-turn messages: provisional bubbles with a chip until the
+	   flush sends them. */
+	.queued-chip {
+		margin-left: 8px;
+		padding: 1px 6px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 10px;
+		color: var(--fg-muted);
+		white-space: nowrap;
 	}
 	.tool-line {
 		display: flex;

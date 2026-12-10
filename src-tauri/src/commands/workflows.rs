@@ -378,6 +378,7 @@ pub async fn workflow_start(
             kind: "review".into(),
             label: def.name.into(),
             report_finding: true,
+            local_tools: None,
         },
     )
 }

@@ -261,8 +261,10 @@ export type ChatEvent =
 	| {
 			type: 'question_request';
 			id: string;
+			/** Short header topic; absent falls back to a generic label. */
+			title?: string | null;
 			question: string;
-			options: string[];
+			options: QuestionOption[];
 			timeout_secs: number;
 	  }
 	| { type: 'done'; usage: Usage | null }
@@ -342,6 +344,12 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  for everything not on the "always allow" list.
  *  `execScope` is the conversation id the Rust side keys its "always allow"
  *  argv set by (per-send stream channels would only suppress one turn). */
+/** One ask_user option on the wire: label + optional one-line description. */
+export interface QuestionOption {
+	label: string;
+	description?: string | null;
+}
+
 export function chatStream(
 	channel: string,
 	config: ProviderConfig,
@@ -352,7 +360,8 @@ export function chatStream(
 	webTools: boolean,
 	execTools: boolean,
 	autoApprove: boolean,
-	execScope: string | null
+	execScope: string | null,
+	localTools: { name: string; flavor: string; base_url: string }[] | null = null
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -364,7 +373,8 @@ export function chatStream(
 		webTools,
 		execTools,
 		autoApprove,
-		execScope
+		execScope,
+		localTools
 	});
 }
 

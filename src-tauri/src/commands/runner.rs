@@ -27,11 +27,11 @@ use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig
 use serde_json::json;
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many
-/// rounds ends with whatever text it has (runaway loops burn slots). 32
-/// rounds cover real scaffolding tasks — a project skeleton legitimately
-/// runs dozens of calls; 8 cut those short and forced a manual "continue"
-/// (user report 2026-12-10). The stop note stays the escape hatch.
-pub const MAX_TOOL_ROUNDS: u32 = 32;
+/// rounds ends with whatever text it has (runaway loops burn slots). A big
+/// rename/scaffold turn ran past 32 rounds and hit the bound mid-work (user
+/// report 2026-12-10), so the ceiling moved to 96; the stop note stays the
+/// escape hatch and the governor still caps concurrency.
+pub const MAX_TOOL_ROUNDS: u32 = 96;
 
 /// How often a turn may retry after the model server rejected its tool
 /// call's JSON arguments (malformed or truncated string). Two attempts
@@ -174,6 +174,19 @@ struct ApprovalCtx {
     task_id: String,
 }
 
+/// One local AI tool endpoint the Tools page knows about (a discovered scan
+/// entry or a user registration). The frontend sends the list on every chat
+/// turn; the runner uses it for two things: a system-section note so the
+/// model stops asking whether ComfyUI & friends are reachable, and the
+/// `generate_image` tool surface pointed at the registered ComfyUI base.
+#[derive(serde::Deserialize, Clone)]
+pub struct LocalToolEndpoint {
+    pub name: String,
+    /// Scanner fingerprint / declared flavor: `comfyui`, `llamacpp`, …
+    pub flavor: String,
+    pub base_url: String,
+}
+
 /// Everything one turn needs beyond the provider config and messages. Built
 /// by the IPC front door (chat.rs) or, later, by a workflow runner.
 pub struct TurnRequest {
@@ -197,6 +210,9 @@ pub struct TurnRequest {
     /// Adds the `report_finding` tool and routes its calls into the task's
     /// findings list (Phase 3c review workflows).
     pub report_finding: bool,
+    /// Local tool endpoints (Tools page); drives the system note and the
+    /// `generate_image` surface. Absent/empty = nothing to say.
+    pub local_tools: Option<Vec<LocalToolEndpoint>>,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -226,6 +242,7 @@ pub fn start_turn(
         kind,
         label,
         report_finding,
+        local_tools,
     } = req;
     // Kept for the memory injection further down: both are moved into the
     // task registration below.
@@ -384,8 +401,9 @@ pub fn start_turn(
             } else {
                 None
             };
-            // Rules first, skills after, memory last — one system section for
-            // every provider, delivered through each one's normal placement.
+            // Rules first, skills after, memory after that, the local-tool
+            // note last — one system section for every provider, delivered
+            // through each one's normal placement.
             let mut system_parts: Vec<String> = Vec::new();
             if let Some(rules) = rules_text {
                 system_parts.push(rules);
@@ -395,6 +413,13 @@ pub fn start_turn(
             }
             if let Some(memory) = memory_text {
                 system_parts.push(memory);
+            }
+            // The model keeps asking whether ComfyUI & friends are reachable
+            // (user report 2026-12-10) because nothing ever told it about the
+            // Tools page's discoveries. The note names each endpoint and its
+            // capability so the question never comes up again.
+            if let Some(note) = local_tools_note(local_tools.as_deref()) {
+                system_parts.push(note);
             }
             let system = if system_parts.is_empty() {
                 None
@@ -436,6 +461,14 @@ pub fn start_turn(
                         | providers::ProviderKind::Anthropic
                         | providers::ProviderKind::Gemini
                 );
+            // The generate_image tool only exists when the Tools page knows a
+            // ComfyUI endpoint AND the turn has a tool surface; without either
+            // the model falls back to plain text.
+            let comfy_base = local_tools
+                .as_deref()
+                .and_then(|list| list.iter().find(|e| e.flavor == "comfyui"))
+                .map(|e| e.base_url.clone());
+            let generate_image_on = comfy_base.is_some() && tools_enabled;
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             };
@@ -481,6 +514,9 @@ pub fn start_turn(
                     // park the turn on an option card instead of asking in
                     // plain text and hoping for a follow-up message.
                     specs.push(ask_user_spec());
+                }
+                if generate_image_on {
+                    specs.push(generate_image_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let outcome = match providers::stream_chat(
@@ -662,6 +698,15 @@ pub fn start_turn(
                         .map(|()| "memory note recorded".to_string())
                     } else if call.name == "ask_user" {
                         ask_user(&call.arguments, &channel_for_approval, &approval_ctx, &emit)
+                            .await
+                    } else if generate_image_on && call.name == "generate_image" {
+                        // The endpoint came from the Tools page on THIS turn's
+                        // wire, so the call can only ever hit a base the user
+                        // discovered or registered themselves.
+                        let app_for_gen = app_for_task.clone();
+                        let base = comfy_base.clone().unwrap_or_default();
+                        let arguments = call.arguments.clone();
+                        crate::commands::tools::generate_image(&base, &arguments, &app_for_gen)
                             .await
                     } else if web_tools_on
                         && matches!(call.name.as_str(), "web_search" | "web_fetch")
@@ -965,25 +1010,94 @@ async fn await_approval(
     }
 }
 
+/// The system-section note for the Tools page's endpoint list. Names each
+/// endpoint and its capability so the model never has to ask whether a local
+/// server is reachable; the generate_image tool (when a ComfyUI endpoint is
+/// present) is the only action surface, everything else stays informational.
+fn local_tools_note(endpoints: Option<&[LocalToolEndpoint]>) -> Option<String> {
+    let endpoints = endpoints?;
+    if endpoints.is_empty() {
+        return None;
+    }
+    let lines = endpoints
+        .iter()
+        .map(|e| {
+            let capability = match e.flavor.as_str() {
+                "comfyui" | "a1111" => "image generation",
+                "imagination" => "video generation",
+                _ => "text / chat models",
+            };
+            format!("- {} at {} ({capability})", e.name, e.base_url)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!(
+        "Local AI tools connected on this machine (the desktop reaches them \
+         directly, no proxy needed):\n{lines}"
+    ))
+}
+
+/// The generate_image tool spec: one-shot text-to-image against the
+/// registered ComfyUI endpoint. The model never sees the server's workflow
+/// internals — the tool owns the graph, the polling and the local save.
+fn generate_image_spec() -> ToolSpec {
+    ToolSpec {
+        name: "generate_image".to_string(),
+        description: "Generate an image with the ComfyUI server connected on this \
+                      machine (local network, no internet needed). Returns the local \
+                      path of the saved image. Use for icons, concept art or any \
+                      picture the task needs; the server renders with its installed \
+                      checkpoint."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string", "description": "What the image should show" },
+                "negative_prompt": { "type": "string", "description": "What to keep out of the image" },
+                "model": { "type": "string", "description": "Checkpoint name; default is the server's first" },
+                "width": { "type": "integer", "description": "Pixels, 256-2048; default 1024" },
+                "height": { "type": "integer", "description": "Pixels, 256-2048; default 1024" },
+                "steps": { "type": "integer", "description": "Sampling steps, 1-100; default 20" }
+            },
+            "required": ["prompt"]
+        }),
+    }
+}
+
 /// The ask_user tool spec: decision questions as option cards instead of
 /// plain-text questions the user has to answer in a follow-up message.
+/// The card mirrors a decision-dialog layout (title, question, radio rows
+/// with one-line descriptions, free-text line), so the spec asks for the
+/// pieces the card renders.
 fn ask_user_spec() -> ToolSpec {
     ToolSpec {
         name: "ask_user".to_string(),
         description: "Ask the user a decision question and wait for the answer. Use it \
                       whenever you are unsure which of several approaches, names or \
                       values the user wants, instead of guessing or asking in plain \
-                      text. Give two to four short, concrete options; the user can pick \
-                      one or type their own answer."
+                      text. Give two to four options; each option is a short label plus \
+                      an optional one-line description. The user can pick one or type \
+                      their own answer."
             .to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Short card header topic, two to five words"
+                },
                 "question": { "type": "string", "description": "The question, one sentence" },
                 "options": {
                     "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Two to four short concrete options"
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "description": "Short concrete option" },
+                            "description": { "type": "string", "description": "One line explaining the option" }
+                        },
+                        "required": ["label"]
+                    },
+                    "description": "Two to four options"
                 }
             },
             "required": ["question", "options"]
@@ -992,9 +1106,18 @@ fn ask_user_spec() -> ToolSpec {
 }
 
 #[derive(serde::Deserialize)]
+struct AskUserOption {
+    label: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
 struct AskUserArgs {
+    #[serde(default)]
+    title: Option<String>,
     question: String,
-    options: Vec<String>,
+    options: Vec<AskUserOption>,
 }
 
 /// One ask_user call: the turn parks like an approval, the card offers the
@@ -1031,8 +1154,16 @@ async fn ask_user(
     });
     emit(ChatEvent::QuestionRequest {
         id: id.clone(),
+        title: args.title.clone(),
         question: args.question.clone(),
-        options: args.options.clone(),
+        options: args
+            .options
+            .iter()
+            .map(|o| providers::QuestionOption {
+                label: o.label.clone(),
+                description: o.description.clone(),
+            })
+            .collect(),
         timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
     let answer = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {

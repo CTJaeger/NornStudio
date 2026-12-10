@@ -34,8 +34,9 @@
 
 use futures_util::StreamExt;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 /// One discovered server. `tool` is a machine-readable id the frontend maps
 /// to a display name; `capability` decides whether the row offers "Use"
@@ -573,6 +574,255 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Arguments of one generate_image call. Every field except the prompt has
+/// a sane default; the clamps in `generate_image` keep a runaway model from
+/// queueing a 8k-by-8k sample.
+#[derive(serde::Deserialize)]
+struct GenerateImageArgs {
+    prompt: String,
+    #[serde(default)]
+    negative_prompt: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
+    steps: Option<u32>,
+}
+
+/// How long one image may render before the call gives up (local GPU, small
+/// workflow — five minutes is already generous; the model gets the error as
+/// a tool result and can retry with a smaller request).
+const GENERATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Poll interval while the server renders.
+const GENERATE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One generate_image call against a ComfyUI endpoint the Tools page
+/// discovered or registered: queue the fixed text-to-image workflow, poll
+/// the history until the render finishes, download the saved PNG from the
+/// server's output dir and store it under the app config dir. Returns the
+/// local path for the model.
+///
+/// The endpoint base arrives on the turn's wire from the frontend store —
+/// the same trust domain as the provider base URLs; it is only ever used as
+/// an http(s) origin here, and the workflow the server runs is built by us,
+/// never by the model (the model only fills prompt/size/steps).
+pub async fn generate_image(
+    base: &str,
+    arguments: &str,
+    app: &tauri::AppHandle,
+) -> Result<String, String> {
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        return Err(format!("generate_image: unsupported endpoint {base}"));
+    }
+    let args: GenerateImageArgs = serde_json::from_str(arguments).map_err(|e| {
+        format!(
+            "invalid generate_image arguments: {e} — expected a JSON object with \
+             \"prompt\" (string) and optional negative_prompt, model, width, height, steps"
+        )
+    })?;
+    let width = args.width.unwrap_or(1024).clamp(256, 2048);
+    let height = args.height.unwrap_or(1024).clamp(256, 2048);
+    let steps = args.steps.unwrap_or(20).clamp(1, 100);
+    let negative = args.negative_prompt.unwrap_or_default();
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))?;
+
+    // Checkpoint: the model may name one, but only from the server's own
+    // list — a hand-typed name could point the loader outside the checkpoints
+    // folder on the server side.
+    let object_info = get_json(
+        &client,
+        &format!("{base}/object_info/CheckpointLoaderSimple"),
+    )
+    .await
+    .ok_or_else(|| {
+        format!(
+            "generate_image: {base} did not answer /object_info/CheckpointLoaderSimple — \
+             is it a running ComfyUI server?"
+        )
+    })?;
+    let checkpoints: Vec<String> = object_info
+        .get("CheckpointLoaderSimple")
+        .and_then(|n| n.get("input"))
+        .and_then(|i| i.get("required"))
+        .and_then(|r| r.get(0))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if checkpoints.is_empty() {
+        return Err("generate_image: the server has no checkpoints installed".to_string());
+    }
+    let ckpt = match args.model.as_deref() {
+        Some(name) if checkpoints.iter().any(|c| c == name) => name.to_string(),
+        Some(name) => {
+            let known = checkpoints
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "generate_image: unknown checkpoint \"{name}\" — installed: {known}"
+            ));
+        }
+        None => checkpoints[0].clone(),
+    };
+
+    // The fixed text-to-image graph: loader → two prompts → empty latent →
+    // sampler → decode → save. Node ids are stable so the poll can find the
+    // SaveImage output without guessing.
+    let graph = json!({
+        "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": ckpt } },
+        "2": { "class_type": "CLIPTextEncode", "inputs": { "text": args.prompt, "clip": ["1", 1] } },
+        "3": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["1", 1] } },
+        "4": { "class_type": "EmptyLatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+        "5": { "class_type": "KSampler", "inputs": {
+            "seed": now_millis() as i64, "steps": steps, "cfg": 7.0,
+            "sampler_name": "euler", "scheduler": "normal",
+            "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
+            "denoise": 1.0
+        } },
+        "6": { "class_type": "VAEDecode", "inputs": { "samples": ["5", 0], "vae": ["1", 2] } },
+        "7": { "class_type": "SaveImage", "inputs": { "images": ["6", 0], "filename_prefix": "norn" } },
+    });
+    let queued: Value = client
+        .post(format!("{base}/prompt"))
+        .json(&json!({ "prompt": graph, "client_id": format!("norn-{}", now_millis()) }))
+        .send()
+        .await
+        .map_err(|e| format!("generate_image: queueing failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("generate_image: bad queue response: {e}"))?;
+    if let Some(err) = queued.get("error") {
+        return Err(format!(
+            "generate_image: server refused the workflow: {err}"
+        ));
+    }
+    let prompt_id = queued
+        .get("prompt_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "generate_image: queue response carried no prompt_id".to_string())?
+        .to_string();
+
+    // Poll the history until the render reports outputs (or status fails).
+    let deadline = tokio::time::Instant::now() + GENERATE_TIMEOUT;
+    let images: Vec<Value> = loop {
+        let history = get_json(&client, &format!("{base}/history/{prompt_id}")).await;
+        let entry = history.and_then(|h| h.get(&prompt_id).cloned());
+        if let Some(entry) = entry {
+            let completed = entry
+                .get("status")
+                .and_then(|s| s.get("completed"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if completed {
+                break entry
+                    .get("outputs")
+                    .and_then(Value::as_object)
+                    .map(|outs| {
+                        outs.values()
+                            .flat_map(|o| {
+                                o.get("images")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<Value>>()
+                    })
+                    .unwrap_or_default();
+            }
+            if entry
+                .get("status")
+                .and_then(|s| s.get("status_str"))
+                .and_then(Value::as_str)
+                == Some("error")
+            {
+                return Err("generate_image: the server reported a render error".to_string());
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("generate_image: the render did not finish in time".to_string());
+        }
+        tokio::time::sleep(GENERATE_POLL).await;
+    };
+    let first = images
+        .first()
+        .ok_or_else(|| "generate_image: the finished render carried no image".to_string())?;
+    let filename = first
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("image.png");
+    let subfolder = first.get("subfolder").and_then(Value::as_str).unwrap_or("");
+    let kind = first
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("output");
+
+    // Download from the server's output dir; the file name is reduced to its
+    // last component so a crafted server response cannot steer the write
+    // outside the config dir.
+    let download = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))?;
+    let bytes = download
+        .get(format!("{base}/view"))
+        .query(&[
+            ("filename", filename),
+            ("subfolder", subfolder),
+            ("type", kind),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("generate_image: download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("generate_image: download failed: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("generate_image: download failed: {e}"))?;
+    let safe_name = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("image.png");
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("config dir unavailable: {e}"))?
+        .join("generated");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create output dir: {e}"))?;
+    let path = dir.join(format!("{}-{}", now_millis(), safe_name));
+    std::fs::write(&path, &bytes).map_err(|e| format!("cannot write image: {e}"))?;
+    log::info!(
+        "generate_image: saved {} ({}x{}, {ckpt})",
+        path.display(),
+        width,
+        height
+    );
+    Ok(format!(
+        "image saved to {} ({}x{}, checkpoint {ckpt})",
+        path.display(),
+        width,
+        height
+    ))
 }
 
 #[cfg(test)]
