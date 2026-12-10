@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.6] - 2026-12-10
+
+### Added
+
+- **Project-local `.norn/` scratch dir** — agent working files (plans,
+  probes, workflow JSON, notes) no longer scatter at the project root:
+  `write_file` redirects `.agent-*` writes that sit directly at the
+  workspace root into `<project>/.norn/` (`.gitignore` entry appended
+  once), and every turn with an open workspace carries the scratch
+  convention in its system section.
+
 ### Fixed
 
 - Reading the history while a task runs no longer snaps the view back to
