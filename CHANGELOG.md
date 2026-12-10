@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.15] - 2026-12-10
+
+### Changed
+
+- **The persistent log keeps the turn lifecycle** — the file sink now records
+  the app's own crate at info+ while the console stays at warn, so a turn
+  that ends midway is diagnosable from the log alone (`turn ends: model
+  answered without tool calls`, `turn done after N tool round(s)`, the
+  round-limit auto-continue notice). The console filter and `RUST_LOG`
+  behaviour are unchanged.
+
 ## [0.30.14] - 2026-12-10
 
 ### Changed

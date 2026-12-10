@@ -653,7 +653,10 @@ pub fn start_turn(
                 usage = outcome.usage;
                 if outcome.tool_calls.is_empty() {
                     // The model answered in plain text: the turn ends here.
-                    log::debug!("turn ends: model answered without tool calls");
+                    // Info, not debug: this is THE line that says a turn ended
+                    // on its own mid-work, and the persistent file keeps our
+                    // crate's info lines even at the warn console filter.
+                    log::info!("turn ends: model answered without tool calls");
                     break;
                 }
                 if !tools_enabled {

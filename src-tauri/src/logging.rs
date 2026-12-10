@@ -83,9 +83,25 @@ fn format_line(level: Level, target: &str, message: &str, file: &str, line: u32)
     )
 }
 
+/// The file sink keeps our own crate's turn lifecycle at info+ even while the
+/// console stays at warn: a turn that ends midway must be diagnosable from
+/// the file alone (user report 2026-12-10 — the warn-only file showed the
+/// failing commands but not why the turn ended).
+fn file_level(target: &str, level: Level) -> bool {
+    if !target.starts_with("norn_studio_lib") {
+        return false;
+    }
+    // Explicit list, not an ordering comparison: the log crate declares
+    // Level severity-DOWN (Error=1, Warn, Info, Debug, Trace), so a numeric
+    // `>=` reads severity inverted (Warn >= Info is false). The test
+    // file_level_covers_our_crate_at_info_and_above pins this.
+    matches!(level, Level::Info | Level::Warn | Level::Error)
+}
+
 /// Console logger plus an append-only file: the inner env_logger keeps the
 /// familiar filter and the stderr formatting, the file gets the compact line
-/// above. Both write the same events; the file only when file mode is on.
+/// above. The file mirrors the console and adds our crate's info lines; it
+/// only exists when file mode is on.
 struct DualLogger {
     inner: env_logger::Logger,
     file: Option<Mutex<File>>,
@@ -94,6 +110,7 @@ struct DualLogger {
 impl Log for DualLogger {
     fn enabled(&self, metadata: &Metadata) -> bool {
         self.inner.enabled(metadata)
+            || (self.file.is_some() && file_level(metadata.target(), metadata.level()))
     }
 
     fn flush(&self) {
@@ -106,10 +123,15 @@ impl Log for DualLogger {
     }
 
     fn log(&self, record: &Record) {
-        if !self.enabled(record.metadata()) {
+        let console = self.inner.enabled(record.metadata());
+        let file_wanted =
+            self.file.is_some() && (console || file_level(record.target(), record.level()));
+        if !console && !file_wanted {
             return;
         }
-        self.inner.log(record);
+        if console {
+            self.inner.log(record);
+        }
         // A broken log file must never take the app down, and a write error
         // must not recurse into the logger.
         let Some(file) = &self.file else { return };
@@ -212,6 +234,17 @@ mod tests {
         );
         assert!(line.ends_with("WARN norn_studio::commands::runner: it broke (runner.rs:603)"));
         assert!(line.starts_with(&timestamp()[..4]));
+    }
+
+    #[test]
+    fn file_level_covers_our_crate_at_info_and_above() {
+        assert!(file_level("norn_studio_lib::commands::runner", Level::Info));
+        assert!(file_level("norn_studio_lib", Level::Warn));
+        assert!(!file_level(
+            "norn_studio_lib::commands::runner",
+            Level::Debug
+        ));
+        assert!(!file_level("reqwest::client", Level::Info));
     }
 
     #[test]
