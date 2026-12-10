@@ -34,8 +34,24 @@ Settings → Modules.
   for your explicit approval in a card before it runs.
 - **Skills** — Markdown skill documents from registered sources, delivered to
   any model and invocable in chat with `/name`.
-- **Rules** — global, project and provider instruction files injected into
-  every turn, with a per-scope toggle in the chat strip.
+- **Rules** — three instruction scopes injected into every turn: the global
+  agent rules at `~/.agents/AGENTS.md`, the open project's `AGENTS.md` /
+  `NORN.md`, and per-provider instructions. The Rules page lists every
+  source with its size and read state, opens or creates the files, and the
+  chat strip carries the per-scope toggles.
+- **Agents & audits** — a follow view with the live task tree (conversation →
+  task → tool steps, per-task stop), specialist review workflows, and a
+  stack-aware audit pipeline: detected toolchains become fixed-argv stages
+  whose findings open in the editor at the line.
+- **Checkpoints & memory** — up to ten rewind snapshots per conversation
+  (taken before every auto-compaction), and an optional per-conversation
+  memory doc injected into turns after rules and skills.
+- **Project workspaces** — register folders as projects; each keeps its own
+  chats, tabs, default provider/model and last view. Chat tabs stream in
+  parallel, reorder by drag, and close with middle-click.
+- **Code editor** — CodeMirror 6 with syntax highlighting for JS/TS, Rust,
+  Python, Markdown, YAML, CSS, HTML/XML, SQL, C/C++ and shell scripts in
+  both themes, plus save, wrap and open-at-line.
 - **Source control** — a GitHub-style SCM pane (stage/unstage, commit,
   diff viewer, branch switcher, pull/push) and a Repository page: the commit
   graph with lanes and merge curves, plus the origin repo's open pull
@@ -44,12 +60,13 @@ Settings → Modules.
 
 ## Status
 
-Version 0.16.0 — Phases 0 through 2f complete (skeleton, provider registry &
+Version 0.29.0 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
-source control, GitHub integration, commit graph and a specialist security
-review of every git/credential path), plus the full specialist-review
-follow-up batches. Agent workflows are next; see [ROADMAP.md](ROADMAP.md)
-for the plan and progress.
+source control, GitHub integration, commit graph, the agent follow view with
+its audit pipeline, conversation checkpoints and memory docs, project
+workspaces with parallel chat turns, and the Rules page over the shared
+global rules file), plus the full specialist-review follow-up batches. See
+[ROADMAP.md](ROADMAP.md) for the plan and progress.
 
 ## Development
 
