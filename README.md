@@ -23,8 +23,11 @@ Settings → Modules.
   write files through a tool loop; every change shows up live in the explorer
   tree. Writes are guarded against clobbering external edits.
 - **Local AI tools discovery** — scans the machine (and registered hosts) for
-  Ollama, llama.cpp, LM Studio and Imagination Studio endpoints, probes their
-  capabilities, and registers them as providers in one click.
+  Ollama, llama.cpp, LM Studio, ComfyUI and Imagination Studio endpoints,
+  probes their capabilities, registers text servers as providers in one
+  click, and tells every chat turn which endpoints are connected — including
+  a `generate_image` tool that renders images on the connected ComfyUI
+  server and returns the saved file's path.
 - **Web access** — `web_search` and `web_fetch` tools behind a strict
   outbound guard: http/https only, no embedded credentials, every DNS answer
   checked against loopback/private/link-local/metadata/reserved space, the
@@ -32,7 +35,13 @@ Settings → Modules.
   Citation chips under answers open through the same guard.
 - **Command tooling** — the model can propose shell commands; each one waits
   for your explicit approval in a card before it runs, or a per-conversation
-  "auto-approve" toggle skips the cards (file writes always still ask).
+  "auto-approve" toggle skips the cards (it covers file writes too; without
+  it, writes ask).
+- **Decision cards & mid-turn queue** — the model can park a turn on an
+  option card (`ask_user`: topic, radio options with one-line descriptions,
+  free-text line), and messages typed while a turn runs queue up (badge +
+  provisional bubbles) and go out when the turn ends. During a turn the
+  latest tool call stays visible as one line, full log one click away.
 - **Skills** — Markdown skill documents from registered sources, delivered to
   any model and invocable in chat with `/name`.
 - **Rules** — three instruction scopes injected into every turn: the global
@@ -66,7 +75,9 @@ chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project
 workspaces with parallel chat turns, and the Rules page over the shared
-global rules file), plus the full specialist-review follow-up batches. See
+global rules file), plus the full specialist-review follow-up batches and
+the 0.30.x agent-UX batch (decision cards, mid-turn message queue,
+ComfyUI image generation, raised tool-round ceiling). See
 [ROADMAP.md](ROADMAP.md) for the plan and progress.
 
 ## Development
