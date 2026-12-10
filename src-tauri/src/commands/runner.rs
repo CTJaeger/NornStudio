@@ -33,6 +33,22 @@ use serde_json::json;
 /// (user report 2026-12-10). The stop note stays the escape hatch.
 pub const MAX_TOOL_ROUNDS: u32 = 32;
 
+/// How often a turn may retry after the model server rejected its tool
+/// call's JSON arguments (malformed or truncated string). Two attempts
+/// cover a slip of escaping; a stubborn model fails the turn instead of
+/// burning the whole round budget.
+const MAX_PARSE_RETRIES: u32 = 2;
+
+/// True when the provider failed because the MODEL's tool-call arguments
+/// were not valid JSON (llama.cpp: "Failed to parse tool call arguments
+/// as JSON"). That is the model's mistake, not a dead turn — the runner
+/// feeds it back as a correction note instead of failing (user report
+/// 2026-12-10: a giant write_file blob broke mid-string and killed the
+/// turn with a raw 500 blob).
+fn is_tool_call_parse_error(e: &str) -> bool {
+    e.contains("parse tool call arguments")
+}
+
 /// How long a command approval may sit unanswered before the turn treats it
 /// as denied. Long on purpose: the user may be reading the argv carefully.
 const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -441,6 +457,7 @@ pub fn start_turn(
             // Assigned on every loop iteration before any exit reads it.
             let mut usage;
             let mut rounds = 0u32;
+            let mut parse_retries = 0u32;
             loop {
                 let mut specs = Vec::new();
                 if file_tools_on {
@@ -466,7 +483,7 @@ pub fn start_turn(
                     specs.push(ask_user_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
-                let outcome = providers::stream_chat(
+                let outcome = match providers::stream_chat(
                     &config,
                     api_key.as_deref(),
                     &history,
@@ -474,7 +491,53 @@ pub fn start_turn(
                     specs.as_deref(),
                     &emit,
                 )
-                .await?;
+                .await
+                {
+                    Ok(o) => o,
+                    Err(e) => {
+                        // The server rejected the MODEL's tool-call JSON:
+                        // the model's mistake, not a dead turn. Push a
+                        // correction note and let it re-issue the call,
+                        // bounded by MAX_PARSE_RETRIES; beyond that the
+                        // turn fails with a readable message instead of
+                        // the raw server blob.
+                        if !is_tool_call_parse_error(&e) || parse_retries >= MAX_PARSE_RETRIES {
+                            let message = if is_tool_call_parse_error(&e) {
+                                format!(
+                                    "the model server rejected a tool call twice because its \
+                                     JSON arguments were malformed — send \"continue\" to retry, \
+                                     or ask for large writes in smaller steps ({})",
+                                    short_detail(&e)
+                                )
+                            } else {
+                                e
+                            };
+                            return Err(message);
+                        }
+                        parse_retries += 1;
+                        log::warn!(
+                            "provider rejected a tool call's JSON (retry {}/{}): {e}",
+                            parse_retries,
+                            MAX_PARSE_RETRIES
+                        );
+                        history.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: format!(
+                                "(system note: your previous tool call was rejected — its \
+                                 arguments were not valid JSON. Re-issue it with properly \
+                                 escaped strings: newlines and quotes inside JSON strings \
+                                 must be escaped, and keep any single call's content shorter \
+                                 if it is very long. Original error: {})",
+                                short_detail(&e)
+                            ),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            attachments: None,
+                        });
+                        rounds += 1;
+                        continue;
+                    }
+                };
                 usage = outcome.usage;
                 if outcome.tool_calls.is_empty() {
                     // The model answered in plain text: the turn ends here.
