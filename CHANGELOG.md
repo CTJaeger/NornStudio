@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.4] - 2026-12-10
+
 ### Added
 
 - **Decision question cards** — the model can call a new `ask_user` tool
@@ -16,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project no longer stalls on a plain-text question the user has to
   answer in a follow-up message. A timeout lets the model proceed on its
   own judgment.
+
+### Fixed
+
+- **A rejected tool-call JSON retries instead of killing the turn** — when
+  the model server (llama.cpp) 500s because the model's tool-call arguments
+  are not valid JSON (a giant `write_file` blob broke mid-string in
+  testing), the runner now pushes a correction note into the history and
+  lets the model re-issue the call, up to two retries; beyond that the turn
+  fails with a readable message instead of the raw server blob.
 
 ## [0.30.3] - 2026-12-10
 

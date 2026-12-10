@@ -1,6 +1,6 @@
 [package]
 name = "norn-studio"
-version = "0.30.3"
+version = "0.30.4"
 description = "Norn Studio - a standalone multi-provider AI development environment"
 authors = ["you"]
 edition = "2024"
