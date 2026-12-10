@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.9] - 2026-12-10
+
+### Fixed
+
+- **`generate_image` model lists parse again** — the loader-list parser
+  indexed ComfyUI's `input.required` map with `[0]`, which always yields
+  nothing, so every server answered "no checkpoints installed" even while
+  listing models (broken since the tool shipped in 0.30.5). The parse is
+  now keyed by each loader's real input name and pinned by a fixture test
+  from the live `/object_info` shape; a failed fetch now also names itself
+  in the error instead of blaming the server.
+
 ## [0.30.8] - 2026-12-10
 
 ### Added
