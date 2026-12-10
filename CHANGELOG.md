@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Tool activity during a run is one plain-text line** — the live turn
+  shows its latest tool call (name, target, status, step count) OUTSIDE the
+  chat bubble instead of a growing log inside it; clicking the line expands
+  or collapses the turn's full log, and a new turn starts collapsed. The
+  scroll pin follows tool activity, so the view tracks the running command
+  instead of waiting for the next text line.
+- **The tool loop's round limit rose from 8 to 32** — a project skeleton
+  legitimately needs dozens of calls; 8 rounds cut real work short and
+  forced a manual "continue". The stop note stays the escape hatch.
+
 ## [0.30.2] - 2026-12-10
 
 ### Changed

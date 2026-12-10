@@ -26,8 +26,11 @@ use crate::commands::workflows;
 use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig};
 
 /// Tool-loop bound: a turn that keeps requesting tools after this many
-/// rounds ends with whatever text it has (runaway loops burn slots).
-pub const MAX_TOOL_ROUNDS: u32 = 8;
+/// rounds ends with whatever text it has (runaway loops burn slots). 32
+/// rounds cover real scaffolding tasks — a project skeleton legitimately
+/// runs dozens of calls; 8 cut those short and forced a manual "continue"
+/// (user report 2026-12-10). The stop note stays the escape hatch.
+pub const MAX_TOOL_ROUNDS: u32 = 32;
 
 /// How long a command approval may sit unanswered before the turn treats it
 /// as denied. Long on purpose: the user may be reading the argv carefully.

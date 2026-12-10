@@ -356,6 +356,8 @@ export default {
 	'rules.noInstructions': 'No instructions set',
 	'rules.migrated': 'Global rules moved to ~/.agents/AGENTS.md — the previous file was kept.',
 	'chat.toolUnrun': 'not run',
+	'chat.toolLogShow': 'Show every tool step of this turn',
+	'chat.toolLogHide': 'Hide the full tool log',
 	'chat.stoppedNote': 'The tool loop stopped before the model finished:',
 	'chat.stoppedHint': 'Send "continue" to resume where it stopped.',
 	'chat.approvalCountdown': 'auto-denies in {n}s',

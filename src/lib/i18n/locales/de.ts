@@ -357,6 +357,8 @@ export default {
 	'rules.noInstructions': 'Keine Anweisungen hinterlegt',
 	'rules.migrated': 'Globale Regeln nach ~/.agents/AGENTS.md verschoben — die alte Datei wurde behalten.',
 	'chat.toolUnrun': 'nicht ausgeführt',
+	'chat.toolLogShow': 'Alle Tool-Schritte dieses Laufs anzeigen',
+	'chat.toolLogHide': 'Das vollständige Tool-Protokoll ausblenden',
 	'chat.stoppedNote': 'Die Tool-Schleife wurde beendet, bevor das Modell fertig war:',
 	'chat.stoppedHint': 'Sende „continue“, um an der Stelle weiterzumachen.',
 	'chat.approvalCountdown': 'wird automatisch verweigert in {n}s',

@@ -348,6 +348,15 @@ $effect(() => {
 	const id = setInterval(() => (nowMs = Date.now()), 1000);
 	return () => clearInterval(id);
 });
+/** Expand toggle of the live tool line; a NEW turn starts collapsed so the
+ *  growing log never pushes the view by itself (user ask 2026-12-10). */
+let toolsExpanded = $state(false);
+let seenStream: object | null = null;
+$effect(() => {
+	const s: object | null = chat.activeStream;
+	if (s !== null && s !== seenStream) toolsExpanded = false;
+	seenStream = s;
+});
 $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
@@ -358,6 +367,14 @@ $effect(() => {
 	// the card appears, and the parked turn's Run/Deny buttons stay below the
 	// fold (user report 2026-12-08).
 	const approvalId = chat.activeStream?.approval?.id ?? null;
+	// Tool activity grows the column WITHOUT touching text length or the
+	// message count: without these dependencies the pin never re-runs during
+	// a pure tool phase, and the live line stays below the fold (user report
+	// 2026-12-10). The last call's status flips (… → ✓/✕) track too.
+	const tools = chat.activeStream?.tools ?? [];
+	const toolCount = tools.length;
+	const lastTool = tools[toolCount - 1];
+	const lastStatus = lastTool === undefined ? null : `${lastTool.ok}|${lastTool.unrun === true}`;
 	if (id !== pinnedConvId) {
 		pinnedConvId = id;
 		pendingScroll = id !== null;
@@ -379,6 +396,8 @@ $effect(() => {
 	void messageCount;
 	void streamLen;
 	void approvalId;
+	void toolCount;
+	void lastStatus;
 });
 
 /** Inputs of the last refresh. The refresh effect below transitively tracks
@@ -914,101 +933,138 @@ function newChat(): void {
 				{@const stream = chat.activeStream}
 				<div class="msg assistant">
 					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
-					<div class="body">
-						<!-- Auto-compaction runs as a real model turn; it must be
-						     visible while it streams. -->
-						{#if stream.mode === 'compact'}
-							<p class="compacting">{t('chat.status.compacting')}</p>
-						{/if}
+					<div class="stream-col">
 						{#if stream.tools.length}
-							<div class="tool-log">
-								{#each stream.tools as tool (tool)}
-									<div class="tool-line">
-										<span class="tool-name">{tool.name}</span>
-										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-										{#if tool.unrun}
-											<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-										{:else if tool.ok === true}
-											<span class="tool-ok">✓</span>
-										{:else if tool.ok === false}
-											<span class="tool-fail" title={tool.detail}>✕</span>
-										{:else}
-											<span class="tool-run">…</span>
-										{/if}
-									</div>
-								{/each}
-							</div>
-						{/if}
-						{#if stream.tools.some((tool) => tool.unrun)}
-							<p class="stopped-note">
-								{t('chat.stoppedNote')}
-								<span class="stopped-reason">{stream.tools.find((tool) => tool.unrun)?.detail}</span>
-								{t('chat.stoppedHint')}
-							</p>
-						{/if}
-						{#if stream.approval}
-							{@const approval = stream.approval}
-							{@const remaining = Math.max(
-								0,
-								approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
-							)}
-							<!-- Approval (Phase 1f / 3a): the turn is parked in
-							     Rust until one of these buttons answers. The command
-							     card shows the EXACT argv + cwd — what is approved is
-							     literally what runs; the write card (Phase 3a) shows
-							     the target path inside the workspace. -->
-							<div class="approval-card">
-								<p class="approval-title">
-									{t(
-										stream.approval.class === 'write'
-											? 'chat.approvalTitleWrite'
-											: 'chat.approvalTitle'
-									)}
-								</p>
-								{#if stream.approval.class === 'write'}
-									<div class="approval-argv">
-										<span class="approval-arg">{stream.approval.target}</span>
-									</div>
+							{@const live = stream.tools[stream.tools.length - 1]}
+							<!-- Live tool line (user ask 2026-12-10): plain text
+							     OUTSIDE the bubble — the latest call stays visible
+							     without the growing log pushing the view; clicking
+							     the line expands or collapses the full list.
+							     role=button div: a flex <button> collapses in the
+							     webview. -->
+							<div
+								class="tool-live"
+								role="button"
+								tabindex="0"
+								title={toolsExpanded ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+								onclick={() => (toolsExpanded = !toolsExpanded)}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										toolsExpanded = !toolsExpanded;
+									}
+								}}
+							>
+								<span class="tool-name">{live.name}</span>
+								<span class="tool-arg">{toolTarget(live.arguments)}</span>
+								{#if live.unrun}
+									<span class="tool-unrun" title={live.detail}>{t('chat.toolUnrun')}</span>
+								{:else if live.ok === true}
+									<span class="tool-ok">✓</span>
+								{:else if live.ok === false}
+									<span class="tool-fail" title={live.detail}>✕</span>
 								{:else}
-									<!-- One quoted line per argument: boundaries stay
-								     visible even when an argument contains spaces,
-								     so the card cannot read as a different command. -->
-									<div class="approval-argv">
-										{#each stream.approval.argv as arg}
-											<span class="approval-arg">"{arg}"</span>
-										{/each}
-									</div>
+									<span class="tool-run">…</span>
 								{/if}
-								<p class="approval-cwd">{stream.approval.cwd}</p>
-								<p class="approval-countdown">
-									{#if remaining > 0}
-										{t('chat.approvalCountdown').replace('{n}', String(remaining))}
-									{:else}
-										{t('chat.approvalTimedOut')}
-									{/if}
-								</p>
-								<div class="approval-actions">
-									<button
-										class="approval-run"
-										onclick={() => chat.resolveApproval('allow')}
-										>{t(
-											stream.approval.class === 'write'
-												? 'chat.approvalWrite'
-												: 'chat.approvalRun'
-										)}</button
-									>
-									<button onclick={() => chat.resolveApproval('always')}>
-										{t('chat.approvalAlways')}
-									</button>
-									<button
-										class="approval-deny"
-										onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
-									>
-								</div>
+								<span class="tool-count">{stream.tools.length}</span>
 							</div>
+							{#if toolsExpanded}
+								<div class="tool-log">
+									{#each stream.tools as tool (tool)}
+										<div class="tool-line">
+											<span class="tool-name">{tool.name}</span>
+											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+											{#if tool.unrun}
+												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+											{:else if tool.ok === true}
+												<span class="tool-ok">✓</span>
+											{:else if tool.ok === false}
+												<span class="tool-fail" title={tool.detail}>✕</span>
+											{:else}
+												<span class="tool-run">…</span>
+											{/if}
+										</div>
+									{/each}
+								</div>
+							{/if}
 						{/if}
-						{@html renderMarkdown(stream.text)}
-						<span class="cursor">▍</span>
+						<div class="body">
+							<!-- Auto-compaction runs as a real model turn; it must be
+							     visible while it streams. -->
+							{#if stream.mode === 'compact'}
+								<p class="compacting">{t('chat.status.compacting')}</p>
+							{/if}
+							{#if stream.tools.some((tool) => tool.unrun)}
+								<p class="stopped-note">
+									{t('chat.stoppedNote')}
+									<span class="stopped-reason">{stream.tools.find((tool) => tool.unrun)?.detail}</span>
+									{t('chat.stoppedHint')}
+								</p>
+							{/if}
+							{#if stream.approval}
+								{@const approval = stream.approval}
+								{@const remaining = Math.max(
+									0,
+									approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
+								)}
+								<!-- Approval (Phase 1f / 3a): the turn is parked in
+								     Rust until one of these buttons answers. The command
+								     card shows the EXACT argv + cwd — what is approved is
+								     literally what runs; the write card (Phase 3a) shows
+								     the target path inside the workspace. -->
+								<div class="approval-card">
+									<p class="approval-title">
+										{t(
+											stream.approval.class === 'write'
+												? 'chat.approvalTitleWrite'
+												: 'chat.approvalTitle'
+										)}
+									</p>
+									{#if stream.approval.class === 'write'}
+										<div class="approval-argv">
+											<span class="approval-arg">{stream.approval.target}</span>
+										</div>
+									{:else}
+										<!-- One quoted line per argument: boundaries stay
+									     visible even when an argument contains spaces,
+									     so the card cannot read as a different command. -->
+										<div class="approval-argv">
+											{#each stream.approval.argv as arg}
+												<span class="approval-arg">"{arg}"</span>
+											{/each}
+										</div>
+									{/if}
+									<p class="approval-cwd">{stream.approval.cwd}</p>
+									<p class="approval-countdown">
+										{#if remaining > 0}
+											{t('chat.approvalCountdown').replace('{n}', String(remaining))}
+										{:else}
+											{t('chat.approvalTimedOut')}
+										{/if}
+									</p>
+									<div class="approval-actions">
+										<button
+											class="approval-run"
+											onclick={() => chat.resolveApproval('allow')}
+											>{t(
+												stream.approval.class === 'write'
+													? 'chat.approvalWrite'
+													: 'chat.approvalRun'
+											)}</button
+										>
+										<button onclick={() => chat.resolveApproval('always')}>
+											{t('chat.approvalAlways')}
+										</button>
+										<button
+											class="approval-deny"
+											onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
+										>
+									</div>
+								</div>
+							{/if}
+							{@html renderMarkdown(stream.text)}
+							<span class="cursor">▍</span>
+						</div>
 					</div>
 				</div>
 			{/if}
@@ -1620,6 +1676,31 @@ function newChat(): void {
 		font-family: monospace;
 		font-size: 11px;
 		color: var(--fg-muted);
+	}
+	/* Live tool column (user ask 2026-12-10): the plain-text live line sits
+	   OUTSIDE the bubble; .stream-col keeps line, expanded log and bubble in
+	   one narrow column. */
+	.stream-col {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+		flex: 1;
+	}
+	.tool-live {
+		display: flex;
+		gap: 6px;
+		align-items: baseline;
+		font-family: monospace;
+		font-size: 11px;
+		color: var(--fg-muted);
+		cursor: pointer;
+	}
+	.tool-live:hover {
+		color: var(--fg);
+	}
+	.tool-count {
+		opacity: 0.7;
 	}
 	.tool-line {
 		display: flex;
