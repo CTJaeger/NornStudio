@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.16] - 2026-12-10
+
+### Fixed
+
+- **The running-command hide feature is back** — tool activity collapses to
+  one human-readable line (latest command, count, status) outside the bubble;
+  clicking expands the full log in the monospace command font. Same layout in
+  the live turn and in persisted history, and the flat transcript's command
+  rows are monospace again.
+- **Build commands no longer die at 30 s** — the wall-clock kill bound was
+  uniform; `cargo build`/`cargo test` were killed mid-compile (twice in one
+  session) until the model gave up. Compilers, test runners and package
+  installs now get 10 minutes; everything else keeps the 30 s bound, and dev
+  servers stay on it too.
+- **Turns stop ending on a crashing tail** — when the model tries to wrap up
+  with a plain-text answer while its tool results are still failing, the turn
+  is held and it is nudged to fix-and-retry (bounded at two nudges per turn,
+  and it may still end by telling the user what it needs). A mid-work stop
+  after crashes no longer happens silently.
+
+### Changed
+
+- **Scratch files stay out of the project root** — root-level writes named
+  `debug*`, `scratch*`, `probe*`, `tmp*` (besides the `.agent-*` prefix) are
+  redirected into `.norn/` like the other working files, and the scratch
+  convention note names debug programs explicitly.
+- **One log file per run** — every app start moves the previous run's log
+  aside as `norn-studio-<timestamp>.log`, so the active file is a clean split
+  per start/version; rotated files are kept, never deleted.
+
 ## [0.30.15] - 2026-12-10
 
 ### Changed
