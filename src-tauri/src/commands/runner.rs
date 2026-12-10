@@ -446,26 +446,30 @@ pub fn start_turn(
                 .await?;
                 usage = outcome.usage;
                 if outcome.tool_calls.is_empty() {
+                    // The model answered in plain text: the turn ends here.
+                    log::debug!("turn ends: model answered without tool calls");
                     break;
                 }
                 if !tools_enabled || rounds >= MAX_TOOL_ROUNDS {
                     // The turn ends with calls still unrun: announce each one
-                    // AND close it as failed, so the bubble shows what the
-                    // model asked for instead of a silent freeze.
+                    // as ToolUnrun — not as a failed result — so the bubble
+                    // shows what the model asked for AND that it never ran,
+                    // instead of a silent freeze or a false failure.
                     let detail = if tools_enabled {
                         format!("the tool loop stopped: round limit of {MAX_TOOL_ROUNDS} reached")
                     } else {
                         "the tool loop is off for this turn".to_string()
                     };
+                    log::warn!("turn ends: {detail}");
                     for call in &outcome.tool_calls {
                         emit(ChatEvent::ToolCall {
                             name: call.name.clone(),
                             arguments: call.arguments.clone(),
                         });
-                        emit(ChatEvent::ToolResult {
+                        emit(ChatEvent::ToolUnrun {
                             name: call.name.clone(),
-                            ok: false,
-                            detail: detail.clone(),
+                            arguments: call.arguments.clone(),
+                            reason: detail.clone(),
                         });
                         // The follow view must show the same tool list the
                         // bubble does: unrun calls land in the log, closed
@@ -483,6 +487,7 @@ pub fn start_turn(
                     break;
                 }
                 rounds += 1;
+                log::debug!("tool round {rounds}: {} call(s)", outcome.tool_calls.len());
                 history.push(ChatMessage {
                     role: "assistant".to_string(),
                     content: String::new(),
@@ -491,6 +496,7 @@ pub fn start_turn(
                     attachments: None,
                 });
                 for call in &outcome.tool_calls {
+                    log::debug!("tool call {} {}", call.name, call.arguments);
                     emit(ChatEvent::ToolCall {
                         name: call.name.clone(),
                         arguments: call.arguments.clone(),
@@ -607,6 +613,13 @@ pub fn start_turn(
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),
                     };
+                    // The full error, not the shortened bubble text: a failed
+                    // tool is the one thing a debug log must not truncate.
+                    if let Err(e) = &result {
+                        log::warn!("tool {} failed: {e}", call.name);
+                    } else {
+                        log::debug!("tool {} ok", call.name);
+                    }
                     agents.update(&app_for_task, &channel_for_approval, |t| {
                         if let Some(tool) = t
                             .tools
@@ -651,6 +664,7 @@ pub fn start_turn(
                     }
                 }
             });
+            log::info!("turn done after {rounds} tool round(s)");
             emit(ChatEvent::Done { usage });
             Ok(())
         }
@@ -665,6 +679,7 @@ pub fn start_turn(
                     t.detail = short_detail(&message);
                 }
             });
+            log::warn!("turn failed: {message}");
             let _ = app_for_task.emit(&emit_channel, &ChatEvent::Failed { message });
         }
         // Remove our own handle so the map does not grow one entry per turn;
@@ -788,15 +803,29 @@ async fn await_approval(
     emit(ChatEvent::ApprovalRequest {
         id: id.clone(),
         class,
-        target,
+        target: target.clone(),
         argv: argv.clone(),
         cwd: cwd.display().to_string(),
+        timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
     let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
         Ok(Ok(d)) => d,
-        // Timed out, or the turn was cancelled (sender dropped): deny.
-        _ => ApprovalDecision::Deny,
+        // Timed out, or the turn was cancelled (sender dropped): deny. The
+        // two are logged apart: a silent five-minute stall and a cancel read
+        // the same in the UI otherwise.
+        Err(_) => {
+            log::warn!(
+                "approval {id} for {target} timed out after {}s — denied",
+                APPROVAL_TIMEOUT.as_secs()
+            );
+            ApprovalDecision::Deny
+        }
+        Ok(Err(_)) => {
+            log::warn!("approval {id} for {target}: sender dropped (turn cancelled?) — denied");
+            ApprovalDecision::Deny
+        }
     };
+    log::debug!("approval {id} for {target}: {decision:?}");
     if let Ok(mut map) = ctx.approvals.lock() {
         map.remove(&id);
     }

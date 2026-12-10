@@ -339,6 +339,15 @@ let pinnedConvId: string | null = null;
 /** A conversation switch waits for the first real scroll: the list may not
  *  be rendered or laid out yet in the run that notices the switch. */
 let pendingScroll = false;
+/** Ticks once a second while an approval card is pending: the card's
+ *  countdown derives from this, not from a per-card timer. */
+let nowMs = $state(Date.now());
+$effect(() => {
+	const approval = chat.activeStream?.approval;
+	if (approval === undefined) return;
+	const id = setInterval(() => (nowMs = Date.now()), 1000);
+	return () => clearInterval(id);
+});
 $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
@@ -830,13 +839,22 @@ function newChat(): void {
 								{/each}
 							</div>
 						{/if}
+						{#if msg.tools?.some((tool) => tool.unrun)}
+							<p class="stopped-note">
+								{t('chat.stoppedNote')}
+								<span class="stopped-reason">{msg.tools.find((tool) => tool.unrun)?.detail}</span>
+								{t('chat.stoppedHint')}
+							</p>
+						{/if}
 						{#if msg.tools?.length}
 							<div class="tool-log">
 								{#each msg.tools as tool (tool)}
 									<div class="tool-line">
 										<span class="tool-name">{tool.name}</span>
 										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-										{#if tool.ok === true}
+										{#if tool.unrun}
+											<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+										{:else if tool.ok === true}
 											<span class="tool-ok">✓</span>
 										{:else if tool.ok === false}
 											<span class="tool-fail" title={tool.detail}>✕</span>
@@ -908,7 +926,9 @@ function newChat(): void {
 									<div class="tool-line">
 										<span class="tool-name">{tool.name}</span>
 										<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-										{#if tool.ok === true}
+										{#if tool.unrun}
+											<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+										{:else if tool.ok === true}
 											<span class="tool-ok">✓</span>
 										{:else if tool.ok === false}
 											<span class="tool-fail" title={tool.detail}>✕</span>
@@ -919,7 +939,19 @@ function newChat(): void {
 								{/each}
 							</div>
 						{/if}
+						{#if stream.tools.some((tool) => tool.unrun)}
+							<p class="stopped-note">
+								{t('chat.stoppedNote')}
+								<span class="stopped-reason">{stream.tools.find((tool) => tool.unrun)?.detail}</span>
+								{t('chat.stoppedHint')}
+							</p>
+						{/if}
 						{#if stream.approval}
+							{@const approval = stream.approval}
+							{@const remaining = Math.max(
+								0,
+								approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
+							)}
 							<!-- Approval (Phase 1f / 3a): the turn is parked in
 							     Rust until one of these buttons answers. The command
 							     card shows the EXACT argv + cwd — what is approved is
@@ -948,6 +980,13 @@ function newChat(): void {
 									</div>
 								{/if}
 								<p class="approval-cwd">{stream.approval.cwd}</p>
+								<p class="approval-countdown">
+									{#if remaining > 0}
+										{t('chat.approvalCountdown').replace('{n}', String(remaining))}
+									{:else}
+										{t('chat.approvalTimedOut')}
+									{/if}
+								</p>
 								<div class="approval-actions">
 									<button
 										class="approval-run"
@@ -1590,6 +1629,21 @@ function newChat(): void {
 	.tool-fail {
 		color: var(--fg-error);
 	}
+	/* A call the tool loop never ran (round limit): muted, never the red of
+	   a real failure — the stopped-note above carries the reason. */
+	.tool-unrun {
+		color: var(--fg-muted);
+		font-size: 11px;
+		white-space: nowrap;
+	}
+	.stopped-note {
+		margin: 6px 0;
+		font-size: 12px;
+		color: #e8b34b;
+	}
+	.stopped-reason {
+		color: var(--fg-muted);
+	}
 	/* Command approval card (Phase 1f): prominent, monospace argv, the
 	   buttons are the only way the parked turn resumes. */
 	.approval-card {
@@ -1627,6 +1681,14 @@ function newChat(): void {
 		color: var(--fg-muted);
 		font-family: monospace;
 		overflow-wrap: anywhere;
+	}
+	/* Countdown so a parked card is visibly waiting on the user: the backend
+	   denies silently after timeout_secs; the card says so out loud. */
+	.approval-countdown {
+		margin: 0;
+		font-size: 11px;
+		color: #e8b34b;
+		font-family: monospace;
 	}
 	.approval-actions {
 		display: flex;

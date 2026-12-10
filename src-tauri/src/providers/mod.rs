@@ -277,6 +277,14 @@ pub enum ChatEvent {
         ok: bool,
         detail: String,
     },
+    /// The model requested the tool but it never ran: the tool loop ended
+    /// (round limit, tools off). Kept apart from `ToolResult` so an unrun
+    /// call never reads as a failed command in the bubble's log.
+    ToolUnrun {
+        name: String,
+        arguments: String,
+        reason: String,
+    },
     /// The model wants to run a command or write a file (Phase 1f / 3a). The
     /// turn PAUSES here: Rust waits for the user's decision, delivered back
     /// through `chat_tool_decision`. `class`+`target` drive the card's label;
@@ -288,6 +296,9 @@ pub enum ChatEvent {
         target: String,
         argv: Vec<String>,
         cwd: String,
+        /// How long the card stays answerable before Rust denies it; the UI
+        /// counts down from this so a stall is visible, not silent.
+        timeout_secs: u64,
     },
     Done {
         usage: Option<Usage>,

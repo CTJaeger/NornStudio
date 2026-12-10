@@ -237,6 +237,9 @@ export type ChatEvent =
 	| { type: 'delta'; text: string }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string }
+	/** The model requested the tool but the tool loop ended before it ran
+	 *  (round limit / tools off): shown as "not run", never as a failure. */
+	| { type: 'tool_unrun'; name: string; arguments: string; reason: string }
 	/** The model wants to run a command or write a file (Phase 1f / 3a); the
 	 *  turn is parked until the user answers through `chatToolDecision`.
 	 *  `class`+`target` drive the card's label; `argv`/`cwd` stay for the
@@ -248,6 +251,9 @@ export type ChatEvent =
 			target: string;
 			argv: string[];
 			cwd: string;
+			/** Seconds the card stays answerable before the backend denies
+			 *  it; the card counts down from this. */
+			timeout_secs: number;
 	  }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };

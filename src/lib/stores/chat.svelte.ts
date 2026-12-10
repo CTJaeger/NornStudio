@@ -137,6 +137,9 @@ export interface ToolActivity {
 	/** Undefined while the tool is still running. */
 	ok?: boolean;
 	detail?: string;
+	/** True when the tool loop ended before this call ran (round limit /
+	 *  tools off): rendered as "not run", never as a failure. */
+	unrun?: boolean;
 }
 
 /** A persisted conversation. */
@@ -560,6 +563,10 @@ export interface ChatStream {
 		target: string;
 		argv: string[];
 		cwd: string;
+		/** Wall-clock ms when the card arrived and how long it stays
+		 *  answerable: the card counts down from this. */
+		requestedAt: number;
+		timeoutSecs: number;
 	};
 }
 
@@ -1593,6 +1600,17 @@ class ChatStore {
 							}
 							break;
 						}
+						case 'tool_unrun':
+							// The loop ended before this call ran: it lands in the
+							// log as "not run" so it never reads as a failed tool.
+							state.tools.push({
+								name: event.payload.name,
+								arguments: event.payload.arguments,
+								ok: false,
+								unrun: true,
+								detail: event.payload.reason
+							});
+							break;
 						case 'approval_request':
 							// The turn is parked in Rust until the user answers;
 							// the card renders from this state (Phase 1f).
@@ -1601,7 +1619,9 @@ class ChatStore {
 								class: event.payload.class,
 								target: event.payload.target,
 								argv: event.payload.argv,
-								cwd: event.payload.cwd
+								cwd: event.payload.cwd,
+								requestedAt: Date.now(),
+								timeoutSecs: event.payload.timeout_secs
 							};
 							break;
 						case 'done': {
