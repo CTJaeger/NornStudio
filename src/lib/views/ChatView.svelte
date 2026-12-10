@@ -382,6 +382,23 @@ function submitQuestionOther(): void {
 	questionOther = false;
 	chat.answerQuestion(text);
 }
+/** True while the reader sits at the bottom of the message list: the pin
+ *  only follows new content while this holds. Scrolling up to read older
+ *  messages releases it and NO amount of streaming yanks the view back
+ *  (user ask 2026-12-10: reading former topics during a running task). */
+let atBottom = $state(true);
+function onMessagesScroll(): void {
+	const el = messagesEl;
+	if (!el) return;
+	atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+/** Back to the bottom after reading history; re-arms the pin. */
+function jumpToLatest(): void {
+	const el = messagesEl;
+	if (!el) return;
+	el.scrollTop = el.scrollHeight;
+	atBottom = true;
+}
 $effect(() => {
 	const conv = chat.active;
 	const id = conv?.id ?? null;
@@ -405,10 +422,10 @@ $effect(() => {
 		pendingScroll = id !== null;
 	}
 	if (!id || !messagesEl) return;
-	const atBottom =
-		messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
-	const streamingHere = chat.streams[id] !== undefined;
-	if ((pendingScroll && messageCount > 0) || atBottom || streamingHere) {
+	// The pin follows ONLY while the reader is at the bottom (or a
+	// conversation switch owes the first scroll): a running stream must not
+	// drag a reader who scrolled up back down.
+	if ((pendingScroll && messageCount > 0) || atBottom) {
 		pendingScroll = false;
 		const el = messagesEl;
 		el.scrollTop = el.scrollHeight;
@@ -494,6 +511,8 @@ function send(): void {
 	if (!text.trim() && atts.length === 0) return;
 	input = '';
 	pending = [];
+	// Own send always lands at the bottom, even if history was being read.
+	pendingScroll = true;
 	void chat.send(text, atts);
 }
 
@@ -825,381 +844,388 @@ function newChat(): void {
 			<button class="primary" onclick={() => (showProviders = true)}>{t('chat.addProvider')}</button>
 		</div>
 	{:else}
-		<div class="messages" bind:this={messagesEl}>
-			{#each chat.active?.messages ?? [] as msg, i (i)}
-				{@const stream = chat.activeStream}
-				{@const streamingSlot = stream !== null && i === stream.assistantIndex && !msg.content && !msg.failed}
-				<!-- Local image references become thumbnail chips on EVERY
-				     message, not just model replies: pasting a path into your
-				     own message is how images enter a conversation. User text
-				     still renders plain. -->
-				{@const images = extractLocalImages(msg.content)}
-				<!-- Citation chips (Phase 1d): http(s) URLs an answer names,
-				     rendered under it. Only settled messages cite — a streaming
-				     slot has no final text yet. -->
-				{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
-				{#if !streamingSlot}
-				<div
-					class="msg"
-					class:user={msg.role === 'user'}
-					class:assistant={msg.role === 'assistant'}
-					class:compacted={msg.compacted}
-					class:superseded={msg.superseded}
-				>
-					<div class="role">
-				<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
-				<!-- Auto-compaction artifact: a model-written summary that
-				     replaced older messages. -->
-				{#if msg.compacted}
-					<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
-				<!-- Which model produced this answer; older messages without a
-				     stamp show none. -->
-				{:else if msg.role === 'assistant' && msg.model}
-					<span class="who" title={msg.model}>{msg.model}</span>
-				{/if}
-				<!-- Superseded messages keep their bubble with a small marker:
-				     readable, but out of the model context. -->
-				{#if msg.superseded}
-					<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
-				{/if}
-			</div>
-					<div class="body">
-						<!-- Sent attachments (Phase 1g): image thumbnails and
-						     file chips. Payload-less placeholders (reloaded from
-						     disk, data stripped) still name themselves. -->
-						{#if msg.attachments?.length}
-							<div class="attach-row sent">
-								<!-- Keyed by name+index: two same-named attachments
-								     (two screenshots are both `screenshot.jpg`) would
-								     collide on the name alone and throw each_key_duplicate. -->
-								{#each msg.attachments as a, i (a.name + '-' + i)}
-									<span class="attach-chip" title={a.name}>
-										{#if a.kind === 'image' && (a.thumb || a.data)}
-											<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
-										{/if}
-										<span class="attach-name">{a.name}</span>
-										<span class="attach-size">{attachmentLabel(a)}</span>
-									</span>
-								{/each}
-							</div>
-						{/if}
-						{#if msg.tools?.some((tool) => tool.unrun)}
-							<p class="stopped-note">
-								{t('chat.stoppedNote')}
-								<span class="stopped-reason">{msg.tools.find((tool) => tool.unrun)?.detail}</span>
-								{t('chat.stoppedHint')}
-							</p>
-						{/if}
-						{#if msg.tools?.length}
-							{@const settled = msg.tools[msg.tools.length - 1]}
-							<!-- Settled turns keep the live-line look: one row with
-							     the last call and a count, full log on click. -->
-							<div
-								class="tool-live"
-								role="button"
-								tabindex="0"
-								title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-								onclick={() => (logExpanded[i] = !logExpanded[i])}
-								onkeydown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										logExpanded[i] = !logExpanded[i];
-									}
-								}}
-							>
-								<span class="tool-name">{settled.name}</span>
-								<span class="tool-arg">{toolTarget(settled.arguments)}</span>
-								{#if settled.unrun}
-									<span class="tool-unrun" title={settled.detail}>{t('chat.toolUnrun')}</span>
-								{:else if settled.ok === true}
-									<span class="tool-ok">✓</span>
-								{:else if settled.ok === false}
-									<span class="tool-fail" title={settled.detail}>✕</span>
-								{:else}
-									<span class="tool-run">…</span>
-								{/if}
-								<span class="tool-count">{msg.tools.length}</span>
-							</div>
-							{#if logExpanded[i]}
-								<div class="tool-log">
-									{#each msg.tools as tool (tool)}
-										<div class="tool-line">
-											<span class="tool-name">{tool.name}</span>
-											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-											{#if tool.unrun}
-												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-											{:else if tool.ok === true}
-												<span class="tool-ok">✓</span>
-											{:else if tool.ok === false}
-												<span class="tool-fail" title={tool.detail}>✕</span>
-											{:else}
-												<span class="tool-run">…</span>
-											{/if}
-										</div>
-									{/each}
-								</div>
-							{/if}
-						{/if}
-						{#if msg.role === 'assistant' || msg.compacted}
-							{@const html = renderMarkdown(msg.content)}
-							{@html html}
-						{:else}
-							<span class="plain">{msg.content}</span>
-						{/if}
-						{#if images.length}
-							<div class="thumbs">
-								{#each images as img}
-									<ImageThumb path={img.path} label={img.label} />
-								{/each}
-							</div>
-						{/if}
-						{#if citations.length}
-							<div class="sources">
-								<span class="sources-label">{t('chat.sources')}</span>
-								{#each citations as url (url)}
-									<button
-										class="source-chip"
-										title={url}
-										onclick={() => openCitation(url)}
-									>
-										{citationHost(url)}
-									</button>
-								{/each}
-							</div>
-						{/if}
-						{#if msg.failed}
-							<p class="failed">
-								{msg.failed === 'cancelled' ? t('chat.cancelled') : `${t('chat.failed')}: ${msg.failed}`}
-							</p>
-						{/if}
-					</div>
+		<div class="messages-wrap">
+			<div class="messages" bind:this={messagesEl} onscroll={onMessagesScroll}>
+				{#each chat.active?.messages ?? [] as msg, i (i)}
+					{@const stream = chat.activeStream}
+					{@const streamingSlot = stream !== null && i === stream.assistantIndex && !msg.content && !msg.failed}
+					<!-- Local image references become thumbnail chips on EVERY
+					     message, not just model replies: pasting a path into your
+					     own message is how images enter a conversation. User text
+					     still renders plain. -->
+					{@const images = extractLocalImages(msg.content)}
+					<!-- Citation chips (Phase 1d): http(s) URLs an answer names,
+					     rendered under it. Only settled messages cite — a streaming
+					     slot has no final text yet. -->
+					{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
+					{#if !streamingSlot}
+					<div
+						class="msg"
+						class:user={msg.role === 'user'}
+						class:assistant={msg.role === 'assistant'}
+						class:compacted={msg.compacted}
+						class:superseded={msg.superseded}
+					>
+						<div class="role">
+					<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
+					<!-- Auto-compaction artifact: a model-written summary that
+					     replaced older messages. -->
+					{#if msg.compacted}
+						<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
+					<!-- Which model produced this answer; older messages without a
+					     stamp show none. -->
+					{:else if msg.role === 'assistant' && msg.model}
+						<span class="who" title={msg.model}>{msg.model}</span>
+					{/if}
+					<!-- Superseded messages keep their bubble with a small marker:
+					     readable, but out of the model context. -->
+					{#if msg.superseded}
+						<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
+					{/if}
 				</div>
-				{/if}
-			{:else}
-				<div class="empty">
-					<p>{t('chat.empty')}</p>
-				</div>
-			{/each}
-
-			<!-- The streaming bubble belongs to ITS conversation only: while a
-			     (compaction) turn runs in the background, another chat's view
-			     must not show its text. 4c: several conversations stream at
-			     once, so the bubble renders the active one's stream. -->
-			{#if chat.activeStream !== null}
-				{@const stream = chat.activeStream}
-				<div class="msg assistant">
-					<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
-					<div class="stream-col">
-						{#if stream.tools.length}
-							{@const live = stream.tools[stream.tools.length - 1]}
-							<!-- Live tool line (user ask 2026-12-10): plain text
-							     OUTSIDE the bubble — the latest call stays visible
-							     without the growing log pushing the view; clicking
-							     the line expands or collapses the full list.
-							     role=button div: a flex <button> collapses in the
-							     webview. -->
-							<div
-								class="tool-live"
-								role="button"
-								tabindex="0"
-								title={toolsExpanded ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-								onclick={() => (toolsExpanded = !toolsExpanded)}
-								onkeydown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										toolsExpanded = !toolsExpanded;
-									}
-								}}
-							>
-								<span class="tool-name">{live.name}</span>
-								<span class="tool-arg">{toolTarget(live.arguments)}</span>
-								{#if live.unrun}
-									<span class="tool-unrun" title={live.detail}>{t('chat.toolUnrun')}</span>
-								{:else if live.ok === true}
-									<span class="tool-ok">✓</span>
-								{:else if live.ok === false}
-									<span class="tool-fail" title={live.detail}>✕</span>
-								{:else}
-									<span class="tool-run">…</span>
-								{/if}
-								<span class="tool-count">{stream.tools.length}</span>
-							</div>
-							{#if toolsExpanded}
-								<div class="tool-log">
-									{#each stream.tools as tool (tool)}
-										<div class="tool-line">
-											<span class="tool-name">{tool.name}</span>
-											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-											{#if tool.unrun}
-												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-											{:else if tool.ok === true}
-												<span class="tool-ok">✓</span>
-											{:else if tool.ok === false}
-												<span class="tool-fail" title={tool.detail}>✕</span>
-											{:else}
-												<span class="tool-run">…</span>
-											{/if}
-										</div>
-									{/each}
-								</div>
-							{/if}
-						{/if}
 						<div class="body">
-							<!-- Auto-compaction runs as a real model turn; it must be
-							     visible while it streams. -->
-							{#if stream.mode === 'compact'}
-								<p class="compacting">{t('chat.status.compacting')}</p>
+							<!-- Sent attachments (Phase 1g): image thumbnails and
+							     file chips. Payload-less placeholders (reloaded from
+							     disk, data stripped) still name themselves. -->
+							{#if msg.attachments?.length}
+								<div class="attach-row sent">
+									<!-- Keyed by name+index: two same-named attachments
+									     (two screenshots are both `screenshot.jpg`) would
+									     collide on the name alone and throw each_key_duplicate. -->
+									{#each msg.attachments as a, i (a.name + '-' + i)}
+										<span class="attach-chip" title={a.name}>
+											{#if a.kind === 'image' && (a.thumb || a.data)}
+												<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+											{/if}
+											<span class="attach-name">{a.name}</span>
+											<span class="attach-size">{attachmentLabel(a)}</span>
+										</span>
+									{/each}
+								</div>
 							{/if}
-							{#if stream.tools.some((tool) => tool.unrun)}
+							{#if msg.tools?.some((tool) => tool.unrun)}
 								<p class="stopped-note">
 									{t('chat.stoppedNote')}
-									<span class="stopped-reason">{stream.tools.find((tool) => tool.unrun)?.detail}</span>
+									<span class="stopped-reason">{msg.tools.find((tool) => tool.unrun)?.detail}</span>
 									{t('chat.stoppedHint')}
 								</p>
 							{/if}
-							{#if stream.approval}
-								{@const approval = stream.approval}
-								{@const remaining = Math.max(
-									0,
-									approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
-								)}
-								<!-- Approval (Phase 1f / 3a): the turn is parked in
-								     Rust until one of these buttons answers. The command
-								     card shows the EXACT argv + cwd — what is approved is
-								     literally what runs; the write card (Phase 3a) shows
-								     the target path inside the workspace. -->
-								<div class="approval-card">
-									<p class="approval-title">
-										{t(
-											stream.approval.class === 'write'
-												? 'chat.approvalTitleWrite'
-												: 'chat.approvalTitle'
-										)}
-									</p>
-									{#if stream.approval.class === 'write'}
-										<div class="approval-argv">
-											<span class="approval-arg">{stream.approval.target}</span>
-										</div>
+							{#if msg.tools?.length}
+								{@const settled = msg.tools[msg.tools.length - 1]}
+								<!-- Settled turns keep the live-line look: one row with
+								     the last call and a count, full log on click. -->
+								<div
+									class="tool-live"
+									role="button"
+									tabindex="0"
+									title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+									onclick={() => (logExpanded[i] = !logExpanded[i])}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											logExpanded[i] = !logExpanded[i];
+										}
+									}}
+								>
+									<span class="tool-name">{settled.name}</span>
+									<span class="tool-arg">{toolTarget(settled.arguments)}</span>
+									{#if settled.unrun}
+										<span class="tool-unrun" title={settled.detail}>{t('chat.toolUnrun')}</span>
+									{:else if settled.ok === true}
+										<span class="tool-ok">✓</span>
+									{:else if settled.ok === false}
+										<span class="tool-fail" title={settled.detail}>✕</span>
 									{:else}
-										<!-- One quoted line per argument: boundaries stay
-									     visible even when an argument contains spaces,
-									     so the card cannot read as a different command. -->
-										<div class="approval-argv">
-											{#each stream.approval.argv as arg}
-												<span class="approval-arg">"{arg}"</span>
-											{/each}
-										</div>
+										<span class="tool-run">…</span>
 									{/if}
-									<p class="approval-cwd">{stream.approval.cwd}</p>
-									<p class="approval-countdown">
-										{#if remaining > 0}
-											{t('chat.approvalCountdown').replace('{n}', String(remaining))}
-										{:else}
-											{t('chat.approvalTimedOut')}
-										{/if}
-									</p>
-									<div class="approval-actions">
-										<button
-											class="approval-run"
-											onclick={() => chat.resolveApproval('allow')}
-											>{t(
-												stream.approval.class === 'write'
-													? 'chat.approvalWrite'
-													: 'chat.approvalRun'
-											)}</button
-										>
-										<button onclick={() => chat.resolveApproval('always')}>
-											{t('chat.approvalAlways')}
-										</button>
-										<button
-											class="approval-deny"
-											onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
-										>
-									</div>
+									<span class="tool-count">{msg.tools.length}</span>
 								</div>
-							{/if}
-							{#if stream.question}
-								{@const question = stream.question}
-								{@const qRemaining = Math.max(
-									0,
-									question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
-								)}
-								<!-- Decision question (ask_user): the turn is parked in
-								     Rust until one of these answers; the options are
-								     buttons and "Other…" opens a free-text line. -->
-								<div class="question-card">
-									<div class="question-head">
-										<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
-										<span class="approval-countdown">
-											{#if qRemaining > 0}
-												{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
-											{:else}
-												{t('chat.questionTimedOut')}
-											{/if}
-										</span>
-									</div>
-									<p class="question-text">{question.question}</p>
-									<div class="question-options">
-										{#each question.options as option}
-											<button
-												class="question-option"
-												onclick={() => chat.answerQuestion(option.label)}
-											>
-												<span class="question-radio" aria-hidden="true"></span>
-												<span class="question-option-body">
-													<span class="question-option-label">{option.label}</span>
-													{#if option.description}
-														<span class="question-option-desc">{option.description}</span>
-													{/if}
-												</span>
-											</button>
-										{/each}
-										{#if questionOther}
-											<div class="question-other">
-												<span class="question-radio" aria-hidden="true"></span>
-												<input
-													bind:value={questionText}
-													placeholder={t('chat.questionOtherPlaceholder')}
-													onkeydown={(e) => {
-														if (e.key === 'Enter') submitQuestionOther();
-													}}
-												/>
-												<button
-													onclick={submitQuestionOther}
-													disabled={questionText.trim() === ''}>{t('chat.questionSend')}</button
-												>
+								{#if logExpanded[i]}
+									<div class="tool-log">
+										{#each msg.tools as tool (tool)}
+											<div class="tool-line">
+												<span class="tool-name">{tool.name}</span>
+												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+												{#if tool.unrun}
+													<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+												{:else if tool.ok === true}
+													<span class="tool-ok">✓</span>
+												{:else if tool.ok === false}
+													<span class="tool-fail" title={tool.detail}>✕</span>
+												{:else}
+													<span class="tool-run">…</span>
+												{/if}
 											</div>
-										{:else}
-											<button class="question-option question-other-row" onclick={() => (questionOther = true)}>
-												<span class="question-radio" aria-hidden="true"></span>
-												<span class="question-option-body">
-													<span class="question-option-label">{t('chat.questionOther')}</span>
-												</span>
-											</button>
-										{/if}
+										{/each}
 									</div>
-									<p class="question-hint">{t('chat.questionHint')}</p>
+								{/if}
+							{/if}
+							{#if msg.role === 'assistant' || msg.compacted}
+								{@const html = renderMarkdown(msg.content)}
+								{@html html}
+							{:else}
+								<span class="plain">{msg.content}</span>
+							{/if}
+							{#if images.length}
+								<div class="thumbs">
+									{#each images as img}
+										<ImageThumb path={img.path} label={img.label} />
+									{/each}
 								</div>
 							{/if}
-							{@html renderMarkdown(stream.text)}
-							<span class="cursor">▍</span>
+							{#if citations.length}
+								<div class="sources">
+									<span class="sources-label">{t('chat.sources')}</span>
+									{#each citations as url (url)}
+										<button
+											class="source-chip"
+											title={url}
+											onclick={() => openCitation(url)}
+										>
+											{citationHost(url)}
+										</button>
+									{/each}
+								</div>
+							{/if}
+							{#if msg.failed}
+								<p class="failed">
+									{msg.failed === 'cancelled' ? t('chat.cancelled') : `${t('chat.failed')}: ${msg.failed}`}
+								</p>
+							{/if}
 						</div>
 					</div>
-				</div>
-			{/if}
-
-			<!-- Messages typed while a turn runs (user ask 2026-12-10): they
-			     queue in the store and show here as provisional bubbles with
-			     a queued chip; the flush sends them when the turn ends. -->
-			{#each chat.queuedForActive as q, qi (qi)}
-				<div class="msg user queued">
-					<div class="role"><Icon name="user" size={18} /></div>
-					<div class="body">
-						<span class="plain">{q.text}</span>
-						<span class="queued-chip">{t('chat.queuedLabel')}</span>
+					{/if}
+				{:else}
+					<div class="empty">
+						<p>{t('chat.empty')}</p>
 					</div>
-				</div>
-			{/each}
+				{/each}
+
+				<!-- The streaming bubble belongs to ITS conversation only: while a
+				     (compaction) turn runs in the background, another chat's view
+				     must not show its text. 4c: several conversations stream at
+				     once, so the bubble renders the active one's stream. -->
+				{#if chat.activeStream !== null}
+					{@const stream = chat.activeStream}
+					<div class="msg assistant">
+						<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
+						<div class="stream-col">
+							{#if stream.tools.length}
+								{@const live = stream.tools[stream.tools.length - 1]}
+								<!-- Live tool line (user ask 2026-12-10): plain text
+								     OUTSIDE the bubble — the latest call stays visible
+								     without the growing log pushing the view; clicking
+								     the line expands or collapses the full list.
+								     role=button div: a flex <button> collapses in the
+								     webview. -->
+								<div
+									class="tool-live"
+									role="button"
+									tabindex="0"
+									title={toolsExpanded ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+									onclick={() => (toolsExpanded = !toolsExpanded)}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											toolsExpanded = !toolsExpanded;
+										}
+									}}
+								>
+									<span class="tool-name">{live.name}</span>
+									<span class="tool-arg">{toolTarget(live.arguments)}</span>
+									{#if live.unrun}
+										<span class="tool-unrun" title={live.detail}>{t('chat.toolUnrun')}</span>
+									{:else if live.ok === true}
+										<span class="tool-ok">✓</span>
+									{:else if live.ok === false}
+										<span class="tool-fail" title={live.detail}>✕</span>
+									{:else}
+										<span class="tool-run">…</span>
+									{/if}
+									<span class="tool-count">{stream.tools.length}</span>
+								</div>
+								{#if toolsExpanded}
+									<div class="tool-log">
+										{#each stream.tools as tool (tool)}
+											<div class="tool-line">
+												<span class="tool-name">{tool.name}</span>
+												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+												{#if tool.unrun}
+													<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+												{:else if tool.ok === true}
+													<span class="tool-ok">✓</span>
+												{:else if tool.ok === false}
+													<span class="tool-fail" title={tool.detail}>✕</span>
+												{:else}
+													<span class="tool-run">…</span>
+												{/if}
+											</div>
+										{/each}
+									</div>
+								{/if}
+							{/if}
+							<div class="body">
+								<!-- Auto-compaction runs as a real model turn; it must be
+								     visible while it streams. -->
+								{#if stream.mode === 'compact'}
+									<p class="compacting">{t('chat.status.compacting')}</p>
+								{/if}
+								{#if stream.tools.some((tool) => tool.unrun)}
+									<p class="stopped-note">
+										{t('chat.stoppedNote')}
+										<span class="stopped-reason">{stream.tools.find((tool) => tool.unrun)?.detail}</span>
+										{t('chat.stoppedHint')}
+									</p>
+								{/if}
+								{#if stream.approval}
+									{@const approval = stream.approval}
+									{@const remaining = Math.max(
+										0,
+										approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
+									)}
+									<!-- Approval (Phase 1f / 3a): the turn is parked in
+									     Rust until one of these buttons answers. The command
+									     card shows the EXACT argv + cwd — what is approved is
+									     literally what runs; the write card (Phase 3a) shows
+									     the target path inside the workspace. -->
+									<div class="approval-card">
+										<p class="approval-title">
+											{t(
+												stream.approval.class === 'write'
+													? 'chat.approvalTitleWrite'
+													: 'chat.approvalTitle'
+											)}
+										</p>
+										{#if stream.approval.class === 'write'}
+											<div class="approval-argv">
+												<span class="approval-arg">{stream.approval.target}</span>
+											</div>
+										{:else}
+											<!-- One quoted line per argument: boundaries stay
+										     visible even when an argument contains spaces,
+										     so the card cannot read as a different command. -->
+											<div class="approval-argv">
+												{#each stream.approval.argv as arg}
+													<span class="approval-arg">"{arg}"</span>
+												{/each}
+											</div>
+										{/if}
+										<p class="approval-cwd">{stream.approval.cwd}</p>
+										<p class="approval-countdown">
+											{#if remaining > 0}
+												{t('chat.approvalCountdown').replace('{n}', String(remaining))}
+											{:else}
+												{t('chat.approvalTimedOut')}
+											{/if}
+										</p>
+										<div class="approval-actions">
+											<button
+												class="approval-run"
+												onclick={() => chat.resolveApproval('allow')}
+												>{t(
+													stream.approval.class === 'write'
+														? 'chat.approvalWrite'
+														: 'chat.approvalRun'
+												)}</button
+											>
+											<button onclick={() => chat.resolveApproval('always')}>
+												{t('chat.approvalAlways')}
+											</button>
+											<button
+												class="approval-deny"
+												onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
+											>
+										</div>
+									</div>
+								{/if}
+								{#if stream.question}
+									{@const question = stream.question}
+									{@const qRemaining = Math.max(
+										0,
+										question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
+									)}
+									<!-- Decision question (ask_user): the turn is parked in
+									     Rust until one of these answers; the options are
+									     buttons and "Other…" opens a free-text line. -->
+									<div class="question-card">
+										<div class="question-head">
+											<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
+											<span class="approval-countdown">
+												{#if qRemaining > 0}
+													{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
+												{:else}
+													{t('chat.questionTimedOut')}
+												{/if}
+											</span>
+										</div>
+										<p class="question-text">{question.question}</p>
+										<div class="question-options">
+											{#each question.options as option}
+												<button
+													class="question-option"
+													onclick={() => chat.answerQuestion(option.label)}
+												>
+													<span class="question-radio" aria-hidden="true"></span>
+													<span class="question-option-body">
+														<span class="question-option-label">{option.label}</span>
+														{#if option.description}
+															<span class="question-option-desc">{option.description}</span>
+														{/if}
+													</span>
+												</button>
+											{/each}
+											{#if questionOther}
+												<div class="question-other">
+													<span class="question-radio" aria-hidden="true"></span>
+													<input
+														bind:value={questionText}
+														placeholder={t('chat.questionOtherPlaceholder')}
+														onkeydown={(e) => {
+															if (e.key === 'Enter') submitQuestionOther();
+														}}
+													/>
+													<button
+														onclick={submitQuestionOther}
+														disabled={questionText.trim() === ''}>{t('chat.questionSend')}</button
+													>
+												</div>
+											{:else}
+												<button class="question-option question-other-row" onclick={() => (questionOther = true)}>
+													<span class="question-radio" aria-hidden="true"></span>
+													<span class="question-option-body">
+														<span class="question-option-label">{t('chat.questionOther')}</span>
+													</span>
+												</button>
+											{/if}
+										</div>
+										<p class="question-hint">{t('chat.questionHint')}</p>
+									</div>
+								{/if}
+								{@html renderMarkdown(stream.text)}
+								<span class="cursor">▍</span>
+							</div>
+						</div>
+					</div>
+				{/if}
+
+				<!-- Messages typed while a turn runs (user ask 2026-12-10): they
+				     queue in the store and show here as provisional bubbles with
+				     a queued chip; the flush sends them when the turn ends. -->
+				{#each chat.queuedForActive as q, qi (qi)}
+					<div class="msg user queued">
+						<div class="role"><Icon name="user" size={18} /></div>
+						<div class="body">
+							<span class="plain">{q.text}</span>
+							<span class="queued-chip">{t('chat.queuedLabel')}</span>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{#if chat.activeStream !== null && !atBottom}
+			<button class="jump-latest" onclick={jumpToLatest} title={t('chat.jumpLatest')}>
+				↓ {t('chat.jumpLatest')}
+			</button>
+		{/if}
 		</div>
 
 		<footer class="composer" class:dragover={dragOver}>
@@ -1704,6 +1730,14 @@ function newChat(): void {
 	   the horizontal padding IS the centering — bubbles stay left/right
 	   aligned inside it. The composer box and status strip sit in a narrower
 	   80% column (separate elements, separate insets). */
+	/* Positions the jump-to-latest button over the scrolling list without
+	   touching the flex chain (.chat → wrap → .messages). */
+	.messages-wrap {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		display: flex;
+	}
 	.messages {
 		flex: 1;
 		overflow-y: auto;
@@ -1712,6 +1746,22 @@ function newChat(): void {
 		flex-direction: column;
 		gap: 10px;
 		min-height: 0;
+	}
+	.jump-latest {
+		position: absolute;
+		right: 18px;
+		bottom: 12px;
+		padding: 5px 12px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--bg-hover);
+		color: var(--fg);
+		font-size: 12px;
+		cursor: pointer;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+	}
+	.jump-latest:hover {
+		border-color: var(--accent);
 	}
 	.msg {
 		display: flex;

@@ -370,6 +370,7 @@ export default {
 	'chat.questionTitle': 'Frage',
 	'chat.questionHint': 'Option wählen, eigene Antwort unten eintippen oder den Countdown abwarten — das Modell fährt nach eigenem Ermessen fort.',
 	'chat.queuedLabel': 'eingereiht',
+	'chat.jumpLatest': 'Zum neuesten springen',
 	'chat.queueSend': 'Diese Nachricht einreihen — sie geht ab, wenn der aktuelle Durchlauf endet',
 	'chat.providerInstructions': 'Anbieter-Anweisungen (optional)',
 	'chat.providerInstructionsHint': 'Stets übermittelte Anweisungen für diesen Anbieter.',

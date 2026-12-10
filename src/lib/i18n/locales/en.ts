@@ -369,6 +369,7 @@ export default {
 	'chat.questionTitle': 'Question',
 	'chat.questionHint': 'Pick an option, write your own below, or let the countdown pass — the model proceeds on its judgment.',
 	'chat.queuedLabel': 'queued',
+	'chat.jumpLatest': 'Jump to latest',
 	'chat.queueSend': 'Queue this message — it sends when the current turn ends',
 	'chat.providerInstructions': 'Provider instructions (optional)',
 	'chat.providerInstructionsHint': 'Standing instructions for this provider, sent with every turn.',

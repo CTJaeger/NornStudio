@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading the history while a task runs no longer snaps the view back to
+  the bottom on every stream event: the pin only follows while you are at
+  the bottom, a "Jump to latest" button appears when you scroll up, and
+  your own send re-pins to the bottom.
+
 ## [0.30.5] - 2026-12-10
 
 ### Added
