@@ -1161,9 +1161,22 @@ function newChat(): void {
 										<p class="question-text">{question.question}</p>
 										<div class="question-options">
 											{#each question.options as option}
-												<button
+												<!-- role=button div, NOT <button>: a flex
+												     <button> mis-measures wrapped flex children
+												     in the webview and the rows overlap
+												     (user report 2026-12-10) — same trap as
+												     the live tool line. -->
+												<div
 													class="question-option"
+													role="button"
+													tabindex="0"
 													onclick={() => chat.answerQuestion(option.label)}
+													onkeydown={(e) => {
+														if (e.key === 'Enter' || e.key === ' ') {
+															e.preventDefault();
+															chat.answerQuestion(option.label);
+														}
+													}}
 												>
 													<span class="question-radio" aria-hidden="true"></span>
 													<span class="question-option-body">
@@ -1172,7 +1185,7 @@ function newChat(): void {
 															<span class="question-option-desc">{option.description}</span>
 														{/if}
 													</span>
-												</button>
+												</div>
 											{/each}
 											{#if questionOther}
 												<div class="question-other">
@@ -1190,12 +1203,23 @@ function newChat(): void {
 													>
 												</div>
 											{:else}
-												<button class="question-option question-other-row" onclick={() => (questionOther = true)}>
+												<div
+													class="question-option question-other-row"
+													role="button"
+													tabindex="0"
+													onclick={() => (questionOther = true)}
+													onkeydown={(e) => {
+														if (e.key === 'Enter' || e.key === ' ') {
+															e.preventDefault();
+															questionOther = true;
+														}
+													}}
+												>
 													<span class="question-radio" aria-hidden="true"></span>
 													<span class="question-option-body">
 														<span class="question-option-label">{t('chat.questionOther')}</span>
 													</span>
-												</button>
+												</div>
 											{/if}
 										</div>
 										<p class="question-hint">{t('chat.questionHint')}</p>
@@ -1954,11 +1978,15 @@ function newChat(): void {
 		gap: 2px;
 		min-width: 0;
 	}
+	/* Block spans: inline spans inside the flex body could flow onto one
+	   line in the webview and overlap the next row. */
 	.question-option-label {
+		display: block;
 		font-size: 13px;
 		font-weight: 600;
 	}
 	.question-option-desc {
+		display: block;
 		font-size: 12px;
 		color: var(--fg-muted);
 	}
