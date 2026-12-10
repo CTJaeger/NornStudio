@@ -171,6 +171,23 @@ fn install_panic_hook(path: PathBuf) {
     }));
 }
 
+/// Move a previous run's log aside so every start writes a clean file: one
+/// file per run/version makes the splits readable (user ask 2026-12-10).
+/// Rotated files are kept, never deleted — persisted data stays. An empty
+/// leftover is just removed.
+fn rotate_previous(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() == 0 {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let stamp = timestamp().replace(':', "-").replace(' ', "T");
+    let rotated = path.with_file_name(format!("norn-studio-{stamp}.log"));
+    let _ = std::fs::rename(path, rotated);
+}
+
 /// Registers the logger: env_logger's console behaviour always, plus the
 /// persistent file when file mode is on.
 pub fn init() {
@@ -178,6 +195,7 @@ pub fn init() {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).build();
     let sink = sink_path();
     let file = sink.as_ref().and_then(|path| {
+        rotate_previous(path);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -245,6 +263,35 @@ mod tests {
             Level::Debug
         ));
         assert!(!file_level("reqwest::client", Level::Info));
+    }
+
+    #[test]
+    fn rotation_moves_the_previous_run_aside() {
+        let dir = std::env::temp_dir().join(format!(
+            "norn-log-rotate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("norn-studio.log");
+        std::fs::write(&path, b"old run\n").unwrap();
+        rotate_previous(&path);
+        assert!(!path.exists(), "the active log must be a clean file");
+        let rotated: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(rotated.len(), 1);
+        assert!(rotated[0].starts_with("norn-studio-") && rotated[0].ends_with(".log"));
+        // An empty leftover is removed, not rotated.
+        std::fs::write(&path, b"").unwrap();
+        rotate_previous(&path);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -176,10 +176,24 @@ fn read_file(args: &Value, root: &Path) -> Result<String, String> {
 
 /// The scratch prefix agent working files carry (plans, probes, workflow
 /// JSON, notes). A write whose target sits DIRECTLY at the workspace root
-/// with this prefix is redirected into `<root>/.norn/` so the project
-/// itself stays clean (user ask 2026-12-10); deeper paths are real project
-/// files and stay put.
+/// with this prefix — or another scratch-looking name (below) — is
+/// redirected into `<root>/.norn/` so the project itself stays clean (user
+/// ask 2026-12-10); deeper paths are real project files and stay put.
 const SCRATCH_PREFIX: &str = ".agent-";
+
+/// True when a root-level file name looks like agent scratch rather than a
+/// project file: the `.agent-` prefix, plus the debug/probe/tmp names a
+/// debugging model keeps writing next to the project (debug3.rs landed at
+/// the root — user report 2026-12-10). Only ever checked for names sitting
+/// DIRECTLY at the workspace root, never for subdirectory files.
+fn looks_like_scratch(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with(SCRATCH_PREFIX)
+        || n.starts_with("debug")
+        || n.starts_with("scratch")
+        || n.starts_with("probe")
+        || n.starts_with("tmp")
+}
 
 /// Redirect one scratch write out of the workspace root into `.norn/`,
 /// making sure the directory and its `.gitignore` entry exist. Returns the
@@ -216,7 +230,7 @@ fn write_file(args: &Value, root: &Path) -> Result<String, String> {
     let given = resolve_in_root(root, arg_path(args)?)?;
     let mut redirected_from: Option<PathBuf> = None;
     let path = match (given.parent() == Some(root), given.file_name()) {
-        (true, Some(name)) if name.to_string_lossy().starts_with(SCRATCH_PREFIX) => {
+        (true, Some(name)) if looks_like_scratch(&name.to_string_lossy()) => {
             let parked = park_scratch(root, &name.to_string_lossy())?;
             redirected_from = Some(given.clone());
             parked
@@ -420,5 +434,19 @@ mod tests {
         .unwrap();
         let gi = std::fs::read_to_string(root.join(".gitignore")).unwrap();
         assert_eq!(gi.matches(".norn/").count(), 1);
+    }
+
+    #[test]
+    fn scratch_names_cover_debug_files_at_the_root() {
+        assert!(looks_like_scratch(".agent-plan.md"));
+        assert!(looks_like_scratch("debug3.rs"));
+        assert!(looks_like_scratch("DEBUG.log"));
+        assert!(looks_like_scratch("scratch.rs"));
+        assert!(looks_like_scratch("probe.py"));
+        assert!(looks_like_scratch("tmp_out.json"));
+        // Real project files keep their root names.
+        assert!(!looks_like_scratch("main.rs"));
+        assert!(!looks_like_scratch("Cargo.toml"));
+        assert!(!looks_like_scratch("README.md"));
     }
 }

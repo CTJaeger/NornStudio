@@ -9,8 +9,9 @@
 //!   user account can read — the approval card is the gate for that).
 //! - the child env is filtered to an allowlist: no API keys, tokens or other
 //!   secrets from the parent process leak into the command.
-//! - stdin is /dev/null (no interactive input), no PTY, 30 s timeout with a
-//!   kill, and a 64 KiB cap per output stream.
+//! - stdin is /dev/null (no interactive input), no PTY, a wall-clock timeout
+//!   with a kill (30 s, or 10 min for build toolchains), and a 64 KiB cap per
+//!   output stream.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -25,6 +26,11 @@ use crate::providers::ToolSpec;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Wall-clock bound for one command; on expiry the child is killed.
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Compiles and package builds legitimately run for minutes. The short bound
+/// killed `cargo` builds mid-compile twice in one session (user report
+/// 2026-12-10 — the phase's builds kept dying at 30 s and the model gave up),
+/// so the build toolchain gets a generous bound instead.
+const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// Hard cap on the argv length the model may request.
 const MAX_ARGV: usize = 64;
 /// Per-argument length cap.
@@ -115,6 +121,59 @@ pub fn parse_argv(arguments: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The wall-clock bound for this command: compilers, test runners and
+/// package installs get BUILD_TIMEOUT, everything else the short
+/// COMMAND_TIMEOUT — a hung short command should die fast, a slow compile
+/// should not be killed mid-build.
+fn timeout_for(argv: &[String]) -> std::time::Duration {
+    let exe = argv
+        .first()
+        .map(|s| {
+            Path::new(s)
+                .file_stem()
+                .map(|f| f.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let build_tool = matches!(
+        exe.as_str(),
+        "cargo"
+            | "rustc"
+            | "rustup"
+            | "go"
+            | "make"
+            | "cmake"
+            | "ninja"
+            | "gcc"
+            | "g++"
+            | "clang"
+            | "clang++"
+            | "cc"
+            | "tsc"
+            | "dotnet"
+            | "gradle"
+            | "mvn"
+            | "javac"
+    );
+    // Package managers only run long for their build-class subcommands;
+    // `npm run dev`-style servers stay on the short bound.
+    let sub = argv.get(1).map(String::as_str);
+    let sub2 = argv.get(2).map(String::as_str);
+    let pkg_subcommand = matches!(
+        sub,
+        Some("install") | Some("ci") | Some("build") | Some("test")
+    ) || (sub == Some("run") && matches!(sub2, Some("build") | Some("test")));
+    let pkg_manager = matches!(
+        exe.as_str(),
+        "npm" | "pnpm" | "yarn" | "npx" | "pip" | "pip3"
+    );
+    if build_tool || (pkg_manager && pkg_subcommand) {
+        BUILD_TIMEOUT
+    } else {
+        COMMAND_TIMEOUT
+    }
+}
+
 /// True for characters that can lie about the visible text of an argv
 /// entry: C0/C1/DEL controls, bidi overrides/isolates, zero-width and
 /// word-joiner formatting marks.
@@ -153,7 +212,8 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
     let stderr = child.stderr.take().expect("piped stderr");
     // Timeout covers the reads too: a child that never exits holds the pipes
     // open forever, and dropping the future kills it (kill_on_drop).
-    let (out, err) = tokio::time::timeout(COMMAND_TIMEOUT, async {
+    let timeout = timeout_for(argv);
+    let (out, err) = tokio::time::timeout(timeout, async {
         let (out, err) = tokio::join!(read_capped(stdout), read_capped(stderr));
         Ok::<_, String>((out?, err?))
     })
@@ -162,7 +222,7 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
         format!(
             "`{}` did not finish within {}s and was killed",
             argv[0],
-            COMMAND_TIMEOUT.as_secs()
+            timeout.as_secs()
         )
     })??;
 
@@ -309,5 +369,22 @@ mod tests {
             assert!(allowed, "env var {key:?} leaked past the filter");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn timeout_for_gives_builds_the_long_bound() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(timeout_for(&argv(&["cargo", "build"])), BUILD_TIMEOUT);
+        assert_eq!(
+            timeout_for(&argv(&["/usr/bin/npm", "run", "build"])),
+            BUILD_TIMEOUT
+        );
+        assert_eq!(timeout_for(&argv(&["npm", "test"])), BUILD_TIMEOUT);
+        // A dev server hangs by design: it stays on the short bound.
+        assert_eq!(timeout_for(&argv(&["npm", "run", "dev"])), COMMAND_TIMEOUT);
+        assert_eq!(
+            timeout_for(&argv(&["curl", "-sS", "https://x"])),
+            COMMAND_TIMEOUT
+        );
     }
 }

@@ -396,6 +396,9 @@ $effect(() => {
  *  click away (user report 2026-12-10: the log re-appeared expanded inside
  *  the answer bubble after the turn ended). */
 let logExpanded = $state<Record<number, boolean>>({});
+/** Per-running-turn state of the collapsible tool log (the hide feature):
+ *  keyed by the stream channel so sibling tabs never share an open log. */
+let liveToolOpen = $state<Record<string, boolean>>({});
 /** "Other…" line of the decision question card; a NEW question starts with
  *  the line closed and empty. */
 let questionOther = $state(false);
@@ -931,7 +934,8 @@ function newChat(): void {
 									{t('chat.stoppedHint')}
 								</p>
 							{/if}
-							{#each segsView.flat as seg}
+							{#each segsView.flat as seg, si}
+								{@const firstToolPos = segsView.flat.findIndex((s) => s.kind === 't')}
 								{#if seg.kind === 'p'}
 									<p class="seg-prose">
 										<span class="seg-at">{timeLabel(seg.at)}</span>
@@ -941,21 +945,56 @@ function newChat(): void {
 									<div class="seg-user">
 										<span class="plain">{seg.text}</span>
 									</div>
-								{:else}
-									{@const tool = msg.tools?.[seg.index]}
-									{#if tool}
-										<div class="tool-line seg-tool">
-											<span class="tool-name">{tool.name}</span>
-											<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-											{#if tool.unrun}
-												<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-											{:else if tool.ok === true}
-												<span class="tool-ok">✓</span>
-											{:else if tool.ok === false}
-												<span class="tool-fail" title={tool.detail}>✕</span>
-											{:else}
-												<span class="tool-run">…</span>
-											{/if}
+								{:else if si === firstToolPos}
+									<!-- The hide feature (user ask 2026-12-10): the running commands
+									     collapse to one human-readable line; the full log opens on
+									     click — outside the bubble, monospace like the command log. -->
+									<div
+										class="tool-live"
+										role="button"
+										tabindex="0"
+										title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+										onclick={() => (logExpanded[i] = !logExpanded[i])}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												logExpanded[i] = !logExpanded[i];
+											}
+										}}
+									>
+									{#if msg.tools?.length}
+										{@const lastTool = msg.tools[(msg.tools).length - 1]}
+										<span class="tool-name">{lastTool.name}</span>
+										<span class="tool-arg">{toolTarget(lastTool.arguments)}</span>
+										{#if lastTool.unrun}
+											<span class="tool-unrun" title={lastTool.detail}>{t('chat.toolUnrun')}</span>
+										{:else if lastTool.ok === true}
+											<span class="tool-ok">✓</span>
+										{:else if lastTool.ok === false}
+											<span class="tool-fail" title={lastTool.detail}>✕</span>
+										{:else}
+											<span class="tool-run">…</span>
+										{/if}
+										<span class="tool-count">{msg.tools.length}</span>
+									{/if}
+									</div>
+									{#if logExpanded[i]}
+										<div class="tool-log">
+											{#each msg.tools as tool (tool)}
+												<div class="tool-line">
+													<span class="tool-name">{tool.name}</span>
+													<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+													{#if tool.unrun}
+														<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+													{:else if tool.ok === true}
+														<span class="tool-ok">✓</span>
+													{:else if tool.ok === false}
+														<span class="tool-fail" title={tool.detail}>✕</span>
+													{:else}
+														<span class="tool-run">…</span>
+													{/if}
+												</div>
+											{/each}
 										</div>
 									{/if}
 								{/if}
@@ -1291,7 +1330,8 @@ function newChat(): void {
 								     process lines sit OUTSIDE the bubble; the trailing
 								     prose block is the bubble's final report and grows
 								     into it while it streams. -->
-								{#each live.flat as seg}
+								{#each live.flat as seg, si}
+									{@const firstToolPos = live.flat.findIndex((s) => s.kind === 'tool')}
 									{#if seg.kind === 'prose'}
 										<p class="seg-prose">
 											<span class="seg-at">{timeLabel(seg.at)}</span>
@@ -1301,20 +1341,58 @@ function newChat(): void {
 										<div class="seg-user">
 											<span class="plain">{seg.text}</span>
 										</div>
-									{:else}
-										<div class="tool-line seg-tool">
-											<span class="tool-name">{seg.tool.name}</span>
-											<span class="tool-arg">{toolTarget(seg.tool.arguments)}</span>
-											{#if seg.tool.unrun}
-												<span class="tool-unrun" title={seg.tool.detail}>{t('chat.toolUnrun')}</span>
-											{:else if seg.tool.ok === true}
+									{:else if si === firstToolPos}
+										<!-- The hide feature (user ask 2026-12-10): the running commands
+										     collapse to one human-readable line; the full log opens on
+										     click — outside the bubble, monospace like the command log. -->
+										<div
+											class="tool-live"
+											role="button"
+											tabindex="0"
+											title={liveToolOpen[stream.channel] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
+											onclick={() => (liveToolOpen[stream.channel] = !liveToolOpen[stream.channel])}
+											onkeydown={(e) => {
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													liveToolOpen[stream.channel] = !liveToolOpen[stream.channel];
+												}
+											}}
+										>
+										{#if stream.tools?.length}
+											{@const lastTool = stream.tools[(stream.tools).length - 1]}
+											<span class="tool-name">{lastTool.name}</span>
+											<span class="tool-arg">{toolTarget(lastTool.arguments)}</span>
+											{#if lastTool.unrun}
+												<span class="tool-unrun" title={lastTool.detail}>{t('chat.toolUnrun')}</span>
+											{:else if lastTool.ok === true}
 												<span class="tool-ok">✓</span>
-											{:else if seg.tool.ok === false}
-												<span class="tool-fail" title={seg.tool.detail}>✕</span>
+											{:else if lastTool.ok === false}
+												<span class="tool-fail" title={lastTool.detail}>✕</span>
 											{:else}
 												<span class="tool-run">…</span>
 											{/if}
+											<span class="tool-count">{stream.tools.length}</span>
+										{/if}
 										</div>
+										{#if liveToolOpen[stream.channel]}
+											<div class="tool-log">
+												{#each stream.tools as tool (tool)}
+													<div class="tool-line">
+														<span class="tool-name">{tool.name}</span>
+														<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+														{#if tool.unrun}
+															<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+														{:else if tool.ok === true}
+															<span class="tool-ok">✓</span>
+														{:else if tool.ok === false}
+															<span class="tool-fail" title={tool.detail}>✕</span>
+														{:else}
+															<span class="tool-run">…</span>
+														{/if}
+													</div>
+												{/each}
+											</div>
+										{/if}
 									{/if}
 								{/each}
 								{#if live.tail !== null}
@@ -2123,9 +2201,6 @@ function newChat(): void {
 	}
 	.seg-prose:last-of-type {
 		margin-bottom: 0;
-	}
-	.seg-tool {
-		margin: 0.25em 0;
 	}
 	/* Right-aligned arrival time of a prose block in the flat transcript —
 	   one time per paragraph, not per tool row (the reference look). */

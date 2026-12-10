@@ -38,6 +38,12 @@ pub const MAX_TOOL_ROUNDS: u32 = 96;
 /// short enough that long tasks flow without user input. The sleep is an
 /// await, so a Stop click (task abort) cancels it mid-pause.
 const AUTO_CONTINUE_PAUSE_SECS: u64 = 3;
+/// How often one turn may be held instead of ending while its tool results
+/// are still failing: the model tries to wrap up with a summary after a
+/// crashed build (user report 2026-12-10 — the phase stopped mid-work with
+/// failing commands), so a failing tail gets a retry nudge instead of a
+/// silent stop. Bounded: beyond that the model's word stands.
+const MAX_END_NUDGES: u32 = 2;
 
 /// Messages typed while a turn runs join the RUNNING turn (user ask
 /// 2026-12-10): the frontend queues them and calls `chat_inject`; the loop
@@ -476,11 +482,12 @@ pub fn start_turn(
             if workspace_root.is_some() {
                 system_parts.push(
                     "Workspace scratch convention: every temporary working file \
-                     you produce (plans, probes, workflow JSON, notes, intermediate \
-                     renders) goes into the `.norn/` directory at the workspace root \
-                     — create it when missing — never as dotfiles scattered at the \
-                     project root. Real project files (source, docs, assets) stay \
-                     where the project puts them."
+                     you produce (plans, probes, debug programs, workflow JSON, \
+                     notes, intermediate renders) goes into the `.norn/` directory \
+                     at the workspace root — create it when missing — never as \
+                     dotfiles or stray debug files scattered at the project root. \
+                     Real project files (source, docs, assets) stay where the \
+                     project puts them."
                         .to_string(),
                 );
             }
@@ -554,6 +561,10 @@ pub fn start_turn(
             let mut usage;
             let mut rounds = 0u32;
             let mut parse_retries = 0u32;
+            // Failing tool results since the last success, and the retry
+            // nudges already spent (MAX_END_NUDGES).
+            let mut tool_failures = 0u32;
+            let mut end_nudges = 0u32;
             loop {
                 // Mid-turn injections join here: a message typed while the
                 // turn runs rides into the next model call as a user message
@@ -652,6 +663,33 @@ pub fn start_turn(
                 };
                 usage = outcome.usage;
                 if outcome.tool_calls.is_empty() {
+                    // Self-healing tail: the model wants to end with a summary
+                    // while its tool results are still failing. Hold the turn
+                    // and nudge it to fix-and-retry (bounded by MAX_END_NUDGES),
+                    // because a plain-text stop after crashes is exactly the
+                    // mid-work stop the user keeps reporting (2026-12-10).
+                    if tool_failures > 0 && end_nudges < MAX_END_NUDGES {
+                        end_nudges += 1;
+                        log::info!(
+                            "turn held: model tried to end with {tool_failures} failing tool result(s) — retry nudge {end_nudges}/{MAX_END_NUDGES}"
+                        );
+                        history.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: "(system note: the last tool result(s) failed and the \
+                                      task is not verified complete. Do not end the turn with \
+                                      a summary yet: read the failure, fix the cause (code, \
+                                      command or approach) and retry. Only if the failure needs \
+                                      the user — a denied command, a missing tool, a decision \
+                                      only they can make — say exactly that instead of \
+                                      retrying.)"
+                                .to_string(),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            attachments: None,
+                        });
+                        rounds += 1;
+                        continue;
+                    }
                     // The model answered in plain text: the turn ends here.
                     // Info, not debug: this is THE line that says a turn ended
                     // on its own mid-work, and the persistent file keeps our
@@ -845,6 +883,14 @@ pub fn start_turn(
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),
                     };
+                    // A success clears the failing tail: the nudge at the turn
+                    // end only fires when the model stops on an unresolved
+                    // failure, not on one it already fixed.
+                    if ok {
+                        tool_failures = 0;
+                    } else {
+                        tool_failures += 1;
+                    }
                     // The full error, not the shortened bubble text: a failed
                     // tool is the one thing a debug log must not truncate.
                     if let Err(e) = &result {
