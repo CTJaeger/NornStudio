@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.8] - 2026-12-10
+
+### Added
+
+- **`generate_image` covers z-image, flux3-klein and moss** — three more
+  diffusion families get built-in graphs, each verified with a live render
+  on the gx10 server: Z-Image Turbo (official ComfyUI example workflow),
+  FLUX.3 Klein distilled (16 steps, no guidance) and MOSS Cat Tower (model-
+  card settings with skip-layer guidance). Family-specific step defaults
+  and companion text encoder/VAE pairing included.
+
+### Fixed
+
+- **Companion pairing is strict per family** — the old substring pick could
+  pair the qwen unet with the wrong qwen-named text encoder and render
+  garbage; a missing companion is now an explicit error.
+
 ## [0.30.7] - 2026-12-10
 
 ### Added
