@@ -26,12 +26,18 @@ use crate::commands::workflows;
 use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig, ToolSpec};
 use serde_json::json;
 
-/// Tool-loop bound: a turn that keeps requesting tools after this many
-/// rounds ends with whatever text it has (runaway loops burn slots). A big
-/// rename/scaffold turn ran past 32 rounds and hit the bound mid-work (user
-/// report 2026-12-10), so the ceiling moved to 96; the stop note stays the
-/// escape hatch and the governor still caps concurrency.
+/// Tool-loop bound per segment: a segment that keeps requesting tools after
+/// this many rounds pauses and continues by itself (see
+/// AUTO_CONTINUE_PAUSE_SECS), so a big task finishes without a manual
+/// "continue". The ceiling only paces the loop; full stops belong to errors,
+/// tool-less turns and Stop clicks. The governor still caps concurrency.
 pub const MAX_TOOL_ROUNDS: u32 = 96;
+
+/// Pause (seconds) between a reached round limit and the automatic
+/// continuation segment: long enough to see the notice and click Stop,
+/// short enough that long tasks flow without user input. The sleep is an
+/// await, so a Stop click (task abort) cancels it mid-pause.
+const AUTO_CONTINUE_PAUSE_SECS: u64 = 3;
 
 /// How often a turn may retry after the model server rejected its tool
 /// call's JSON arguments (malformed or truncated string). Two attempts
@@ -594,16 +600,12 @@ pub fn start_turn(
                     log::debug!("turn ends: model answered without tool calls");
                     break;
                 }
-                if !tools_enabled || rounds >= MAX_TOOL_ROUNDS {
+                if !tools_enabled {
                     // The turn ends with calls still unrun: announce each one
                     // as ToolUnrun — not as a failed result — so the bubble
                     // shows what the model asked for AND that it never ran,
                     // instead of a silent freeze or a false failure.
-                    let detail = if tools_enabled {
-                        format!("the tool loop stopped: round limit of {MAX_TOOL_ROUNDS} reached")
-                    } else {
-                        "the tool loop is off for this turn".to_string()
-                    };
+                    let detail = "the tool loop is off for this turn".to_string();
                     log::warn!("turn ends: {detail}");
                     for call in &outcome.tool_calls {
                         emit(ChatEvent::ToolCall {
@@ -629,6 +631,21 @@ pub fn start_turn(
                         });
                     }
                     break;
+                }
+                if rounds >= MAX_TOOL_ROUNDS {
+                    // The limit paces the loop, it does not stop it: pause
+                    // briefly and continue by itself, so a big task finishes
+                    // without a manual "continue". The pending calls below run
+                    // in the new segment; full stops belong to errors only.
+                    emit(ChatEvent::AutoContinue {
+                        after_secs: AUTO_CONTINUE_PAUSE_SECS,
+                    });
+                    log::info!(
+                        "round limit of {MAX_TOOL_ROUNDS} reached: continuing after a {AUTO_CONTINUE_PAUSE_SECS}s pause"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(AUTO_CONTINUE_PAUSE_SECS))
+                        .await;
+                    rounds = 0;
                 }
                 rounds += 1;
                 log::debug!("tool round {rounds}: {} call(s)", outcome.tool_calls.len());

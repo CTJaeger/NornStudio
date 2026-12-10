@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.11] - 2026-12-10
+
+### Added
+
+- **Tool loop auto-continues at the round limit** — reaching the 96-round
+  ceiling no longer ends a turn with a manual "continue" request: the loop
+  pauses three seconds (visible in the bubble, cancellable with Stop) and
+  resumes by itself, so big tasks run to completion without user input.
+  Full stops are now reserved for errors, tool-less turns and Stop clicks.
+
 ## [0.30.10] - 2026-12-10
 
 ### Fixed

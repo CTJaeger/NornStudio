@@ -240,6 +240,9 @@ export type ChatEvent =
 	/** The model requested the tool but the tool loop ended before it ran
 	 *  (round limit / tools off): shown as "not run", never as a failure. */
 	| { type: 'tool_unrun'; name: string; arguments: string; reason: string }
+	/** The round limit was reached mid-work: the loop pauses and continues
+	 *  by itself; the bubble shows the pause while it lasts. */
+	| { type: 'auto_continue'; after_secs: number }
 	/** The model wants to run a command or write a file (Phase 1f / 3a); the
 	 *  turn is parked until the user answers through `chatToolDecision`.
 	 *  `class`+`target` drive the card's label; `argv`/`cwd` stay for the

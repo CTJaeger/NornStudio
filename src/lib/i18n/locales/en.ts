@@ -360,6 +360,7 @@ export default {
 	'chat.toolLogHide': 'Hide the full tool log',
 	'chat.stoppedNote': 'The tool loop stopped before the model finished:',
 	'chat.stoppedHint': 'Send "continue" to resume where it stopped.',
+	'chat.autoContinueNote': 'Tool-loop round limit reached — the loop continues by itself after a short pause; Stop cancels.',
 	'chat.approvalCountdown': 'auto-denies in {n}s',
 	'chat.approvalTimedOut': 'timed out — the backend denies this card now',
 	'chat.questionOther': 'Other…',

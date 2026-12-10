@@ -361,6 +361,7 @@ export default {
 	'chat.toolLogHide': 'Das vollständige Tool-Protokoll ausblenden',
 	'chat.stoppedNote': 'Die Tool-Schleife wurde beendet, bevor das Modell fertig war:',
 	'chat.stoppedHint': 'Sende „continue“, um an der Stelle weiterzumachen.',
+	'chat.autoContinueNote': 'Rundenlimit der Tool-Schleife erreicht — die Schleife setzt nach kurzer Pause von selbst fort; Stopp bricht ab.',
 	'chat.approvalCountdown': 'wird automatisch verweigert in {n}s',
 	'chat.approvalTimedOut': 'Zeit abgelaufen — das Backend verweigert diese Karte jetzt',
 	'chat.questionOther': 'Sonstiges…',

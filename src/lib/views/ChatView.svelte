@@ -1077,6 +1077,9 @@ function newChat(): void {
 										{t('chat.stoppedHint')}
 									</p>
 								{/if}
+								{#if stream.autoContinueSecs}
+									<p class="stopped-note">{t('chat.autoContinueNote')}</p>
+								{/if}
 								{#if stream.approval}
 									{@const approval = stream.approval}
 									{@const remaining = Math.max(

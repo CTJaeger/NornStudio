@@ -566,6 +566,9 @@ export interface ChatStream {
 	historyChars: number;
 	/** Workspace tool runs so far this turn (live log in the bubble). */
 	tools: ToolActivity[];
+	/** Round-limit auto-continue notice: seconds until the loop resumes by
+	 *  itself. Cleared when the first tool result of the new segment lands. */
+	autoContinueSecs?: number;
 	/** A write_file / run_command approval waiting for the user (Phase 1f
 	 *  / 3a). The turn is parked in Rust until chatToolDecision delivers
 	 *  the answer; `class`+`target` drive the card's label. */
@@ -1652,6 +1655,8 @@ class ChatStore {
 							});
 							break;
 						case 'tool_result': {
+							// Work resumed: the auto-continue pause is over.
+							state.autoContinueSecs = undefined;
 							// Match the oldest still-running entry with this name:
 							// one round can call the same tool several times.
 							const result = event.payload;
@@ -1674,6 +1679,12 @@ class ChatStore {
 								unrun: true,
 								detail: event.payload.reason
 							});
+							break;
+						case 'auto_continue':
+							// The loop hit the round limit and resumes by itself
+							// after a short pause; the bubble shows the pause so a
+							// Stop click can catch it.
+							state.autoContinueSecs = event.payload.after_secs;
 							break;
 						case 'approval_request':
 							// The turn is parked in Rust until the user answers;

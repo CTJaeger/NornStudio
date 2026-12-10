@@ -294,6 +294,13 @@ pub enum ChatEvent {
         arguments: String,
         reason: String,
     },
+    /// The round limit was reached mid-work: the loop pauses briefly and
+    /// then continues by itself, so a big task finishes without a manual
+    /// "continue". The UI shows the pause while it lasts, so a Stop click
+    /// can catch it.
+    AutoContinue {
+        after_secs: u64,
+    },
     /// The model wants to run a command or write a file (Phase 1f / 3a). The
     /// turn PAUSES here: Rust waits for the user's decision, delivered back
     /// through `chat_tool_decision`. `class`+`target` drive the card's label;
