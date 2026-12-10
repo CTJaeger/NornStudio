@@ -3217,7 +3217,7 @@ dependencies = [
 
 [[package]]
 name = "norn-studio"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "age",
  "arboard",

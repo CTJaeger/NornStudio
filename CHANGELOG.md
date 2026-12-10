@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-10
+
 ### Changed
 
 - **Startup lands on the welcome screen** — the last opened project is no
