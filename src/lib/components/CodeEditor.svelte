@@ -13,11 +13,25 @@ import { onDestroy, untrack } from 'svelte';
 import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
+import {
+	defaultHighlightStyle,
+	HighlightStyle,
+	StreamLanguage,
+	syntaxHighlighting
+} from '@codemirror/language';
+import { classHighlighter, tags as t, type Highlighter } from '@lezer/highlight';
 import { javascript } from '@codemirror/lang-javascript';
 import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
 import { rust } from '@codemirror/lang-rust';
 import { python } from '@codemirror/lang-python';
+import { yaml } from '@codemirror/lang-yaml';
+import { css } from '@codemirror/lang-css';
+import { html } from '@codemirror/lang-html';
+import { xml } from '@codemirror/lang-xml';
+import { sql } from '@codemirror/lang-sql';
+import { cpp } from '@codemirror/lang-cpp';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { classExt } from '../media';
 
 let {
@@ -79,10 +93,60 @@ function languageExtension(name: string): Extension {
 			return rust();
 		case 'py':
 			return python();
+		case 'yaml':
+		case 'yml':
+			return yaml();
+		case 'css':
+			return css();
+		case 'html':
+		case 'htm':
+			return html();
+		case 'xml':
+		case 'svg':
+			return xml();
+		case 'sql':
+			return sql();
+		case 'c':
+		case 'cc':
+		case 'cpp':
+		case 'cxx':
+		case 'h':
+		case 'hh':
+		case 'hpp':
+		case 'hxx':
+			return cpp();
+		case 'sh':
+		case 'bash':
+		case 'zsh':
+		case 'ksh':
+			return StreamLanguage.define(shell);
 		default:
 			return [];
 	}
 }
+
+/** Two highlighters, one job. The default style carries the light-theme
+ *  colors but its class names are generated at runtime, so the dark CSS
+ *  cannot key on them; `classHighlighter` assigns the stable `tok-*` names
+ *  the dark block below uses. Merging both keeps colors AND stable classes.
+ *  `nornClasses` adds the tags classHighlighter does not know (markdown code
+ *  spans, quotes, strikethrough, HTML attribute names) with explicit class
+ *  names; its colors are the light theme, the dark CSS repaints them. */
+const nornHighlighter: Highlighter = {
+	style(tags) {
+		const stable = classHighlighter.style(tags);
+		const colors = defaultHighlightStyle.style(tags);
+		return stable && colors ? `${stable} ${colors}` : stable || colors;
+	}
+};
+
+const nornClasses = HighlightStyle.define([
+	{ tag: t.monospace, class: 'tok-monospace', color: '#a11' },
+	{ tag: t.quote, class: 'tok-quote', color: '#085', fontStyle: 'italic' },
+	{ tag: t.strikethrough, class: 'tok-strikethrough' },
+	{ tag: t.attributeName, class: 'tok-attributeName', color: '#085' },
+	{ tag: t.attributeValue, class: 'tok-attributeValue', color: '#a11' }
+]);
 
 function build(): void {
 	if (!host) return;
@@ -95,6 +159,8 @@ function build(): void {
 	const extensions: Extension[] = [
 		basicSetup,
 		languageExtension(filename),
+		syntaxHighlighting(nornHighlighter),
+		syntaxHighlighting(nornClasses),
 		nornTheme,
 		// The editor opens every kind of file (logs, docs, generated reports);
 		// wrapping beats horizontal scrolling as the default.
@@ -173,7 +239,11 @@ onDestroy(() => view?.destroy());
 		outline: none;
 	}
 	/* Dark syntax tokens (P4): CM6 tag classes repainted from CSS, no state
-	   rebuild — the document attribute flips everything at once. */
+	   rebuild — the document attribute flips everything at once. The default
+	   highlight style only knows programming-language tags, so markdown
+	   (headings, links, code spans, quotes), YAML keys and shell operators
+	   get their own rules here; the light-theme colors come from the
+	   HighlightStyle spec in the script (and the default style's rules). */
 	:global(html[data-theme='dark'] .cm-editor .tok-keyword) {
 		color: #c678dd;
 	}
@@ -196,5 +266,51 @@ onDestroy(() => view?.destroy());
 	:global(html[data-theme='dark'] .cm-editor .tok-typeName),
 	:global(html[data-theme='dark'] .cm-editor .tok-builtin) {
 		color: #e5c07b;
+	}
+	/* Markdown */
+	:global(html[data-theme='dark'] .cm-editor .tok-heading) {
+		color: #61afef;
+		font-weight: 600;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-strong) {
+		font-weight: 600;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-emphasis) {
+		font-style: italic;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-link),
+	:global(html[data-theme='dark'] .cm-editor .tok-url) {
+		color: #56b6c2;
+		text-decoration: underline;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-monospace) {
+		color: #98c379;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-quote) {
+		color: #5c6370;
+		font-style: italic;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-strikethrough) {
+		text-decoration: line-through;
+	}
+	/* YAML / HTML / shell */
+	:global(html[data-theme='dark'] .cm-editor .tok-meta) {
+		color: #c678dd;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-propertyName),
+	:global(html[data-theme='dark'] .cm-editor .tok-definition) {
+		color: #e5c07b;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-labelName) {
+		color: #d19a66;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-attributeName) {
+		color: #d19a66;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-attributeValue) {
+		color: #98c379;
+	}
+	:global(html[data-theme='dark'] .cm-editor .tok-operator) {
+		color: #56b6c2;
 	}
 </style>
