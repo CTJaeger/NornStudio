@@ -31,7 +31,8 @@ Settings → Modules.
   chosen address pinned on the connection, redirects re-guarded hop by hop.
   Citation chips under answers open through the same guard.
 - **Command tooling** — the model can propose shell commands; each one waits
-  for your explicit approval in a card before it runs.
+  for your explicit approval in a card before it runs, or a per-conversation
+  "auto-approve" toggle skips the cards (file writes always still ask).
 - **Skills** — Markdown skill documents from registered sources, delivered to
   any model and invocable in chat with `/name`.
 - **Rules** — three instruction scopes injected into every turn: the global
@@ -60,7 +61,7 @@ Settings → Modules.
 
 ## Status
 
-Version 0.29.0 — Phases 0 through 5 complete (skeleton, provider registry &
+Version 0.30.0 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project

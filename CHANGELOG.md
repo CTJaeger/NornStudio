@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-10
+
+### Added
+
+- **Per-conversation approval mode** — a new "Auto-approve" toggle in the
+  composer strip (next to Cmd) skips the run_command approval card for the
+  whole conversation. Per-conversation, opt-in, default off; file writes
+  always still ask, and workflow, audit and compaction turns never enable
+  it. The exact-argv "always allow" set keeps working underneath.
+
+### Fixed
+
+- **A turn that stopped mid-tool-loop now says why** — calls the loop never
+  ran (round limit, tools off) are announced as "not run" instead of failed
+  commands, with a stopped note above the tool log carrying the reason.
+  Approval cards count down to the backend's auto-deny, so a parked turn is
+  visibly waiting on you instead of silently denying after five minutes.
+
 ## [0.29.0] - 2026-12-10
 
 ### Changed
@@ -29,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Real token colours in the code editor** — the highlighter now emits the
+  stable `tok-*` classes (CodeMirror had been assigning random generated
+  class names no theme targeted), and the language map covers Markdown,
+  YAML, CSS, HTML/XML, SQL, C/C++ and shell scripts.
 - Bumped the `p521` lockfile entry to 0.14.1, clearing the cargo-audit
   advisory (the key vault only uses age's scrypt passphrase path, so the
   flagged signing APIs were never reached).
