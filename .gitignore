@@ -28,3 +28,6 @@ src-tauri/target/
 
 # Internal testing notes — not versioned
 /TESTING.md
+
+# Agent working plans written by the in-app model — not versioned
+.agent-plan.md
