@@ -577,13 +577,15 @@ fn now_millis() -> u64 {
 }
 
 /// Arguments of one generate_image call. Every field except the prompt has
-/// a sane default; the clamps in `generate_image` keep a runaway model from
-/// queueing a 8k-by-8k sample.
+/// a sane default (steps follows the model family); the clamps in
+/// `generate_image` keep a runaway model from queueing a 8k-by-8k sample.
 #[derive(serde::Deserialize)]
 struct GenerateImageArgs {
     prompt: String,
     #[serde(default)]
     negative_prompt: Option<String>,
+    /// Model file name from the server's loader lists — a checkpoint or a
+    /// diffusion model with a built-in graph (ming/qwen).
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -592,6 +594,201 @@ struct GenerateImageArgs {
     height: Option<u32>,
     #[serde(default)]
     steps: Option<u32>,
+}
+
+/// One loader's candidate list from /object_info/<node>; empty when the
+/// server does not know the node or the call failed.
+async fn loader_names(client: &reqwest::Client, base: &str, node: &str) -> Vec<String> {
+    get_json(client, &format!("{base}/object_info/{node}"))
+        .await
+        .and_then(|v| {
+            v.get(node)
+                .and_then(|n| n.get("input"))
+                .and_then(|i| i.get("required"))
+                .and_then(|r| r.get(0))
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// The diffusion family a unet file name belongs to. Only these two have
+/// verified graphs on the tool side (see the workflow notes); anything else
+/// would need its own loader/text-encoder/sampler wiring.
+fn family_of_unet(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    if lower.contains("ming") {
+        Some("ming")
+    } else if lower.contains("qwen") {
+        Some("qwen")
+    } else {
+        None
+    }
+}
+
+/// Resolve the model the call should use. A named model is matched against
+/// the server's own lists (diffusion first, then checkpoints); an unnamed
+/// call prefers a checkpoint, falling back to the only supported diffusion
+/// model.
+fn resolve_image_model(
+    given: Option<&str>,
+    checkpoints: &[String],
+    unets: &[String],
+) -> Result<(&'static str, String), String> {
+    let known = |names: &[String]| names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    if let Some(name) = given {
+        if unets.iter().any(|u| u == name) {
+            let family = family_of_unet(name).ok_or_else(|| {
+                format!(
+                    "generate_image: \"{name}\" is a diffusion model without a built-in \
+                     graph (ming/qwen only); render it by hand-building a workflow via \
+                     run_command instead"
+                )
+            })?;
+            return Ok((family, name.to_string()));
+        }
+        if checkpoints.iter().any(|c| c == name) {
+            return Ok(("checkpoint", name.to_string()));
+        }
+        return Err(format!(
+            "generate_image: unknown model \"{name}\" — checkpoints: [{}], \
+             diffusion models: [{}]",
+            known(checkpoints),
+            known(unets)
+        ));
+    }
+    if let Some(ckpt) = checkpoints.first() {
+        return Ok(("checkpoint", ckpt.clone()));
+    }
+    let unet = unets
+        .first()
+        .ok_or_else(|| "generate_image: nothing installed".to_string())?;
+    let family = family_of_unet(unet).ok_or_else(|| {
+        format!(
+            "generate_image: the only diffusion model ({unet}) has no built-in graph \
+             (ming/qwen only); name a supported model or hand-build a workflow"
+        )
+    })?;
+    Ok((family, unet.clone()))
+}
+
+/// One build request for `build_image_graph`; a struct keeps the call
+/// sites readable and inside clippy's argument limit.
+struct ImageGraphSpec<'a> {
+    family: &'a str,
+    model: &'a str,
+    prompt: &'a str,
+    negative: &'a str,
+    width: u32,
+    height: u32,
+    steps: u32,
+    seed: i64,
+    clips: &'a [String],
+    vaes: &'a [String],
+}
+
+/// The workflow for one model family. Checkpoints keep the classic
+/// CLIP-text graph; ming and qwen load through UNETLoader with their own
+/// text encoder, latent and sampler settings (the graphs verified on the
+/// live server, 2026-12-10) and carry the RGBA trigger so native
+/// transparency survives. Node ids stay stable across families so the poll
+/// finds the SaveImage output the same way. Pure — the tests pin the shapes.
+fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
+    let ImageGraphSpec {
+        family,
+        model,
+        prompt,
+        negative,
+        width,
+        height,
+        steps,
+        seed,
+        clips,
+        vaes,
+    } = spec;
+    let pick = |list: &[String], key: &str| -> Result<String, String> {
+        list.iter()
+            .find(|n| n.to_lowercase().contains(key))
+            .or_else(|| list.first())
+            .cloned()
+            .ok_or_else(|| format!("generate_image: no {key} text encoder/vae installed"))
+    };
+    match family {
+        "checkpoint" => Ok(json!({
+            "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": model } },
+            "2": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["1", 1] } },
+            "3": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["1", 1] } },
+            "4": { "class_type": "EmptyLatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+            "5": { "class_type": "KSampler", "inputs": {
+                "seed": seed, "steps": steps, "cfg": 7.0,
+                "sampler_name": "euler", "scheduler": "normal",
+                "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
+                "denoise": 1.0
+            } },
+            "6": { "class_type": "VAEDecode", "inputs": { "samples": ["5", 0], "vae": ["1", 2] } },
+            "7": { "class_type": "SaveImage", "inputs": { "images": ["6", 0], "filename_prefix": "norn" } },
+        })),
+        "ming" => {
+            let (clip, vae) = (pick(clips, "ming")?, pick(vaes, "ming")?);
+            // The README's trigger wording; skipped when the prompt already
+            // asks for transparency itself.
+            let text = if prompt.to_lowercase().contains("rgba") {
+                prompt.to_string()
+            } else {
+                format!("RGBA, 4-channel, transparent background. {prompt}")
+            };
+            Ok(json!({
+                "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
+                // The ming text encoder type is detected from its weights.
+                "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "stable_diffusion" } },
+                "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+                // Ming latents are 5-D (16 ch, 1 frame), like the video-style empty latent.
+                "4": { "class_type": "EmptyHunyuanLatentVideo", "inputs": { "width": width, "height": height, "length": 1, "batch_size": 1 } },
+                "5": { "class_type": "TextEncodeMingImageEdit", "inputs": { "clip": ["2", 0], "prompt": text } },
+                "5n": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["5", 0] } },
+                "6": { "class_type": "KSampler", "inputs": {
+                    "model": ["1", 0], "positive": ["5", 0], "negative": ["5n", 0],
+                    "latent_image": ["4", 0], "seed": seed, "steps": steps, "cfg": 1.0,
+                    "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0
+                } },
+                "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["3", 0] } },
+                "8": { "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": "norn" } },
+            }))
+        }
+        "qwen" => {
+            let (clip, vae) = (pick(clips, "qwen")?, pick(vaes, "qwen")?);
+            let lower = prompt.to_lowercase();
+            let text = if lower.contains("rgba") || lower.contains("transparent") {
+                prompt.to_string()
+            } else {
+                format!("This is an RGBA image with transparency. {prompt}")
+            };
+            Ok(json!({
+                "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
+                "1c": { "class_type": "QwenImage21Cache", "inputs": { "model": ["1", 0], "device": "auto", "dtype": "default" } },
+                "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "qwen_image" } },
+                "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+                "4": { "class_type": "EmptyLatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
+                "5": { "class_type": "TextEncodeQwenImage21", "inputs": {
+                    "clip": ["2", 0], "prompt": text, "negative_prompt": negative,
+                    "resolution": width, "images": []
+                } },
+                "6": { "class_type": "KSampler", "inputs": {
+                    "model": ["1c", 0], "positive": ["5", 0], "negative": ["5", 1],
+                    "latent_image": ["4", 0], "seed": seed, "steps": steps, "cfg": 1.0,
+                    "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0
+                } },
+                "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["3", 0] } },
+                "8": { "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": "norn" } },
+            }))
+        }
+        other => Err(format!("generate_image: no built-in graph for {other}")),
+    }
 }
 
 /// How long one image may render before the call gives up (local GPU, small
@@ -627,7 +824,6 @@ pub async fn generate_image(
     })?;
     let width = args.width.unwrap_or(1024).clamp(256, 2048);
     let height = args.height.unwrap_or(1024).clamp(256, 2048);
-    let steps = args.steps.unwrap_or(20).clamp(1, 100);
     let negative = args.negative_prompt.unwrap_or_default();
 
     let client = reqwest::Client::builder()
@@ -637,69 +833,40 @@ pub async fn generate_image(
         .build()
         .map_err(|e| format!("http client init failed: {e}"))?;
 
-    // Checkpoint: the model may name one, but only from the server's own
-    // list — a hand-typed name could point the loader outside the checkpoints
-    // folder on the server side.
-    let object_info = get_json(
-        &client,
-        &format!("{base}/object_info/CheckpointLoaderSimple"),
-    )
-    .await
-    .ok_or_else(|| {
-        format!(
-            "generate_image: {base} did not answer /object_info/CheckpointLoaderSimple — \
-             is it a running ComfyUI server?"
-        )
-    })?;
-    let checkpoints: Vec<String> = object_info
-        .get("CheckpointLoaderSimple")
-        .and_then(|n| n.get("input"))
-        .and_then(|i| i.get("required"))
-        .and_then(|r| r.get(0))
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if checkpoints.is_empty() {
-        return Err("generate_image: the server has no checkpoints installed".to_string());
+    // Model resolution: the server's own loader lists are the only source —
+    // a hand-typed name could point a loader outside its folder on the
+    // server side. Diffusion models (diffusion_models/) load through
+    // UNETLoader and get a family graph; checkpoints keep the classic graph.
+    let checkpoints = loader_names(&client, base, "CheckpointLoaderSimple").await;
+    let unets = loader_names(&client, base, "UNETLoader").await;
+    if checkpoints.is_empty() && unets.is_empty() {
+        return Err(
+            "generate_image: the server has no checkpoints and no diffusion models \
+             installed (or is not a running ComfyUI server)"
+                .to_string(),
+        );
     }
-    let ckpt = match args.model.as_deref() {
-        Some(name) if checkpoints.iter().any(|c| c == name) => name.to_string(),
-        Some(name) => {
-            let known = checkpoints
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!(
-                "generate_image: unknown checkpoint \"{name}\" — installed: {known}"
-            ));
-        }
-        None => checkpoints[0].clone(),
-    };
-
-    // The fixed text-to-image graph: loader → two prompts → empty latent →
-    // sampler → decode → save. Node ids are stable so the poll can find the
-    // SaveImage output without guessing.
-    let graph = json!({
-        "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": ckpt } },
-        "2": { "class_type": "CLIPTextEncode", "inputs": { "text": args.prompt, "clip": ["1", 1] } },
-        "3": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["1", 1] } },
-        "4": { "class_type": "EmptyLatentImage", "inputs": { "width": width, "height": height, "batch_size": 1 } },
-        "5": { "class_type": "KSampler", "inputs": {
-            "seed": now_millis() as i64, "steps": steps, "cfg": 7.0,
-            "sampler_name": "euler", "scheduler": "normal",
-            "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
-            "denoise": 1.0
-        } },
-        "6": { "class_type": "VAEDecode", "inputs": { "samples": ["5", 0], "vae": ["1", 2] } },
-        "7": { "class_type": "SaveImage", "inputs": { "images": ["6", 0], "filename_prefix": "norn" } },
-    });
+    let (family, model) = resolve_image_model(args.model.as_deref(), &checkpoints, &unets)?;
+    let steps = args
+        .steps
+        .unwrap_or(match family {
+            "ming" => 12,
+            "qwen" => 40,
+            _ => 20,
+        })
+        .clamp(1, 100);
+    let graph = build_image_graph(ImageGraphSpec {
+        family,
+        model: &model,
+        prompt: &args.prompt,
+        negative: &negative,
+        width,
+        height,
+        steps,
+        seed: now_millis() as i64,
+        clips: &loader_names(&client, base, "CLIPLoader").await,
+        vaes: &loader_names(&client, base, "VAELoader").await,
+    })?;
     let queued: Value = client
         .post(format!("{base}/prompt"))
         .json(&json!({ "prompt": graph, "client_id": format!("norn-{}", now_millis()) }))
@@ -812,13 +979,13 @@ pub async fn generate_image(
     let path = dir.join(format!("{}-{}", now_millis(), safe_name));
     std::fs::write(&path, &bytes).map_err(|e| format!("cannot write image: {e}"))?;
     log::info!(
-        "generate_image: saved {} ({}x{}, {ckpt})",
+        "generate_image: saved {} ({}x{}, {family})",
         path.display(),
         width,
         height
     );
     Ok(format!(
-        "image saved to {} ({}x{}, checkpoint {ckpt})",
+        "image saved to {} ({}x{}, model {model})",
         path.display(),
         width,
         height
@@ -960,5 +1127,141 @@ mod tests {
         // Any other body is "not the studio's gate".
         assert_eq!(studio_needs_key(r#"{"error":"nope"}"#), None);
         assert_eq!(studio_needs_key("not json"), None);
+    }
+
+    fn unets() -> Vec<String> {
+        [
+            "ming_image_0.2_design_int8_convrot.safetensors",
+            "qwen_image_2.1_int8_convrot.safetensors",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn resolves_models_across_lists() {
+        let ckpts = vec!["animagine-xl-4.0-opt.safetensors".to_string()];
+        // Named checkpoint and named diffusion model both resolve to their family.
+        assert_eq!(
+            resolve_image_model(Some("animagine-xl-4.0-opt.safetensors"), &ckpts, &unets()),
+            Ok(("checkpoint", "animagine-xl-4.0-opt.safetensors".to_string()))
+        );
+        assert_eq!(
+            resolve_image_model(
+                Some("ming_image_0.2_design_int8_convrot.safetensors"),
+                &ckpts,
+                &unets()
+            ),
+            Ok((
+                "ming",
+                "ming_image_0.2_design_int8_convrot.safetensors".to_string()
+            ))
+        );
+        // Unnamed: checkpoints win; with none installed the only supported unet falls back.
+        assert_eq!(
+            resolve_image_model(None, &ckpts, &[]),
+            Ok(("checkpoint", ckpts[0].clone()))
+        );
+        assert_eq!(
+            resolve_image_model(None, &[], &unets()),
+            Ok(("ming", unets()[0].clone()))
+        );
+        // Unknown name and graph-less diffusion model are refused with the lists in hand.
+        assert!(resolve_image_model(Some("nope.safetensors"), &ckpts, &unets()).is_err());
+        assert!(
+            resolve_image_model(
+                Some("moss-cat-tower_v2.safetensors"),
+                &[],
+                &["moss-cat-tower_v2.safetensors".to_string()]
+            )
+            .is_err()
+        );
+        // Nothing installed anywhere.
+        assert!(resolve_image_model(None, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn graphs_carry_the_verified_family_shapes() {
+        let ming_clips = vec!["ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors".to_string()];
+        let ming_vaes = vec!["ming_image_vae_bf16.safetensors".to_string()];
+        fn spec<'a>(
+            family: &'a str,
+            model: &'a str,
+            prompt: &'a str,
+            clips: &'a [String],
+            vaes: &'a [String],
+        ) -> ImageGraphSpec<'a> {
+            ImageGraphSpec {
+                family,
+                model,
+                prompt,
+                negative: "",
+                width: 1024,
+                height: 1024,
+                steps: 12,
+                seed: 42,
+                clips,
+                vaes,
+            }
+        }
+        let ming = build_image_graph(spec(
+            "ming",
+            "ming_image_0.2_design_int8_convrot.safetensors",
+            "a red fox",
+            &ming_clips,
+            &ming_vaes,
+        ))
+        .expect("ming graph");
+        assert_eq!(ming["1"]["class_type"], "UNETLoader");
+        assert_eq!(ming["4"]["class_type"], "EmptyHunyuanLatentVideo");
+        assert_eq!(ming["5"]["class_type"], "TextEncodeMingImageEdit");
+        // The RGBA trigger rides in front unless the prompt already asked.
+        assert_eq!(
+            ming["5"]["inputs"]["prompt"],
+            "RGBA, 4-channel, transparent background. a red fox"
+        );
+        let ming2 = build_image_graph(spec(
+            "ming",
+            "m.safetensors",
+            "RGBA fox",
+            &ming_clips,
+            &ming_vaes,
+        ))
+        .unwrap();
+        assert_eq!(ming2["5"]["inputs"]["prompt"], "RGBA fox");
+
+        let qwen_clips = vec!["qwen3vl_8b_int8_convrot.safetensors".to_string()];
+        let qwen_vaes = vec!["qwen_image_2.1_vae_bf16.safetensors".to_string()];
+        let qwen = build_image_graph(spec(
+            "qwen",
+            "qwen_image_2.1_int8_convrot.safetensors",
+            "a bluebird",
+            &qwen_clips,
+            &qwen_vaes,
+        ))
+        .expect("qwen graph");
+        assert_eq!(qwen["1c"]["class_type"], "QwenImage21Cache");
+        assert_eq!(qwen["5"]["class_type"], "TextEncodeQwenImage21");
+        assert_eq!(qwen["6"]["inputs"]["model"], json!(["1c", 0]));
+        assert_eq!(
+            qwen["5"]["inputs"]["prompt"],
+            "This is an RGBA image with transparency. a bluebird"
+        );
+
+        let ckpt = build_image_graph(spec(
+            "checkpoint",
+            "animagine-xl-4.0-opt.safetensors",
+            "x",
+            &[],
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(ckpt["1"]["class_type"], "CheckpointLoaderSimple");
+        assert_eq!(ckpt["5"]["inputs"]["cfg"], 7.0);
+        // Every family's SaveImage sits where the poll looks: node "7"/"8" output.
+        assert!(ckpt["7"]["class_type"] == "SaveImage" || ckpt["8"]["class_type"] == "SaveImage");
+        // Unknown families are refused, not guessed.
+        assert!(build_image_graph(spec("ltx", "ltx.safetensors", "x", &[], &[])).is_err());
     }
 }

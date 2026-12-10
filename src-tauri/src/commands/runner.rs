@@ -1060,18 +1060,19 @@ fn generate_image_spec() -> ToolSpec {
         description: "Generate an image with the ComfyUI server connected on this \
                       machine (local network, no internet needed). Returns the local \
                       path of the saved image. Use for icons, concept art or any \
-                      picture the task needs; the server renders with its installed \
-                      checkpoint."
+                      picture the task needs. Default: the server's installed \
+                      checkpoint; name a diffusion model (ming or qwen family) via \
+                      \"model\" for native-transparent (RGBA) artwork."
             .to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "prompt": { "type": "string", "description": "What the image should show" },
                 "negative_prompt": { "type": "string", "description": "What to keep out of the image" },
-                "model": { "type": "string", "description": "Checkpoint name; default is the server's first" },
+                "model": { "type": "string", "description": "Model file name from the server's list (checkpoint or a ming/qwen diffusion model); default is the server's first checkpoint" },
                 "width": { "type": "integer", "description": "Pixels, 256-2048; default 1024" },
                 "height": { "type": "integer", "description": "Pixels, 256-2048; default 1024" },
-                "steps": { "type": "integer", "description": "Sampling steps, 1-100; default 20" }
+                "steps": { "type": "integer", "description": "Sampling steps, 1-100; default follows the model family" }
             },
             "required": ["prompt"]
         }),
