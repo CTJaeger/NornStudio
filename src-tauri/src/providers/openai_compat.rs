@@ -5,7 +5,7 @@
 
 use super::{
     Attachment, ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec,
-    fenced_file_text, sse::SseReader,
+    draft::DraftEmitter, fenced_file_text, sse::SseReader,
 };
 
 /// One tool call accumulating its streamed argument fragments.
@@ -263,6 +263,7 @@ pub async fn stream(
     let mut reader = SseReader::new();
     let mut usage = None;
     let mut pending: Vec<PendingToolCall> = Vec::new();
+    let mut draft = DraftEmitter::new();
 
     use futures_util::StreamExt;
     // `[DONE]` ends the stream even if the server keeps the connection open;
@@ -299,6 +300,14 @@ pub async fn stream(
                 .get("choices")
                 .and_then(|c| c.get(0))
                 .and_then(|c| c.get("delta"));
+            // llama.cpp and DeepSeek say `reasoning_content`, Ollama and
+            // OpenRouter say `reasoning`.
+            if let Some(text) = delta
+                .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
+                .and_then(|v| v.as_str())
+            {
+                draft.reasoning(text, on_event);
+            }
             if let Some(text) = delta
                 .and_then(|d| d.get("content"))
                 .and_then(|v| v.as_str())
@@ -333,16 +342,17 @@ pub async fn stream(
                     {
                         slot.name = name.to_string();
                     }
-                    if let Some(args) = function
+                    let args = function
                         .and_then(|f| f.get("arguments"))
                         .and_then(|v| v.as_str())
-                    {
-                        slot.arguments.push_str(args);
-                    }
+                        .unwrap_or_default();
+                    slot.arguments.push_str(args);
+                    draft.tool(idx, &slot.name, args, on_event);
                 }
             }
         }
     }
+    draft.flush(on_event);
     let tool_calls = pending
         .into_iter()
         .filter(|p| p.id.is_some() && !p.name.is_empty())

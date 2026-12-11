@@ -239,6 +239,7 @@ pub async fn stream(
     // tracks the block currently receiving input_json_delta fragments.
     let mut tools_acc: Vec<(String, String, String)> = Vec::new();
     let mut current: Option<usize> = None;
+    let mut draft = super::draft::DraftEmitter::new();
 
     use futures_util::StreamExt;
     loop {
@@ -271,7 +272,9 @@ pub async fn stream(
                                 .to_string(),
                             String::new(),
                         ));
-                        current = Some(tools_acc.len() - 1);
+                        let idx = tools_acc.len() - 1;
+                        current = Some(idx);
+                        draft.tool(idx, &tools_acc[idx].1, "", on_event);
                     }
                 }
                 Some("content_block_delta") => {
@@ -284,6 +287,13 @@ pub async fn stream(
                             .and_then(|v| v.as_str())
                     {
                         tools_acc[idx].2.push_str(part);
+                        draft.tool(idx, &tools_acc[idx].1, part, on_event);
+                    }
+                    if let Some(text) = delta
+                        .and_then(|d| d.get("thinking"))
+                        .and_then(|v| v.as_str())
+                    {
+                        draft.reasoning(text, on_event);
                     }
                     if let Some(text) = delta.and_then(|d| d.get("text")).and_then(|v| v.as_str()) {
                         on_event(ChatEvent::Delta {
@@ -313,6 +323,7 @@ pub async fn stream(
             }
         }
     }
+    draft.flush(on_event);
     let tool_calls = tools_acc
         .into_iter()
         .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())

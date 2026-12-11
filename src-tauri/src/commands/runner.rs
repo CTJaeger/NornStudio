@@ -23,6 +23,7 @@ use crate::commands::search;
 use crate::commands::skills;
 use crate::commands::web;
 use crate::commands::workflows;
+use crate::commands::{command_guard, file_backups, journal, write_access};
 use crate::providers::{self, ActionClass, ChatEvent, ChatMessage, ProviderConfig, ToolSpec};
 use serde_json::json;
 
@@ -188,10 +189,6 @@ pub struct ChatState {
     /// channel -> argv keys the user chose "always allow" for. Exact-match
     /// only: a different argv (even one flag apart) asks again.
     pub(in crate::commands) allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// conversation -> action classes the user chose "always allow" for
-    /// (Phase 3a). Class-level grants (a write that may proceed without
-    /// re-asking), distinct from the exact-argv command set above.
-    pub(in crate::commands) allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     /// Monotonic source of approval ids.
     pub(in crate::commands) approval_ids: Arc<AtomicU64>,
 }
@@ -256,16 +253,17 @@ pub(crate) fn short_detail(text: &str) -> String {
 struct ApprovalCtx {
     approvals: Arc<Mutex<ApprovalMap>>,
     allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    allowed_classes: Arc<Mutex<HashMap<String, Vec<ActionClass>>>>,
     approval_ids: Arc<AtomicU64>,
     /// Per-conversation approval mode: true skips the approval card for
-    /// both run_command and write_file in this conversation.
+    /// write_file in this conversation. Commands go by command_guard, and
+    /// sensitive files ask in every mode.
     auto_approve: bool,
     /// Registry + task so the parked card shows up in the follow view, and
     /// the app handle to push the snapshot with.
     app: tauri::AppHandle,
     agents: AgentState,
     task_id: String,
+    journal: journal::Turn,
 }
 
 /// One local AI tool endpoint the Tools page knows about (a discovered scan
@@ -347,7 +345,6 @@ pub fn start_turn(
     let cancels_for_task = cancels.clone();
     let approvals = state.approvals.clone();
     let allowed = state.allowed.clone();
-    let allowed_classes = state.allowed_classes.clone();
     let approval_ids = state.approval_ids.clone();
 
     // Governor: reject (with a clear message) when we already use our share.
@@ -530,6 +527,37 @@ pub fn start_turn(
                         .to_string(),
                 );
             }
+            // Without this a model guesses the system it works on, and wrong.
+            if workspace_root.is_some() || exec_tools.unwrap_or(false) {
+                system_parts.push(platform_note(std::env::consts::OS));
+            }
+            // Every note here is English; without this, answers drift into it.
+            if kind_for_mem == "chat" {
+                system_parts.push(
+                    "Write in the language the user writes in, in every message of the \
+                     turn, also between tool calls. The language of these instructions, \
+                     of files and of tool output does not matter for that."
+                        .to_string(),
+                );
+            }
+            // The app takes this line out and offers it as a draft reply
+            // (src/lib/suggestion.ts).
+            if kind_for_mem == "chat" {
+                system_parts.push(
+                    "When your turn is over and you wait for the user, close the last \
+                     message with one extra line that holds what the USER will answer \
+                     you, in the user's words and language, at most ten words. If your \
+                     message asks something, it is the answer to that question, never \
+                     the question itself: after \"Does the layout look right?\" write \
+                     <norn-reply>Yes, looks right</norn-reply>. After a finished task it \
+                     is the user's next request: <norn-reply>Now add a search field\
+                     </norn-reply>. Never put your own words, a status or a question \
+                     there. The app shows it as the user's draft, so do not mention it. \
+                     Leave it out when no answer is likely, and never write it before a \
+                     tool call."
+                        .to_string(),
+                );
+            }
             // Command-failure literacy (user report 2026-12-11): the model
             // read a Cloudflare 403 on curl's default user agent as "crates.io
             // unreachable" and nearly reported a false blocker. One failed
@@ -607,17 +635,18 @@ pub fn start_turn(
             let approval_ctx = ApprovalCtx {
                 approvals: approvals.clone(),
                 allowed: allowed.clone(),
-                allowed_classes: allowed_classes.clone(),
                 approval_ids: approval_ids.clone(),
                 auto_approve,
                 app: app_for_task.clone(),
                 agents: agents.clone(),
                 task_id: channel_for_approval.clone(),
+                journal: journal::Turn::new(&app_for_task, &allow_key_for_task, &exec_cwd),
             };
             let mut history = messages;
             // Assigned on every loop iteration; the context-pause break
             // exits before the first assignment, hence the explicit None.
             let mut usage = None;
+            let mut uncounted = 0u64;
             let mut rounds = 0u32;
             let mut parse_retries = 0u32;
             // Failing tool results since the last success, and the retry
@@ -796,6 +825,10 @@ pub fn start_turn(
                     specs.push(generate_image_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
+                let round_estimate = estimate_history_tokens(&history, system.as_deref());
+                emit(ChatEvent::ContextSize {
+                    tokens: round_estimate + uncounted,
+                });
                 let outcome = match providers::stream_chat(
                     &config,
                     api_key.as_deref(),
@@ -852,6 +885,17 @@ pub fn start_turn(
                     }
                 };
                 usage = outcome.usage;
+                // The provider's own count also covers what the estimate
+                // cannot see (tool specs, templates): carry the difference.
+                if let Some(u) = &usage
+                    && let Some(input) = u.input_tokens
+                {
+                    let real = input + u.output_tokens.unwrap_or(0);
+                    uncounted = real.saturating_sub(round_estimate);
+                    emit(ChatEvent::ContextSize {
+                        tokens: round_estimate + uncounted,
+                    });
+                }
                 if outcome.tool_calls.is_empty() {
                     // Self-healing tail: the model wants to end with a summary
                     // while its tool results are still failing. Hold the turn
@@ -982,6 +1026,7 @@ pub fn start_turn(
                 let mut round_all_malformed = true;
                 for call in &outcome.tool_calls {
                     log::debug!("tool call {} {}", call.name, call.arguments);
+                    approval_ctx.journal.begin(&call.name, &call.arguments);
                     emit(ChatEvent::ToolCall {
                         name: call.name.clone(),
                         arguments: call.arguments.clone(),
@@ -1106,6 +1151,7 @@ pub fn start_turn(
                     } else {
                         Err(format!("unknown tool: {}", call.name))
                     };
+                    approval_ctx.journal.end(&result);
                     let (ok, detail) = match &result {
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),
@@ -1291,7 +1337,7 @@ pub fn cancel_turn(
 /// Parks the turn on a user approval card and waits for the decision. Returns
 /// `Err` when the user denies, the card times out, or the turn is cancelled
 /// (the dropped sender reads as "denied"). "Always" is recorded per class of
-/// grant: the exact argv for commands, the action class for writes.
+/// grant: the folder for writes and project work, else the exact argv.
 // The approval flow needs the card context, the allow-lists and the emit
 // closure side by side; splitting them would scatter one decision path.
 #[allow(clippy::too_many_arguments)]
@@ -1307,30 +1353,55 @@ async fn await_approval(
     // channel name), and tokio::spawn needs the whole future Send.
     emit: &(dyn Fn(ChatEvent) + Sync),
 ) -> Result<(), String> {
-    let preapproved = ctx.auto_approve
-        || match class {
-            // Exact-argv allowlist fallbacks for conversations that run in
-            // ask mode: remembered commands, remembered write classes.
-            ActionClass::Command => ctx
-                .allowed
-                .lock()
-                .map(|m| {
+    // "Always" means the folder, not this one command.
+    let mut for_folder = matches!(class, ActionClass::Write);
+    let (can_always, preapproved) = match class {
+        ActionClass::Command => {
+            let broad = write_access::is_broad(cwd);
+            match command_guard::classify(&argv, cwd, broad) {
+                command_guard::Verdict::Blocked(reason) => {
+                    ctx.journal.decided("blocked");
+                    log::warn!("command blocked: {reason}");
+                    return Err(format!(
+                        "Norn Studio blocked this command because {reason}. Do not try to \
+                         reach the same result another way; tell the user what you wanted \
+                         to do and why."
+                    ));
+                }
+                command_guard::Verdict::Safe => (true, Some("safe")),
+                command_guard::Verdict::AskEveryTime => (false, None),
+                command_guard::Verdict::Project(_) => {
+                    for_folder = true;
+                    let known = write_access::commands_granted(&ctx.app, cwd);
+                    (true, known.then_some("remembered"))
+                }
+                // Remembered: the exact argv, for this conversation.
+                command_guard::Verdict::Ask => {
                     let key = argv_key(&argv);
-                    m.get(scope)
-                        .is_some_and(|list| list.iter().any(|a| a == &key))
-                })
-                .unwrap_or(false),
-            ActionClass::Write => ctx
-                .allowed_classes
-                .lock()
-                .map(|m| {
-                    m.get(scope)
-                        .is_some_and(|list| list.contains(&ActionClass::Write))
-                })
-                .unwrap_or(false),
-        };
-    if preapproved {
-        log::debug!("approval skipped for {target} (auto mode or allowlist)");
+                    let known = ctx
+                        .allowed
+                        .lock()
+                        .map(|m| m.get(scope).is_some_and(|l| l.contains(&key)))
+                        .unwrap_or(false);
+                    (true, known.then_some("remembered"))
+                }
+            }
+        }
+        ActionClass::Write => {
+            let can_grant = write_access::can_grant(cwd, &target);
+            let preapproved = if write_access::is_sensitive(cwd, &target) {
+                None
+            } else if ctx.auto_approve {
+                Some("auto")
+            } else {
+                (can_grant && write_access::is_granted(&ctx.app, cwd)).then_some("remembered")
+            };
+            (can_grant, preapproved)
+        }
+    };
+    if let Some(how) = preapproved {
+        ctx.journal.decided(how);
+        log::debug!("approval skipped for {target} ({how})");
         return Ok(());
     }
     // The id keeps the CHANNEL prefix (not the scope): chat_cancel and the
@@ -1355,10 +1426,18 @@ async fn await_approval(
         target: target.clone(),
         argv: argv.clone(),
         cwd: cwd.display().to_string(),
+        always: can_always,
+        for_folder,
         timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
+    let mut how = "user";
     let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(d)) => d,
+        Ok(Ok(d)) => {
+            if matches!(d, ApprovalDecision::Deny) {
+                how = "denied";
+            }
+            d
+        }
         // Timed out, or the turn was cancelled (sender dropped): deny. The
         // two are logged apart: a silent five-minute stall and a cancel read
         // the same in the UI otherwise.
@@ -1367,13 +1446,16 @@ async fn await_approval(
                 "approval {id} for {target} timed out after {}s — denied",
                 APPROVAL_TIMEOUT.as_secs()
             );
+            how = "timeout";
             ApprovalDecision::Deny
         }
         Ok(Err(_)) => {
             log::warn!("approval {id} for {target}: sender dropped (turn cancelled?) — denied");
+            how = "cancelled";
             ApprovalDecision::Deny
         }
     };
+    ctx.journal.decided(how);
     log::debug!("approval {id} for {target}: {decision:?}");
     if let Ok(mut map) = ctx.approvals.lock() {
         map.remove(&id);
@@ -1394,23 +1476,42 @@ async fn await_approval(
         ApprovalDecision::Allow => Ok(()),
         ApprovalDecision::Always => {
             match class {
+                ActionClass::Command if for_folder => {
+                    if let Err(e) = write_access::grant_commands(&ctx.app, cwd) {
+                        log::warn!("the folder grant was not saved: {e}");
+                    }
+                }
                 ActionClass::Command => {
                     let key = argv_key(&argv);
-                    if let Ok(mut map) = ctx.allowed.lock() {
+                    if can_always && let Ok(mut map) = ctx.allowed.lock() {
                         map.entry(scope.to_string()).or_default().push(key);
                     }
                 }
                 ActionClass::Write => {
-                    if let Ok(mut map) = ctx.allowed_classes.lock() {
-                        map.entry(scope.to_string())
-                            .or_default()
-                            .push(ActionClass::Write);
+                    if can_always && let Err(e) = write_access::grant(&ctx.app, cwd) {
+                        log::warn!("the folder grant was not saved: {e}");
                     }
                 }
             }
             Ok(())
         }
     }
+}
+
+/// Which computer the model works on.
+fn platform_note(os: &str) -> String {
+    let (name, hint) = match os {
+        "windows" => (
+            "Windows",
+            " Use Windows paths and Windows programs; Unix tools may be missing. Shell \
+             built-ins and script wrappers (dir, type, copy, npm, npx) only start as \
+             [\"cmd\", \"/c\", …]. Windows desktop programs can be built and started here.",
+        ),
+        "macos" => ("macOS", ""),
+        "linux" => ("Linux", ""),
+        other => (other, ""),
+    };
+    format!("This computer runs {name}; files and commands act on it directly.{hint}")
 }
 
 /// The system-section note for the Tools page's endpoint list. Names each
@@ -1652,11 +1753,28 @@ async fn run_command_approved(
         emit,
     )
     .await?;
+    if let command_guard::Verdict::Project(files) =
+        command_guard::classify(&argv, cwd, write_access::is_broad(cwd))
+    {
+        let base = file_backups::base_dir(&ctx.app)?;
+        for file in files {
+            file_backups::keep(&base, &file)?;
+        }
+    }
     exec::run(&argv, cwd).await
 }
 
+/// Whether `path` lies in `own`, however it is spelled: judged by the deepest
+/// folder on the way that exists.
+fn in_own_data(path: &std::path::Path, own: &std::path::Path) -> bool {
+    let own = own.canonicalize().unwrap_or_else(|_| own.to_path_buf());
+    path.ancestors()
+        .find_map(|p| p.canonicalize().ok())
+        .is_some_and(|real| real.starts_with(&own))
+}
+
 /// One write_file call (Phase 3a): ask the user (unless writes are already
-/// allowed for this conversation), then write. Read-only file tools and
+/// allowed in this folder), keep the version it replaces, then write. Read-only file tools and
 /// search skip this entirely.
 async fn write_file_approved(
     arguments: &str,
@@ -1673,6 +1791,14 @@ async fn write_file_approved(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("?")
         .to_string();
+    // The journal, the grants and the backups are not the model's to change.
+    if let Ok((path, _)) = file_tools::write_plan(arguments, root)
+        && let Ok(own) = journal::dir(&ctx.app)
+        && in_own_data(&path, own.parent().unwrap_or(&own))
+    {
+        ctx.journal.decided("blocked");
+        return Err("Norn Studio's own data cannot be changed by a tool call".to_string());
+    }
     await_approval(
         ActionClass::Write,
         target,
@@ -1684,5 +1810,11 @@ async fn write_file_approved(
         emit,
     )
     .await?;
+    let (path, content) = file_tools::write_plan(arguments, root)?;
+    file_backups::save(
+        &file_backups::base_dir(&ctx.app)?,
+        &path,
+        content.as_bytes(),
+    )?;
     file_tools::execute("write_file", arguments, root)
 }

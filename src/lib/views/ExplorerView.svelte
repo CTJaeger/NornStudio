@@ -8,6 +8,13 @@ import { onMount } from 'svelte';
 import { ui, type TreeNode } from '../stores/ui.svelte';
 import { git } from '../stores/git.svelte';
 import { scm } from '../stores/scm.svelte';
+import {
+	fileBackupDeleted,
+	fileBackupList,
+	fileBackupUndelete,
+	type DeletedFile,
+	type FileBackup
+} from '../ipc';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
@@ -88,9 +95,53 @@ function submitCreate(): void {
 /** 2.5: right-click row menu. Fixed-position, clamped so the menu never
  *  leaves the window; closes on outside pointerdown or Escape. */
 function contextMenuStyle(x: number, y: number): string {
-	const left = Math.max(4, Math.min(x, window.innerWidth - 170));
-	const top = Math.max(4, Math.min(y, window.innerHeight - 90));
+	const left = Math.max(4, Math.min(x, window.innerWidth - (showBackups ? 240 : 190)));
+	const top = Math.max(4, Math.min(y, window.innerHeight - (showBackups ? 250 : 120)));
 	return `left: ${left}px; top: ${top}px`;
+}
+
+/** Versions of the row's file the model has overwritten. */
+let backups = $state<FileBackup[]>([]);
+let showBackups = $state(false);
+/** Files under the row's folder that a command of the model deleted. */
+let deleted = $state<DeletedFile[]>([]);
+$effect(() => {
+	const path = ui.contextMenu?.path;
+	backups = [];
+	deleted = [];
+	showBackups = false;
+	if (!path) return;
+	let stale = false;
+	fileBackupList(path)
+		.then((list) => {
+			if (!stale) backups = list;
+		})
+		.catch(() => undefined);
+	fileBackupDeleted(path)
+		.then((list) => {
+			if (!stale) deleted = list;
+		})
+		.catch(() => undefined);
+	return () => {
+		stale = true;
+	};
+});
+
+function menuRestore(atMs: number): void {
+	const cm = ui.contextMenu;
+	ui.contextMenu = null;
+	if (cm) void ui.restoreVersion(cm.path, atMs);
+}
+
+async function menuUndelete(id: string): Promise<void> {
+	ui.contextMenu = null;
+	try {
+		await fileBackupUndelete(id);
+		ui.setStatus(t('explorer.undeleted'), 'ok');
+		await ui.reloadWorkspace();
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
 }
 
 function menuRename(): void {
@@ -206,18 +257,36 @@ $effect(() => {
 
 	{#if ui.contextMenu}
 		<div class="ctx-menu" style={contextMenuStyle(ui.contextMenu.x, ui.contextMenu.y)} role="menu">
-			<button role="menuitem" onclick={menuRename}>{t('explorer.rename')}</button>
-			<button
-				role="menuitem"
-				class="danger"
-				onclick={() => {
-					const cm = ui.contextMenu;
-					ui.contextMenu = null;
-					if (cm) void ui.deleteEntry(cm.path);
-				}}
-			>
-				{t('explorer.delete')}
-			</button>
+			{#if showBackups}
+				{#each deleted as d (d.id)}
+					<button role="menuitem" title={d.path} onclick={() => void menuUndelete(d.id)}>
+						{d.path}
+					</button>
+				{/each}
+				{#each backups as b (b.at_ms)}
+					<button role="menuitem" onclick={() => menuRestore(b.at_ms)}>
+						{new Date(b.at_ms).toLocaleString()} · {Math.max(1, Math.round(b.size / 1024))} KB
+					</button>
+				{/each}
+			{:else}
+				{#if backups.length > 0 || deleted.length > 0}
+					<button role="menuitem" onclick={() => (showBackups = true)}>
+						{t(deleted.length > 0 ? 'explorer.deletedFiles' : 'explorer.versions')}
+					</button>
+				{/if}
+				<button role="menuitem" onclick={menuRename}>{t('explorer.rename')}</button>
+				<button
+					role="menuitem"
+					class="danger"
+					onclick={() => {
+						const cm = ui.contextMenu;
+						ui.contextMenu = null;
+						if (cm) void ui.deleteEntry(cm.path);
+					}}
+				>
+					{t('explorer.delete')}
+				</button>
+			{/if}
 		</div>
 	{/if}
 
@@ -447,6 +516,8 @@ $effect(() => {
 		position: fixed;
 		z-index: 50;
 		min-width: 150px;
+		max-height: 240px;
+		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
 		gap: 2px;

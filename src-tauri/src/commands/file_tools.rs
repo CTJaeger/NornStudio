@@ -226,6 +226,22 @@ fn ensure_norn_gitignored(root: &Path) -> Result<(), String> {
     std::fs::write(&path, updated).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// Where a write_file call will land and what it will write, without touching
+/// the disk: the backup of the old version is taken from there.
+pub(crate) fn write_plan(arguments: &str, root: &Path) -> Result<(PathBuf, String), String> {
+    let args: Value =
+        serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
+    let given = resolve_in_root(root, arg_path(&args)?)?;
+    let path = match (given.parent() == Some(root), given.file_name()) {
+        (true, Some(name)) if looks_like_scratch(&name.to_string_lossy()) => {
+            root.join(".norn").join(name)
+        }
+        _ => given,
+    };
+    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+    Ok((path, content.to_string()))
+}
+
 fn write_file(args: &Value, root: &Path) -> Result<String, String> {
     let given = resolve_in_root(root, arg_path(args)?)?;
     let mut redirected_from: Option<PathBuf> = None;

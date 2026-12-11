@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Session tree** — a sidebar view lists every project with its chat sessions;
+  sessions can be added and named there, and chats that belong to a project
+  are no longer evicted by the 50-chat limit.
+- **Live status line** — while the model thinks, writes a file or prepares a
+  tool call, the chat shows what it is doing, how much has arrived and for how
+  long; a click opens the text as it is being written.
+- **Write without asking, per folder** — the write card can allow a folder
+  for good, and the composer shows the grant and takes it back. Files that run
+  code or steer the project (scripts, build files, git internals) still ask.
+- **Run in the project without asking** — building, starting the project's own
+  programs and deleting single files can be allowed per folder; deleted files
+  are kept and come back from the explorer's folder menu.
+- **Overwritten files can be brought back** — every file the model overwrites
+  is kept (ten versions), restorable from the explorer's row menu.
+- **Journal** — every command, file and web access of the model is recorded
+  with the chat, who allowed it and how it ended; secrets are blanked out.
+- **Command guard** — destructive commands are refused, harmless reads run
+  without a card, everything else asks even while auto-approve is on.
+- **Clearer chat transcript** — tool steps show where they happened, folded
+  into one line per run; questions and their answers stay in the transcript;
+  an interrupted answer can be continued with one click.
+- **Calmer chat layout** — one centered column: own messages as bubbles,
+  answers as plain text, tool steps as quiet lines; provider and model share
+  one picker, and the less used controls moved into one menu.
+- **Rename chats in the tab bar** — a double-click on a tab edits its name.
+- **Tidier GitHub list** — one searchable row per repository with its last
+  push; repositories found on this computer come first and open with a click.
+- **Suggested reply** — after an answer the empty input shows the reply the
+  user is likely to give; Tab takes it over, typing replaces it.
+- **Faster switching between chats** — the session tree lists the latest chats
+  of all projects, folds per project and marks chats that work or wait;
+  Ctrl+Tab returns to the previous chat.
+- **Back where you left off** — the app starts with the sidebar view, project
+  and chat that were open last; projects are renamed in the session tree.
+- **Permissions menu** — web, commands, writing and auto-approve sit in one
+  menu.
+- **Answers follow the user's language** — the model is told to write in the
+  language it is addressed in.
+
 ### Fixed
 
 - **Pull requests from a fork** — the create card takes the branch from any
@@ -16,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an error, a pull without diverging work fast-forwards instead of adding a
   merge commit and never overwrites local changes, and committing resolved
   conflicts concludes the merge.
+- **Running answers survive closing the app** — progress is saved every few
+  seconds, shows as interrupted after a restart, and closing the window while
+  a turn runs asks first.
+- **Projects survive a restart on Windows** — the registry only accepted POSIX
+  paths on load and dropped every Windows project with its remembered chats.
+- **Waiting cards are visible** — approval and question cards stay in view
+  right above the composer, and the question countdown ticks.
+- **Commands work on Windows** — they get the folders Windows programs need
+  (builds failed without them), and the model is told which system it runs on.
+- **Context display during a turn** — it counts tool results as they arrive.
 
 ## [0.30.25] - 2026-12-11
 
