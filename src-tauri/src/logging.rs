@@ -36,10 +36,7 @@ pub fn sink_path() -> Option<PathBuf> {
         return Some(base.join("logs").join(LOG_FILE));
     }
     let home = crate::paths::home_dir()?;
-    Some(
-        home.join(".local/share/app.nornstudio/logs")
-            .join(LOG_FILE),
-    )
+    Some(home.join(".local/share/app.nornstudio/logs").join(LOG_FILE))
 }
 
 /// Civil date from days since 1970-01-01 (Hinnant's algorithm), so the log
