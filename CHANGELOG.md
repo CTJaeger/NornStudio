@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.21] - 2026-12-11
+
+### Fixed
+
+- **Stuck detection counts rounds, not bursts** — a single round holding a
+  burst of instant argv rejections (a small model embedding raw code in
+  argv: 34 refusals in 21 ms) counted as dozens of "failing actions" and
+  failed the turn as stuck after two self-analysis rounds. The failing
+  trigger now counts consecutive all-fail *rounds* (four), and a round of
+  pre-execution refusals is one round. When a failing round is dominated by
+  malformed arguments, the self-analysis note now tells the model to write
+  the code to a file and run it instead of putting it in argv.
+
+### Added
+
+- **The stuck escape actually asks the user** — after the self-analysis
+  rounds pass without progress the turn no longer fails with a message that
+  only says a decision is needed; it parks a decision card (the ask_user
+  mechanism): "Try a different approach", "Skip this step and continue",
+  "Stop the task". An answer resumes the turn with the stuck counters
+  reset; Stop or an unanswered question ends the turn.
+
 ## [0.30.20] - 2026-12-11
 
 ### Changed
