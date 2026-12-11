@@ -670,8 +670,11 @@ fn project_step(
 /// Where a path leads, if that is inside the project. Links are followed.
 fn inside(word: &str, base: &Path, root: &Path) -> Option<PathBuf> {
     // A colon past the drive letter names a data stream; `,` and `=` part
-    // words in cmd.
+    // words in cmd. Off Windows a backslash is part of a name to the file
+    // system but a separator to some programs, so nobody can tell where the
+    // path leads.
     if word.trim().is_empty()
+        || (!cfg!(windows) && word.contains('\\'))
         || word.contains(['*', '?', '%', '$', '~', ',', '=', '"'])
         || word
             .char_indices()
@@ -1005,6 +1008,7 @@ mod tests {
             &["python", "-c", "print(1)"],
             &["rm", "-rf", "app"],
             &["rm", "../x"],
+            &["rm", "..\\x"],
             &["git", "push"],
             &["powershell", "Remove-Item app/a.cs"],
         ] {
