@@ -76,9 +76,36 @@ jobs:
           name: windows-bundles
           path: artifacts/
 
+  macos:
+    name: macOS dmg (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      # Universal: one dmg for Apple Silicon and Intel Macs alike.
+      - run: npm run tauri build -- --target universal-apple-darwin
+      - name: Collect dmg
+        run: |
+          mkdir -p artifacts
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-bundles
+          path: artifacts/
+
   release:
     name: GitHub Release
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
