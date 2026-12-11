@@ -266,8 +266,16 @@ pub async fn stream(
 
     use futures_util::StreamExt;
     // `[DONE]` ends the stream even if the server keeps the connection open;
-    // an idle timeout bounds servers that stall mid-stream.
+    // an idle timeout bounds servers that stall mid-stream; the wall-clock
+    // cap bounds servers that stay open with keep-alives and never deliver.
+    let started = std::time::Instant::now();
     'events: loop {
+        if started.elapsed() > super::STREAM_WALL_TIMEOUT {
+            return Err(format!(
+                "the model call ran longer than {}s without finishing — the server is most likely stuck; stop and retry the turn",
+                super::STREAM_WALL_TIMEOUT.as_secs()
+            ));
+        }
         let next = tokio::time::timeout(super::STREAM_IDLE_TIMEOUT, stream.next()).await;
         let chunk = match next {
             Ok(Some(chunk)) => chunk.map_err(|e| format!("stream interrupted: {e}"))?,

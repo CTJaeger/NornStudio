@@ -57,6 +57,10 @@ const ENV_ALLOWLIST: &[&str] = &[
     // git/ssh children authenticate with the user's agent or identity keys;
     // without the socket an ssh-agent-backed clone cannot find its keys.
     "SSH_AUTH_SOCK",
+    // gh reads its stored token from the OS keyring over the session bus —
+    // the same source the user's terminal uses; without the address gh falls
+    // back to interactive browser auth (the hang of 2026-12-11).
+    "DBUS_SESSION_BUS_ADDRESS",
 ];
 
 /// Set on every child, always: a GUI turn has no terminal and no browser, so

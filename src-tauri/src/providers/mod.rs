@@ -355,6 +355,12 @@ pub enum ChatEvent {
 /// long is treated as stalled (the task — and its governor slot — would
 /// otherwise hang forever while the frontend already saw a final answer).
 pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// The wall-clock cap for one model call. The idle timeout bounds silence,
+/// but a server that keeps the connection open with keep-alive payloads
+/// never goes idle — it can stream nothing useful forever (user report
+/// 2026-12-11: a turn sat silent for an hour until the user stopped it).
+/// Beyond the cap the call fails with a readable error instead.
+pub const STREAM_WALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Caps a backend error body before it reaches the UI: a hostile or broken
 /// endpoint must not force large allocations or dump arbitrary content into
