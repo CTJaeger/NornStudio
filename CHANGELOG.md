@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (small, normal, large, extra large); it applies immediately and is
   remembered. Normal keeps the design's size.
 
+### Fixed
+
+- **Stop ends the whole command on Windows** — the next step of a command
+  chain could still start for a moment.
+
 ## [0.30.26] - 2026-12-11
 
 ### Added

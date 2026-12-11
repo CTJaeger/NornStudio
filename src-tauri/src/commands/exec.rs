@@ -336,16 +336,14 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start `{}`: {e}", argv[0]))?;
-    // Declared after the child, so it goes first when a stop drops both: the
-    // tree can only be walked while its root is alive.
-    let mut tree = KillTree(child.id());
+    let mut tree = KillTree::of(&child);
 
     let out = Capture::of(child.stdout.take().expect("piped stdout"));
     let err = Capture::of(child.stderr.take().expect("piped stderr"));
     let timeout = timeout_for(argv);
     match tokio::time::timeout(timeout, child.wait()).await {
         Ok(status) => {
-            tree.0 = None;
+            tree.release();
             let status = status.map_err(|e| format!("waiting for the command failed: {e}"))?;
             // The output ends with the command, unless a program it started
             // keeps the pipes open: that one is not waited for.
@@ -363,7 +361,7 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
             }
         }
         Err(_) if may_stay_open(argv) => {
-            tree.0 = None;
+            tree.release();
             let body = format!(
                 "`{}` is still running after {}s and stays open (pid {}). It has to be closed \
                  before its files can be built again.\n{}",
@@ -392,28 +390,71 @@ const PIPE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Ends a command with everything it started: killing `cmd` alone leaves the
-/// build it runs behind.
-struct KillTree(Option<u32>);
+/// Ends a command with everything it started, unless released: killing `cmd`
+/// alone leaves the build it runs behind. Elsewhere kill_on_drop ends the
+/// command itself.
+struct KillTree {
+    /// The job object that holds the command, as an integer so the turn's
+    /// future stays `Send`.
+    #[cfg(windows)]
+    job: Option<isize>,
+}
 
+#[cfg(not(windows))]
+impl KillTree {
+    fn of(_child: &tokio::process::Child) -> Self {
+        Self {}
+    }
+
+    fn release(&mut self) {}
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const u8, name: *const u16) -> isize;
+    fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+    fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+#[cfg(windows)]
+impl KillTree {
+    /// A job ends all its processes at once. Ending them one by one would let
+    /// a shell go on to the next step of its line.
+    fn of(child: &tokio::process::Child) -> Self {
+        // SAFETY: no arguments to read; the result is checked below.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job == 0 {
+            log::warn!("no job object: a stop may leave programs behind");
+            return Self { job: None };
+        }
+        let tree = Self { job: Some(job) };
+        if let Some(process) = child.raw_handle() {
+            // SAFETY: both handles are open, the child owns its own.
+            if unsafe { AssignProcessToJobObject(job, process as isize) } == 0 {
+                log::warn!("command not in its job: a stop may leave programs behind");
+            }
+        }
+        tree
+    }
+
+    fn release(&mut self) {
+        if let Some(job) = self.job.take() {
+            // SAFETY: open and ours; taken, so closed only once.
+            unsafe { CloseHandle(job) };
+        }
+    }
+}
+
+#[cfg(windows)]
 impl Drop for KillTree {
     fn drop(&mut self) {
-        let Some(pid) = self.0.take() else { return };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            let _ = std::process::Command::new(Path::new(&root).join(r"System32\taskkill.exe"))
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        if let Some(job) = self.job {
+            // SAFETY: open until `release` closes it.
+            unsafe { TerminateJobObject(job, 1) };
         }
-        // Elsewhere kill_on_drop ends the command itself.
-        #[cfg(not(windows))]
-        let _ = pid;
+        self.release();
     }
 }
 
