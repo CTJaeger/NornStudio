@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.23] - 2026-12-11
+
+### Added
+
+- **GitHub SSH key support** — the git2 build now carries the libgit2 SSH
+  transport, clone URLs accept the ssh forms (`ssh://…` and the pasted
+  `git@host:path` shape, normalized to ssh://), and the repository list
+  offers a "Clone via SSH" button per repo that authenticates with the
+  machine's identity key or agent instead of the vault token. Command
+  children get the ssh-agent socket and non-interactive settings
+  (`GIT_TERMINAL_PROMPT=0`, `GH_PROMPT_DISABLED=1`, batch-mode SSH) so a
+  `gh` or git child can never hang on a browser or terminal prompt.
+- **Create repository** — the GitHub view gets a name + private form that
+  creates a repository through the API with the stored token; the name goes
+  through the same charset gate as owner/repo slugs.
+
 ## [0.30.22] - 2026-12-11
 
 ### Fixed
