@@ -87,6 +87,7 @@ pub fn run() {
             commands::github::gh_import_token,
             commands::github::github_disconnect,
             commands::github::github_list_repos,
+            commands::github::github_repo_create,
             commands::github::git_clone,
             commands::scm::git_diff,
             commands::scm::git_stage,

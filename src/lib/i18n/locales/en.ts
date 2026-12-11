@@ -143,10 +143,17 @@ export default {
 	'github.loading': 'Loading…',
 	'github.noRepos': 'No repositories returned.',
 	'github.clone': 'Clone',
+	'github.cloneSsh': 'Clone via SSH',
+	'github.cloneSshHint':
+		'Clones with the ssh identity key or agent on this machine — no token involved.',
 	'github.cloning': 'Cloning…',
 	'github.cloned': 'Cloned {name} into the workspace',
 	'github.noWorkspace': 'Open a folder in the explorer first — the clone lands inside it.',
 	'github.private': 'private',
+	'github.repoNamePlaceholder': 'new repository name',
+	'github.create': 'Create',
+	'github.creating': 'Creating…',
+	'github.created': 'Created {name}',
 	'editor.discardTab': 'This tab has unsaved changes. Close it anyway?',
 	'editor.discardTabsConfirm': 'Tabs with unsaved changes are inside the deleted folder. Delete it anyway?',
 	'editor.projectSwitchConfirm':

@@ -70,6 +70,8 @@ pub struct GithubRepo {
     #[serde(default)]
     pub clone_url: String,
     #[serde(default)]
+    pub ssh_url: String,
+    #[serde(default)]
     pub default_branch: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
@@ -101,20 +103,46 @@ fn validate_base_url(raw: &str) -> Result<reqwest::Url, String> {
 
 fn validate_clone_url(raw: &str) -> Result<reqwest::Url, String> {
     let trimmed = raw.trim();
+    // The scp-style form (git@host:path) is what people paste and what git
+    // accepts, but reqwest cannot parse it. Normalize it to ssh:// so one
+    // validated value serves the scheme check, the host match and libgit2.
+    let owned;
+    let candidate = match trimmed.split_once('@') {
+        Some((user, hostpath)) if !trimmed.starts_with("ssh://") => {
+            let (host, path) = hostpath
+                .split_once(':')
+                .filter(|(h, p)| !h.is_empty() && !p.is_empty())
+                .ok_or_else(|| format!("`{trimmed}` is not a valid clone URL"))?;
+            if !user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return Err(format!("`{trimmed}` is not a valid clone URL"));
+            }
+            owned = format!("ssh://{user}@{host}/{path}");
+            owned.as_str()
+        }
+        _ => trimmed,
+    };
     let url =
-        reqwest::Url::parse(trimmed).map_err(|_| format!("`{trimmed}` is not a valid URL"))?;
+        reqwest::Url::parse(candidate).map_err(|_| format!("`{trimmed}` is not a valid URL"))?;
     match url.scheme() {
-        // http is refused: the token would cross in plaintext. ssh/git schemes
-        // are refused until key handling lands (2c+).
-        "https" | "file" => {}
+        // http is refused: the token would cross in plaintext. ssh authenticates
+        // through the user's identity key or agent, never through the vault.
+        "https" | "ssh" | "file" => {}
         other => {
             return Err(format!(
-                "clone URL scheme `{other}` is not supported — use https (token) or file (local)"
+                "clone URL scheme `{other}` is not supported — use https (token), ssh (key) or file (local)"
             ));
         }
     }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("the clone URL must not embed credentials".to_string());
+    if url.password().is_some() {
+        return Err("the clone URL must not embed a password".to_string());
+    }
+    // Only the ssh form carries a username; an https username is a stray
+    // credential the vault token must never sit next to.
+    if url.scheme() != "ssh" && !url.username().is_empty() {
+        return Err("the clone URL must not embed a username".to_string());
     }
     Ok(url)
 }
@@ -598,10 +626,45 @@ pub async fn git_clone(
     };
     let t = target_path.clone();
     let out = target.clone();
-    tokio::task::spawn_blocking(move || clone_blocking(token.as_deref(), &url, &t))
+    // The normalized URL: scp-style input travels as the ssh:// form libgit2
+    // and the credential callback both understand.
+    let clone_str = clone.as_str().to_string();
+    tokio::task::spawn_blocking(move || clone_blocking(token.as_deref(), &clone_str, &t))
         .await
         .map_err(|e| format!("clone task failed: {e}"))??;
     Ok(out)
+}
+
+/// Create a repository on the configured host with the stored token — the
+/// write-side counterpart of the list/clone path. The name goes through the
+/// same charset gate as owner/repo slugs, so nothing can inject path
+/// segments; the description is capped like every other text field.
+#[tauri::command]
+pub async fn github_repo_create(
+    app: tauri::AppHandle,
+    base_url: String,
+    name: String,
+    description: Option<String>,
+    private: Option<bool>,
+) -> Result<GithubRepo, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let name = validate_slug(&name, "repository").map_err(input_failure)?;
+    let description = description
+        .map(|d| d.chars().take(MAX_TITLE_CHARS).collect::<String>())
+        .unwrap_or_default();
+    let token = read_token(&app).await?;
+    let body = serde_json::json!({
+        "name": name,
+        "description": description,
+        "private": private.unwrap_or(false),
+        "auto_init": false,
+    });
+    let v = api_request(&token, &base, "/user/repos", Some(&body), MAX_OBJECT_BYTES)
+        .await
+        .map_err(map_failure)?;
+    serde_json::from_value(v).map_err(|_| {
+        input_failure("the API returned an unexpected shape for the created repository".to_string())
+    })
 }
 // -- Phase 2e: pull requests, issues, comments, rate limit ------------------
 
@@ -1221,11 +1284,11 @@ mod tests {
     }
 
     #[test]
-    fn clone_url_allows_https_and_file_only() {
+    fn clone_url_accepts_https_file_and_ssh() {
         assert!(validate_clone_url("https://github.com/me/repo.git").is_ok());
         assert!(validate_clone_url("file:///tmp/repo.git").is_ok());
+        assert!(validate_clone_url("git@github.com:me/repo.git").is_ok());
         assert!(validate_clone_url("http://github.com/me/repo.git").is_err());
-        assert!(validate_clone_url("git@github.com:me/repo.git").is_err());
         assert!(validate_clone_url("https://tok@github.com/me/repo.git").is_err());
     }
 
@@ -1463,5 +1526,44 @@ mod tests {
             parse_branch_names(&serde_json::json!(many)).len(),
             MAX_LIST_ITEMS
         );
+    }
+
+    #[test]
+    fn clone_urls_accept_ssh_forms_without_passwords() {
+        let scp = validate_clone_url("git@github.com:Test0rMaik/NornStudio.git").unwrap();
+        assert_eq!(scp.scheme(), "ssh");
+        assert_eq!(scp.host_str(), Some("github.com"));
+        let explicit =
+            validate_clone_url("ssh://git@github.com/Test0rMaik/NornStudio.git").unwrap();
+        assert_eq!(explicit, scp);
+        assert!(validate_clone_url("https://github.com/a/b.git").is_ok());
+        // A password anywhere is a credential leak in the URL itself.
+        assert!(validate_clone_url("ssh://git:secret@github.com/a/b.git").is_err());
+        assert!(validate_clone_url("http://github.com/a/b.git").is_err());
+        // scp shape without a path, or with a password-ish user, is refused.
+        assert!(validate_clone_url("git@github.com:").is_err());
+        assert!(validate_clone_url("git user@github.com:a/b").is_err());
+    }
+
+    #[test]
+    fn repo_names_follow_the_slug_charset() {
+        assert!(validate_slug("norn-analytics", "repository").is_ok());
+        assert!(validate_slug("a/b", "repository").is_err());
+        assert!(validate_slug("", "repository").is_err());
+        assert!(validate_slug("has space", "repository").is_err());
+    }
+
+    /// Live transport check (needs network and, for ssh, a key registered with
+    /// GitHub): not run in CI.
+    #[test]
+    #[ignore]
+    fn live_clone_over_ssh_and_https() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        clone_blocking(None, "git@github.com:octocat/Hello-World.git", &ssh).unwrap();
+        assert!(ssh.join(".git").is_dir());
+        let https = dir.path().join("https");
+        clone_blocking(None, "https://github.com/octocat/Hello-World.git", &https).unwrap();
+        assert!(https.join(".git").is_dir());
     }
 }

@@ -54,6 +54,22 @@ const ENV_ALLOWLIST: &[&str] = &[
     "WAYLAND_DISPLAY",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    // git/ssh children authenticate with the user's agent or identity keys;
+    // without the socket an ssh-agent-backed clone cannot find its keys.
+    "SSH_AUTH_SOCK",
+];
+
+/// Set on every child, always: a GUI turn has no terminal and no browser, so
+/// tools that would prompt for a credential must fail fast instead of
+/// hanging (the `gh` browser-auth hang of 2026-12-11). SSH batch mode keeps
+/// an unknown host or a passphrase key from blocking the same way.
+const NONINTERACTIVE_ENV: &[(&str, &str)] = &[
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GH_PROMPT_DISABLED", "1"),
+    (
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
+    ),
 ];
 
 /// The tool offered to the model when command tooling is on and a workspace
@@ -201,6 +217,7 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
         .envs(std::env::vars().filter(|(k, _)| {
             ENV_ALLOWLIST.contains(&k.as_str()) || k.starts_with("LC_") || k.starts_with("XDG_")
         }))
+        .envs(NONINTERACTIVE_ENV.iter().copied())
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .stdout(Stdio::piped())
@@ -364,9 +381,19 @@ mod tests {
             .unwrap_or("");
         for line in stdout.lines() {
             let key = line.split('=').next().unwrap_or("");
-            let allowed =
-                ENV_ALLOWLIST.contains(&key) || key.starts_with("LC_") || key.starts_with("XDG_");
+            let allowed = ENV_ALLOWLIST.contains(&key)
+                || key.starts_with("LC_")
+                || key.starts_with("XDG_")
+                // The intentional non-interactive settings, not a leak.
+                || NONINTERACTIVE_ENV.iter().any(|(k, _)| *k == key);
             assert!(allowed, "env var {key:?} leaked past the filter");
+        }
+        // …and the non-interactive settings are present on every child.
+        for (key, value) in NONINTERACTIVE_ENV {
+            assert!(
+                out.contains(&format!("{key}={value}")),
+                "{key} must be set on every child"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

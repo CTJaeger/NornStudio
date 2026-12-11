@@ -931,6 +931,7 @@ export interface GithubRepo {
 	full_name: string;
 	private: boolean;
 	clone_url: string;
+	ssh_url: string;
 	default_branch: string | null;
 	updated_at: string | null;
 }
@@ -962,6 +963,15 @@ export function githubListRepos(baseUrl: string): Promise<GithubRepo[]> {
 /** Clones `url` into `target` (absolute, must not exist yet). */
 export function gitClone(baseUrl: string, url: string, target: string): Promise<string> {
 	return invoke<string>('git_clone', { baseUrl, url, target });
+}
+
+/** Creates a repository with the stored token; the name follows the slug charset. */
+export function githubRepoCreate(
+	baseUrl: string,
+	name: string,
+	privateRepo: boolean,
+): Promise<GithubRepo> {
+	return invoke('github_repo_create', { baseUrl, name, private: privateRepo });
 }
 
 // -- GitHub REST: PRs, issues, comments (Phase 2e) ----------------------------

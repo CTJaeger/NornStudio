@@ -1,6 +1,6 @@
 [package]
 name = "norn-studio"
-version = "0.30.22"
+version = "0.30.23"
 description = "Norn Studio - a standalone multi-provider AI development environment"
 authors = ["you"]
 edition = "2024"
@@ -53,7 +53,9 @@ log = "0.4"
 env_logger = "0.11"
 notify = "9.0.0"
 open = "5.4.5"
-git2 = "0.21.0"
+# ssh: the SSH transport for clone/push/pull over git@… remotes; without the
+# feature libgit2 builds without it and the ssh credential branch is dead.
+git2 = { version = "0.21.0", features = ["ssh"] }
 # Phase 1g chat attachments: clipboard image capture (arboard), PNG encoding
 # for the clipboard's raw RGBA buffer (image, jpeg codec only — the capture is
 # downscaled and JPEG-encoded here so the webview never touches a full-res

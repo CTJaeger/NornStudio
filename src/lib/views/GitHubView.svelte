@@ -16,6 +16,7 @@ import {
 	githubListRepos,
 	ghImportToken,
 	gitClone,
+	githubRepoCreate,
 	type GithubAuthStatus,
 	type GithubRepo,
 	type GithubUser
@@ -38,6 +39,10 @@ let loading = $state(false);
 /** Repo name while its clone runs; null when nothing is cloning. */
 let cloningName = $state<string | null>(null);
 let error = $state<string | null>(null);
+/** New-repo form: name, visibility and the create-in-flight flag. */
+let newRepoName = $state('');
+let newRepoPrivate = $state(false);
+let creatingRepo = $state(false);
 
 /** The configured API base; a non-string or empty config value falls back to
  *  the public endpoint rather than sending a malformed base to the backend. */
@@ -143,21 +148,42 @@ async function disconnect(): Promise<void> {
 	}
 }
 
-async function clone(repo: GithubRepo): Promise<void> {
+async function clone(repo: GithubRepo, viaSsh = false): Promise<void> {
 	const root = ui.workspacePath;
 	if (!root) {
 		ui.setStatus(t('github.noWorkspace'));
 		return;
 	}
+	const url = viaSsh && repo.ssh_url !== '' ? repo.ssh_url : repo.clone_url;
 	cloningName = repo.name;
 	error = null;
 	try {
-		await gitClone(baseUrl, repo.clone_url, `${root}/${repo.name}`);
+		await gitClone(baseUrl, url, `${root}/${repo.name}`);
 		ui.setStatus(t('github.cloned').replace('{name}', repo.name));
 	} catch (err) {
 		error = String(err);
 	} finally {
 		cloningName = null;
+	}
+}
+
+async function createRepo(): Promise<void> {
+	const name = newRepoName.trim();
+	if (name === '' || creatingRepo) {
+		return;
+	}
+	creatingRepo = true;
+	error = null;
+	try {
+		await githubRepoCreate(baseUrl, name, newRepoPrivate);
+		newRepoName = '';
+		newRepoPrivate = false;
+		ui.setStatus(t('github.created').replace('{name}', name));
+		await refresh();
+	} catch (err) {
+		error = String(err);
+	} finally {
+		creatingRepo = false;
 	}
 }
 
@@ -217,6 +243,26 @@ onMount(() => {
 	{#if status?.token_present}
 		<section class="repos">
 			<span class="gh-sub">{t('github.reposTitle')}</span>
+			<div class="row">
+				<input
+					class="new-repo-name"
+					type="text"
+					placeholder={t('github.repoNamePlaceholder')}
+					bind:value={newRepoName}
+					disabled={creatingRepo}
+					spellcheck={false}
+				/>
+				<label class="inline">
+					<input type="checkbox" bind:checked={newRepoPrivate} disabled={creatingRepo} />
+					{t('github.private')}
+				</label>
+				<button
+					disabled={creatingRepo || newRepoName.trim() === ''}
+					onclick={() => void createRepo()}
+				>
+					{creatingRepo ? t('github.creating') : t('github.create')}
+				</button>
+			</div>
 			{#if loading}
 				<p class="hint">{t('github.loading')}</p>
 			{:else if repos && repos.length > 0}
@@ -231,6 +277,15 @@ onMount(() => {
 							</div>
 							<div class="repo-line sub">
 								<span>{repo.default_branch ?? '?'}</span>
+								{#if repo.ssh_url !== ''}
+									<button
+										title={t('github.cloneSshHint')}
+										disabled={cloningName !== null}
+										onclick={() => void clone(repo, true)}
+									>
+										{cloningName === repo.name ? t('github.cloning') : t('github.cloneSsh')}
+									</button>
+								{/if}
 								<button
 									disabled={cloningName !== null || repo.clone_url === ''}
 									onclick={() => void clone(repo)}
@@ -317,6 +372,17 @@ onMount(() => {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+	}
+	.new-repo-name {
+		flex: 1;
+		min-width: 0;
+	}
+	.repos label.inline {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 11px;
+		color: var(--fg-muted);
 	}
 	.repo-line {
 		display: flex;

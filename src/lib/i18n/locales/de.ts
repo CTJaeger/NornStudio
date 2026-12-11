@@ -143,10 +143,17 @@ export default {
 	'github.loading': 'Lädt…',
 	'github.noRepos': 'Keine Repositories zurückgegeben.',
 	'github.clone': 'Klonen',
+	'github.cloneSsh': 'Über SSH klonen',
+	'github.cloneSshHint':
+		'Klont mit dem SSH-Schlüssel oder Agent auf diesem Rechner — ohne Token.',
 	'github.cloning': 'Klone…',
 	'github.cloned': '{name} in den Workspace geklont',
 	'github.noWorkspace': 'Öffne zuerst einen Ordner im Explorer — der Klon landet darin.',
 	'github.private': 'privat',
+	'github.repoNamePlaceholder': 'Name des neuen Repositories',
+	'github.create': 'Anlegen',
+	'github.creating': 'Lege an…',
+	'github.created': '{name} angelegt',
 	'editor.discardTab': 'Dieser Tab hat ungespeicherte Änderungen. Trotzdem schließen?',
 	'editor.discardTabsConfirm': 'Tabs mit ungespeicherten Änderungen liegen im zu löschenden Ordner. Trotzdem löschen?',
 	'editor.projectSwitchConfirm':
