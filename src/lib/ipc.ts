@@ -1148,6 +1148,33 @@ export function githubRateLimit(baseUrl: string): Promise<GithubRateLimit> {
 	return invoke<GithubRateLimit>('github_rate_limit', { baseUrl });
 }
 
+export interface GithubRepoInfo {
+	default_branch: string;
+	/** `owner/repo` this repository was forked from. */
+	parent: string | null;
+	parent_default_branch: string;
+}
+
+export function githubRepoInfo(
+	baseUrl: string,
+	owner: string,
+	repo: string
+): Promise<GithubRepoInfo> {
+	return invoke<GithubRepoInfo>('github_repo_info', { baseUrl, owner, repo });
+}
+
+export interface GithubRemote {
+	/** `owner/repo` */
+	slug: string;
+	/** The current branch tracks this remote. */
+	tracked: boolean;
+}
+
+/** The workspace repo's remotes on the configured GitHub host. */
+export function githubRepoRemotes(path: string, baseUrl: string): Promise<GithubRemote[]> {
+	return invoke<GithubRemote[]>('github_repo_remotes', { path, baseUrl });
+}
+
 /** `owner/repo` of the open workspace repo's origin remote; null when the
  *  origin is not a GitHub-style path. */
 export function githubRepoOrigin(path: string): Promise<string | null> {

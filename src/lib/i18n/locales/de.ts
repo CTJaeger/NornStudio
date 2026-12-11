@@ -107,6 +107,8 @@ export default {
 	'git.prBodyLabel': 'Beschreibung',
 	'git.prHeadLabel': 'Head',
 	'git.prBaseLabel': 'Base',
+	'git.prTargetLabel': 'Ziel-Repository',
+	'git.prSourceLabel': 'Quell-Repository',
 	'git.prCreate': 'Pull Request erstellen',
 	'git.prCreating': 'Erstelle…',
 	'git.prCreated': 'Pull Request #{n} erstellt',
