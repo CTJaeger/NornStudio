@@ -937,10 +937,41 @@ pub fn start_turn(
                 }
                 rounds += 1;
                 log::debug!("tool round {rounds}: {} call(s)", outcome.tool_calls.len());
+                // A streamed tool call can carry arguments that never
+                // formed valid JSON (a stray backslash swallowing the
+                // closing quote). Storing that verbatim poisons the
+                // history: llama.cpp re-parses stored tool calls and
+                // 500s on every later request in ~30 ms at the same
+                // column, so no retry can ever succeed (user report
+                // 2026-12-11). Keep id and name; wrap unparseable
+                // arguments as a JSON string so the history stays
+                // parseable and the model still sees what it sent.
+                let stored_calls: Vec<providers::ToolCall> = outcome
+                    .tool_calls
+                    .iter()
+                    .map(|c| {
+                        if serde_json::from_str::<serde_json::Value>(&c.arguments).is_ok() {
+                            c.clone()
+                        } else {
+                            providers::ToolCall {
+                                id: c.id.clone(),
+                                name: c.name.clone(),
+                                // serde escapes the raw text, so the
+                                // wrapper is valid JSON even when the
+                                // arguments are full of quotes.
+                                arguments: serde_json::to_string(&format!(
+                                    "unparseable arguments: {}",
+                                    c.arguments
+                                ))
+                                .unwrap_or_else(|_| "\"unparseable arguments\"".to_string()),
+                            }
+                        }
+                    })
+                    .collect();
                 history.push(ChatMessage {
                     role: "assistant".to_string(),
                     content: String::new(),
-                    tool_calls: Some(outcome.tool_calls.clone()),
+                    tool_calls: Some(stored_calls),
                     tool_call_id: None,
                     attachments: None,
                 });
