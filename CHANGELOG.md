@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.20] - 2026-12-11
+
+### Changed
+
+- **Narration renders flat while it appears** — during a running turn every
+  narration block now sits as a flat transcript line as it streams in; the
+  live view used to move the trailing prose block into the bubble, so a long
+  narration streamed entirely inside the bubble until a tool call arrived and
+  only went flat afterwards. The bubble is now only the settled final report
+  of the finished turn.
+
 ## [0.30.19] - 2026-12-11
 
 ### Changed
