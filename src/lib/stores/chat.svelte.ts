@@ -1866,7 +1866,16 @@ class ChatStore {
 					!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
 				await chatStream(
 					channel,
-					{ ...provider, model },
+					// The resolved window rides the turn so the runner's
+					// mid-turn compaction guard can fire: the status line's
+					// window is resolved on the frontend, and without this the
+					// backend guard never saw it (user report 2026-12-11 — a
+					// turn ran to the provider's own "Context size exceeded").
+					{
+						...provider,
+						model,
+						context_window: this.contextWindow ?? provider.context_window ?? null
+					},
 					history,
 					allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },
 					this.workspaceFor(conv),
@@ -2384,8 +2393,19 @@ class ChatStore {
 			// so they cannot create window pressure.
 			const totalChars = inContextChars(conv.messages);
 			if (totalChars <= keepBudgetChars) {
+				// The pressure lives in the calibration baseline — it counted
+				// the previous turn's transient tool results, which are not in
+				// the history compaction could replace. Re-anchor the baseline
+				// to the real payload so the trigger reflects the NEXT turn,
+				// and keep the note informational: a persistent red error used
+				// to block the conversation over a number that was already
+				// stale (user report 2026-12-11).
 				this.error = t('chat.compactNoRoom');
-				this.errorPersistent = true;
+				this.errorPersistent = false;
+				conv.contextBaseline = {
+					tokens: Math.floor(totalChars / CHARS_PER_TOKEN),
+					chars: totalChars
+				};
 				this.anchorCompactAttempt(conv);
 				return 'failed';
 			}

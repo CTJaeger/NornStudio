@@ -44,6 +44,20 @@ const AUTO_CONTINUE_PAUSE_SECS: u64 = 3;
 /// failing commands), so a failing tail gets a retry nudge instead of a
 /// silent stop. Bounded: beyond that the model's word stands.
 const MAX_END_NUDGES: u32 = 2;
+/// Identical consecutive tool rounds that mean "stuck": a degraded model
+/// repeats the same action instead of progressing (user report 2026-12-11 —
+/// an endless loop of the same command). Counts repeats after the first
+/// round; MAX_STUCK_REPEATS identical rounds in a row trigger the analysis.
+const MAX_STUCK_REPEATS: u32 = 3;
+/// Consecutive failing tool results that also mean stuck, even when the
+/// model varies the command each time.
+const MAX_STUCK_FAILS: u32 = 6;
+/// Self-analysis rounds a stuck turn may spend before it fails with a
+/// readable message for the user, so no turn loops forever.
+const MAX_ANALYSES: u32 = 2;
+/// The stuck turn's self-analysis instruction (user ask 2026-12-11): stop,
+/// analyze why the repetition happens, and act on a different step.
+const STUCK_ANALYSIS_NOTE: &str = "(system note: you have repeated the same action without progress — you are stuck. Stop and analyze before acting: (1) restate the actual task goal, (2) list what you tried and why each attempt failed, (3) name the root cause of the repetition, (4) pick a different next step and take it. Do not repeat an action that already failed.)";
 
 /// Messages typed while a turn runs join the RUNNING turn (user ask
 /// 2026-12-10): the frontend queues them and calls `chat_inject`; the loop
@@ -582,6 +596,11 @@ pub fn start_turn(
             // nudges already spent (MAX_END_NUDGES).
             let mut tool_failures = 0u32;
             let mut end_nudges = 0u32;
+            // Stuck detection: the previous round's call signature, the
+            // identical-repeat streak, and the self-analysis rounds spent.
+            let mut last_sig = String::new();
+            let mut repeat_streak = 0u32;
+            let mut analyses = 0u32;
             loop {
                 // Mid-turn injections join here: a message typed while the
                 // turn runs rides into the next model call as a user message
@@ -613,6 +632,34 @@ pub fn start_turn(
                             window,
                         });
                         break;
+                    }
+                }
+                // Stuck detection (user report 2026-12-11): a degraded model
+                // loops the same action forever. Two triggers — identical
+                // rounds in a row while results fail, or a long run of failing
+                // results — spend a self-analysis round; beyond MAX_ANALYSES
+                // the turn fails for the user instead of looping forever.
+                let stuck =
+                    (repeat_streak >= MAX_STUCK_REPEATS && tool_failures > 0)
+                        || tool_failures >= MAX_STUCK_FAILS;
+                if stuck {
+                    if analyses < MAX_ANALYSES {
+                        analyses += 1;
+                        repeat_streak = 0;
+                        log::warn!(
+                            "stuck detection: repeat_streak {repeat_streak}, {tool_failures} failing result(s) — self-analysis round {analyses}/{MAX_ANALYSES}"
+                        );
+                        history.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: STUCK_ANALYSIS_NOTE.to_string(),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            attachments: None,
+                        });
+                    } else {
+                        return Err(format!(
+                            "the task is stuck: the model repeated failing actions ({tool_failures} in a row) even after {MAX_ANALYSES} self-analysis rounds — it needs a user decision; see the last tool results"
+                        ));
                     }
                 }
                 let mut specs = Vec::new();
@@ -958,6 +1005,20 @@ pub fn start_turn(
                         attachments: None,
                     });
                 }
+                // Round signature for stuck detection: identical rounds
+                // in a row count as a repeat streak.
+                let sig = outcome
+                    .tool_calls
+                    .iter()
+                    .map(|c| format!("{}{}", c.name, c.arguments))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !sig.is_empty() && sig == last_sig {
+                    repeat_streak += 1;
+                } else {
+                    repeat_streak = 0;
+                }
+                last_sig = sig;
             }
             agents.update(&app_for_task, &channel_for_approval, |t| {
                 // Guarded: a Stop that landed just before this point must not
