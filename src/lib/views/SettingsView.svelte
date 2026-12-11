@@ -4,7 +4,7 @@
  * schema-driven config forms). The Modules section renders purely from module
  * manifests — adding a module needs zero changes here.
  */
-import { settings, type ThemeMode, type LanguageMode } from '../stores/settings.svelte';
+import { settings, type ThemeMode, type LanguageMode, type ChatTextSize } from '../stores/settings.svelte';
 import { allModules, isActive } from '../modules/registry';
 import type { ModuleSettingSchema } from '../modules/types';
 import { t } from '../i18n';
@@ -61,6 +61,23 @@ function currentValue(moduleId: string, schema: ModuleSettingSchema): string {
 				<option value="de">Deutsch</option>
 			</select>
 		</span>
+	</div>
+
+	<div class="field">
+		<label for="chat-text-size">{t('settings.chatTextSize')}</label>
+		<span class="select-wrap">
+			<select
+				id="chat-text-size"
+				value={settings.chatTextSize}
+				onchange={(e) => settings.setChatTextSize(e.currentTarget.value as ChatTextSize)}
+			>
+				<option value="small">{t('settings.chatTextSize.small')}</option>
+				<option value="normal">{t('settings.chatTextSize.normal')}</option>
+				<option value="large">{t('settings.chatTextSize.large')}</option>
+				<option value="xl">{t('settings.chatTextSize.xl')}</option>
+			</select>
+		</span>
+		<p class="hint">{t('settings.chatTextSizeHint')}</p>
 	</div>
 
 	<!-- Web tools (Phase 1d): the global opt-out. Off removes web_search/

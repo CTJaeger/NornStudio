@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Chat text size** — a setting scales the chat's text in correct proportion
+  (small, normal, large, extra large); it applies immediately and is
+  remembered. Normal keeps the design's size.
+
 ## [0.30.26] - 2026-12-11
 
 ### Added

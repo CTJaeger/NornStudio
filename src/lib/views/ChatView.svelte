@@ -2223,7 +2223,7 @@ function newChat(): void {
 		color: var(--fg-muted);
 	}
 	.msg .body {
-		font-size: 15px;
+		font-size: calc(15px * var(--chat-scale, 1));
 		line-height: 1.65;
 		overflow-wrap: anywhere;
 		min-width: 0;
@@ -2257,13 +2257,13 @@ function newChat(): void {
 	.body :global(:is(h1, h2, h3, h4)),
 	.seg-prose :global(:is(h1, h2, h3, h4)) {
 		margin: 22px 0 8px;
-		font-size: 16px;
+		font-size: calc(16px * var(--chat-scale, 1));
 		font-weight: 600;
 		line-height: 1.4;
 	}
 	.body :global(:is(h1, h2)),
 	.seg-prose :global(:is(h1, h2)) {
-		font-size: 17px;
+		font-size: calc(17px * var(--chat-scale, 1));
 	}
 	.body :global(hr),
 	.seg-prose :global(hr) {
@@ -2281,7 +2281,7 @@ function newChat(): void {
 	.body :global(table),
 	.seg-prose :global(table) {
 		border-collapse: collapse;
-		font-size: 14px;
+		font-size: calc(14px * var(--chat-scale, 1));
 	}
 	.body :global(:is(th, td)),
 	.seg-prose :global(:is(th, td)) {
@@ -2299,7 +2299,7 @@ function newChat(): void {
 	.body :global(code),
 	.seg-prose :global(code) {
 		font-family: Consolas, monospace;
-		font-size: 13px;
+		font-size: calc(13px * var(--chat-scale, 1));
 	}
 	.body :global(:not(pre) > code),
 	.seg-prose :global(:not(pre) > code) {

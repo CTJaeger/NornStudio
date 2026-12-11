@@ -11,6 +11,16 @@ import { browser } from '$app/env';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type LanguageMode = 'system' | 'en' | 'de';
+export type ChatTextSize = 'small' | 'normal' | 'large' | 'xl';
+
+/** The chat's type scale per text-size step; the CSS multiplies every chat
+ *  font size by --chat-scale, so the hierarchy stays proportional. */
+const CHAT_SCALES: Record<ChatTextSize, number> = {
+	small: 0.85,
+	normal: 1,
+	large: 1.15,
+	xl: 1.3
+};
 
 /** Persisted shape; extended (never broken) as settings are added. */
 interface PersistedSettings {
@@ -24,6 +34,8 @@ interface PersistedSettings {
 	/** Global command-tools opt-out (Phase 1f): false removes run_command
 	 *  from every conversation (same narrowing rule as webTools). Default on. */
 	commandTools: boolean;
+	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
+	chatTextSize: ChatTextSize;
 	/** module id -> active */
 	modules: Record<string, boolean>;
 	/** module id -> { setting key -> value } */
@@ -43,6 +55,7 @@ function fallbackSettings(): PersistedSettings {
 		language: 'system',
 		webTools: true,
 		commandTools: true,
+		chatTextSize: 'normal',
 		modules: {},
 		moduleConfig: {}
 	};
@@ -57,6 +70,9 @@ function isTheme(v: unknown): v is ThemeMode {
 }
 function isLanguage(v: unknown): v is LanguageMode {
 	return v === 'system' || v === 'en' || v === 'de';
+}
+function isChatTextSize(v: unknown): v is ChatTextSize {
+	return v === 'small' || v === 'normal' || v === 'large' || v === 'xl';
 }
 function isFlagMap(v: unknown): v is Record<string, boolean> {
 	if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
@@ -93,6 +109,7 @@ function load(): PersistedSettings {
 			webTools: typeof p.webTools === 'boolean' ? p.webTools : fallback.webTools,
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
+			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			modules: isFlagMap(p.modules) ? p.modules : fallback.modules,
 			moduleConfig: isConfigMap(p.moduleConfig) ? p.moduleConfig : fallback.moduleConfig
 		};
@@ -121,6 +138,7 @@ class SettingsStore {
 	language = $state<PersistedSettings['language']>(persisted.language);
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
+	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	modules = $state<Record<string, boolean>>(persisted.modules);
 	moduleConfig = $state<Record<string, Record<string, string | boolean | number>>>(
 		persisted.moduleConfig
@@ -150,6 +168,11 @@ class SettingsStore {
 			this.theme === 'system' ? (this.mediaQuery?.matches ? 'dark' : 'light') : this.theme;
 		// Document attribute drives the CSS custom-property theme (see app.css).
 		document.documentElement.dataset.theme = this.resolvedTheme;
+		// The chat's font sizes multiply this (see ChatView.svelte).
+		document.documentElement.style.setProperty(
+			'--chat-scale',
+			String(CHAT_SCALES[this.chatTextSize])
+		);
 
 		this.resolvedLanguage =
 			this.language === 'system'
@@ -184,6 +207,7 @@ class SettingsStore {
 			language: this.language,
 			webTools: this.webTools,
 			commandTools: this.commandTools,
+			chatTextSize: this.chatTextSize,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
 		};
@@ -221,6 +245,13 @@ class SettingsStore {
 		this.persist();
 	}
 
+	/** Size of the chat's text; applies live through --chat-scale. */
+	setChatTextSize(size: ChatTextSize): void {
+		this.chatTextSize = size;
+		this.recompute();
+		this.persist();
+	}
+
 	/** Module activation, defaulting to the manifest's defaultActive. */
 	isActive(moduleId: string, defaultActive: boolean): boolean {
 		return this.modules[moduleId] ?? defaultActive;
@@ -251,6 +282,12 @@ export const settings = new SettingsStore();
 // `init()` later re-applies it with the live media query attached.
 if (browser) {
 	document.documentElement.dataset.theme = resolveThemeNow(persisted.theme);
+	// Same reason as the theme: the saved text size must be right before the
+	// first paint, or the chat flashes at the wrong size on every start.
+	document.documentElement.style.setProperty(
+		'--chat-scale',
+		String(CHAT_SCALES[persisted.chatTextSize])
+	);
 	// A debounced write queued a few ms before a fast close must not be lost.
 	window.addEventListener('pagehide', () => settings.flushPersist());
 }
