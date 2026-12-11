@@ -126,9 +126,8 @@ pub struct ChatRulesRequest {
 /// their assistants live in). Moved off the app config dir on 2026-12-10;
 /// the old location is migrated once (see [`migrate_legacy_global`]).
 fn global_rules_path() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| "cannot resolve home directory".to_string())?;
+    let home =
+        crate::paths::home_dir().ok_or_else(|| "cannot resolve home directory".to_string())?;
     Ok(home.join(".agents").join("AGENTS.md"))
 }
 
