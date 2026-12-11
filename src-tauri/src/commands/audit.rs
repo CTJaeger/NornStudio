@@ -264,6 +264,11 @@ fn run_stage(stage: &StageDef, cwd: &str, stopped: &dyn Fn() -> bool) -> StageRu
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::commands::exec::CREATE_NO_WINDOW);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -1254,7 +1259,10 @@ mod tests {
         };
         // First run (no base file) lands on the plain name.
         let p1 = write_findings_file(root, None, &task).unwrap();
-        assert_eq!(p1, format!("{root}/audit-findings.md"));
+        assert_eq!(
+            std::path::Path::new(&p1),
+            dir.path().join("audit-findings.md")
+        );
         task.audit_stages[0].findings = vec![finding(Severity::Note, "src/x.rs", 1)];
         let p2 = write_findings_file(root, Some("append"), &task).unwrap();
         assert_eq!(p2, p1);

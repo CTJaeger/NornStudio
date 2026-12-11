@@ -64,7 +64,7 @@ async function applyChange(change: () => Promise<SkillsReport>): Promise<void> {
 		// visible to /name typed in the chat seconds later.
 		chat.syncSkillSlugs(report);
 	} catch (err) {
-		ui.setStatus(`skills: ${String(err)}`);
+		ui.setStatus(`${t('skills.failed')}: ${String(err)}`);
 	} finally {
 		busy = false;
 	}
@@ -207,7 +207,7 @@ $effect(() => {
 		.catch((err: unknown) => {
 			if (token !== previewToken) return;
 			previewLoading = false;
-			ui.setStatus(`skills: preview failed — ${String(err)}`);
+			ui.setStatus(`${t('skills.previewFailed')}: ${String(err)}`);
 		});
 });
 </script>

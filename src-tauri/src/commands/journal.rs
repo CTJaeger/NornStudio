@@ -15,6 +15,8 @@ use tauri::{AppHandle, Manager as _};
 
 const MAX_TARGET_CHARS: usize = 4000;
 const MAX_DETAIL_CHARS: usize = 300;
+/// One file per month: the journal goes back a year.
+const MAX_FILES: usize = 13;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
@@ -142,13 +144,40 @@ fn append(dir: &Path, line: &impl Serialize) -> Result<(), String> {
     let (y, m, _) = crate::logging::civil_from_days((now_ms() / 86_400_000) as i64);
     let mut text = serde_json::to_string(line).map_err(|e| e.to_string())?;
     text.push('\n');
+    let file = dir.join(format!("{y:04}-{m:02}.jsonl"));
+    if !file.exists() {
+        drop_old(dir);
+    }
     // One write in append mode: parallel chats cannot tear each other's lines.
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join(format!("{y:04}-{m:02}.jsonl")))
+        .open(file)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| e.to_string())
+}
+
+/// The month files, oldest first.
+fn month_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Makes room for a new month.
+fn drop_old(dir: &Path) {
+    let files = month_files(dir);
+    let over = (files.len() + 1).saturating_sub(MAX_FILES);
+    for file in &files[..over] {
+        if let Err(e) = std::fs::remove_file(file) {
+            log::warn!("cannot remove {}: {e}", file.display());
+        }
+    }
 }
 
 /// One turn's hand on the journal. A turn runs its calls one after another,
@@ -236,13 +265,7 @@ impl Turn {
 
 /// The newest `limit` calls, newest first.
 fn read(dir: &Path, limit: usize) -> Vec<Entry> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
-    files.sort();
+    let files = month_files(dir);
     // A call may end in the month after it began: two files at least.
     let mut start = files.len();
     let mut texts: Vec<String> = Vec::new();
@@ -304,6 +327,19 @@ mod tests {
             folder: "/work".into(),
             current: Mutex::new(None),
         }
+    }
+
+    #[test]
+    fn a_new_month_drops_the_oldest_beyond_a_year() {
+        let tmp = tempfile::tempdir().unwrap();
+        for m in 1..=12 {
+            std::fs::write(tmp.path().join(format!("2001-{m:02}.jsonl")), "").unwrap();
+        }
+        std::fs::write(tmp.path().join("2002-01.jsonl"), "").unwrap();
+        turn(tmp.path()).begin("run_command", "{}");
+        let files = month_files(tmp.path());
+        assert_eq!(files.len(), MAX_FILES);
+        assert!(files[0].ends_with("2001-02.jsonl"));
     }
 
     #[test]

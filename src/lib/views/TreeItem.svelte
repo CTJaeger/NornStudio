@@ -6,6 +6,7 @@
  * are on screen. `empty` renders the "(empty)" placeholder of an expanded
  * empty directory (node is null then).
  */
+import { pathWithin } from '../paths';
 import type { TreeNode } from '../stores/ui.svelte';
 import { ui } from '../stores/ui.svelte';
 import { git } from '../stores/git.svelte';
@@ -29,11 +30,9 @@ let {
 const marker = $derived.by(() => {
 	const st = git.status;
 	if (!node || !st?.is_repo || !st.repo_root) return null;
-	const p = node.entry.path;
-	const root = st.repo_root;
-	if (p === root) return git.dirStatus.get('') ?? null;
-	if (!p.startsWith(root + '/')) return null;
-	const rel = p.slice(root.length + 1);
+	const rel = pathWithin(st.repo_root, node.entry.path);
+	if (rel === null) return null;
+	if (rel === '') return git.dirStatus.get('') ?? null;
 	return node.entry.is_dir
 		? (git.dirStatus.get(rel) ?? null)
 		: (git.entryStatus.get(rel) ?? null);
@@ -102,7 +101,7 @@ function onDragOver(e: DragEvent): void {
 	if (!node?.entry.is_dir || ui.dragSource === null) return;
 	const src = ui.dragSource;
 	// A folder never drops onto itself or into its own subtree.
-	if (src === node.entry.path || node.entry.path.startsWith(src + '/')) return;
+	if (pathWithin(src, node.entry.path) !== null) return;
 	e.preventDefault();
 	if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
 	ui.dragOverPath = node.entry.path;
@@ -111,7 +110,8 @@ function onDragOver(e: DragEvent): void {
 function onDrop(e: DragEvent): void {
 	if (!node?.entry.is_dir) return;
 	e.preventDefault();
-	const from = e.dataTransfer?.getData('text/plain') || ui.dragSource;
+	// Only a row of this tree: text dragged in from elsewhere moves nothing.
+	const from = ui.dragSource;
 	ui.dragSource = null;
 	ui.dragOverPath = null;
 	if (from && from !== node.entry.path) void ui.moveEntry(from, node.entry.path);

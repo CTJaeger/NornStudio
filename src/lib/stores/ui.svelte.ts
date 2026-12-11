@@ -22,7 +22,8 @@ import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 import { t } from '../i18n';
 import { git } from './git.svelte';
-import { baseName, workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
+import { baseName, dirName, joinPath, pathWithin } from '../paths';
+import { workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
 import { allModules, isActive } from '../modules/registry';
 
 /** One open file in the editor. */
@@ -536,7 +537,7 @@ class UiStore {
 				return { entry, expanded: false, children: null, loading: false, error: null };
 			});
 			if (truncated) {
-				this.setStatus(`directory truncated at 1000 entries: ${node.entry.path}`);
+				this.setStatus(t('explorer.truncated').replace('{path}', node.entry.path));
 			}
 		} catch (err) {
 			node.loading = false;
@@ -563,7 +564,7 @@ class UiStore {
 				error: null
 			}));
 			if (truncated) {
-				this.setStatus(`directory truncated at 1000 entries: ${node.entry.path}`);
+				this.setStatus(t('explorer.truncated').replace('{path}', node.entry.path));
 			}
 		} catch (err) {
 			node.error = String(err);
@@ -612,13 +613,13 @@ class UiStore {
 	 *  The child name is validated and refused twice by Rust (already exists,
 	 *  in-flight); here it only guards the empty/separator-free name. */
 	async createEntry(parentPath: string, name: string, isDir: boolean): Promise<void> {
-		if (name === '' || name.includes('/')) {
+		if (name === '' || /[\\/]/.test(name)) {
 			this.setStatus(t('explorer.invalidName'));
 			return;
 		}
 		try {
-			if (isDir) await fsCreateDir(`${parentPath}/${name}`);
-			else await fsCreateFile(`${parentPath}/${name}`);
+			if (isDir) await fsCreateDir(joinPath(parentPath, name));
+			else await fsCreateFile(joinPath(parentPath, name));
 		} catch (err) {
 			this.setStatus(String(err));
 			return;
@@ -631,12 +632,12 @@ class UiStore {
 	/** Renames a tree entry to `newName` in the same directory; open tabs that
 	 *  point at the entry follow the new path so saving keeps working. */
 	async renameEntry(oldPath: string, newName: string): Promise<void> {
-		if (newName === '' || newName.includes('/')) {
+		if (newName === '' || /[\\/]/.test(newName)) {
 			this.setStatus(t('explorer.invalidName'));
 			return;
 		}
-		const parentPath = oldPath.slice(0, oldPath.lastIndexOf('/'));
-		const target = `${parentPath}/${newName}`;
+		const parentPath = dirName(oldPath);
+		const target = joinPath(parentPath, newName);
 		try {
 			await fsRename(oldPath, target);
 		} catch (err) {
@@ -657,32 +658,25 @@ class UiStore {
 	 *  are rewritten to keep their editor state. */
 	async moveEntry(sourcePath: string, targetDir: string): Promise<void> {
 		const name = baseName(sourcePath);
-		const target = `${targetDir}/${name}`;
-		if (targetDir === sourcePath || target.startsWith(`${sourcePath}/`)) {
+		const target = joinPath(targetDir, name);
+		if (pathWithin(sourcePath, targetDir) !== null) {
 			this.setStatus(t('explorer.moveIntoSelf'));
 			return;
 		}
-		const oldParent = sourcePath.slice(0, sourcePath.lastIndexOf('/'));
+		const oldParent = dirName(sourcePath);
 		try {
 			await fsRename(sourcePath, target);
 		} catch (err) {
 			this.setStatus(String(err));
 			return;
 		}
-		const prefix = `${sourcePath}/`;
-		this.tabs = this.tabs.map((tab) =>
-			tab.path === sourcePath
-				? { ...tab, path: target }
-				: tab.path.startsWith(prefix)
-					? { ...tab, path: targetDir + tab.path.slice(sourcePath.length) }
-					: tab
-		);
-		if (this.activeTabPath) {
-			if (this.activeTabPath === sourcePath) this.activeTabPath = target;
-			else if (this.activeTabPath.startsWith(prefix)) {
-				this.activeTabPath = targetDir + this.activeTabPath.slice(sourcePath.length);
-			}
-		}
+		const moved = (path: string): string => {
+			const rel = pathWithin(sourcePath, path);
+			if (rel === null) return path;
+			return rel === '' ? target : target + path.slice(sourcePath.length);
+		};
+		this.tabs = this.tabs.map((tab) => ({ ...tab, path: moved(tab.path) }));
+		if (this.activeTabPath) this.activeTabPath = moved(this.activeTabPath);
 		this.setStatus(t('explorer.moved').replace('{name}', name), 'ok');
 		await this.refreshNode(targetDir);
 		if (oldParent !== targetDir) await this.refreshNode(oldParent);
@@ -694,17 +688,22 @@ class UiStore {
 	 *  are closed first, after the usual dirty-tab confirm. */
 	async deleteEntry(path: string): Promise<void> {
 		const name = baseName(path);
-		if (!window.confirm(t('explorer.deleteConfirm').replace('{name}', name))) return;
-		const prefix = `${path}/`;
-		const doomed = this.tabs.filter((tab) => tab.path === path || tab.path.startsWith(prefix));
+		if (!window.confirm(t('explorer.trashConfirm').replace('{name}', name))) return;
+		const doomed = this.tabs.filter((tab) => pathWithin(path, tab.path) !== null);
 		if (doomed.some((tab) => tab.dirty) && !window.confirm(t('editor.discardTabsConfirm'))) {
 			return;
 		}
 		try {
 			await fsDelete(path);
-		} catch (err) {
-			this.setStatus(String(err));
-			return;
+		} catch {
+			// No trash there (a network drive): for good, if that is wanted.
+			if (!window.confirm(t('explorer.deleteConfirm').replace('{name}', name))) return;
+			try {
+				await fsDelete(path, true);
+			} catch (err) {
+				this.setStatus(String(err));
+				return;
+			}
 		}
 		this.tabs = this.tabs.filter((tab) => !doomed.includes(tab));
 		this.syncDirtySoon();
@@ -714,7 +713,7 @@ class UiStore {
 				this.mainView = this.editorReturnTo ?? (this.workspacePath ? 'core.chat' : null);
 			}
 		}
-		const parentPath = path.slice(0, path.lastIndexOf('/'));
+		const parentPath = dirName(path);
 		const parent = this.findNode(parentPath);
 		if (parent?.children) {
 			parent.children = parent.children.filter((c) => c.entry.path !== path);

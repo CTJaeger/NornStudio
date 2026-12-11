@@ -142,6 +142,18 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client init failed: {e}"))
 }
 
+/// How much one answer may hold. The API wants a number and refuses one above
+/// the model's own limit; every Claude since generation 4 takes 32k, for the
+/// rest the old value stays.
+fn max_output_tokens(model: &str) -> u32 {
+    let model = model.trim().to_ascii_lowercase();
+    if model.starts_with("claude-") && !model.starts_with("claude-3") && model[7..].contains('-') {
+        32_000
+    } else {
+        8192
+    }
+}
+
 /// Streams a chat completion; emits Delta events per token. The caller owns
 /// the `Done` event (a tool-loop turn streams several completions).
 pub async fn stream(
@@ -156,7 +168,7 @@ pub async fn stream(
     let client = client()?;
     let mut body = serde_json::json!({
         "model": config.model,
-        "max_tokens": 8192,
+        "max_tokens": max_output_tokens(&config.model),
         "messages": wire_messages(messages),
         "stream": true,
     });
@@ -235,6 +247,7 @@ pub async fn stream(
     let mut stream = response.bytes_stream();
     let mut reader = SseReader::new();
     let mut usage = super::Usage::default();
+    let mut cut_off = false;
     // Tool-use blocks accumulate here: (id, name, arguments JSON). The index
     // tracks the block currently receiving input_json_delta fragments.
     let mut tools_acc: Vec<(String, String, String)> = Vec::new();
@@ -307,6 +320,14 @@ pub async fn stream(
                     }
                 }
                 Some("message_delta") => {
+                    if value
+                        .get("delta")
+                        .and_then(|d| d.get("stop_reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("max_tokens")
+                    {
+                        cut_off = true;
+                    }
                     if let Some(u) = value.get("usage") {
                         usage.output_tokens = u.get("output_tokens").and_then(|v| v.as_u64());
                     }
@@ -336,6 +357,7 @@ pub async fn stream(
     Ok(StreamOutcome {
         usage: Some(usage),
         tool_calls,
+        cut_off,
     })
 }
 

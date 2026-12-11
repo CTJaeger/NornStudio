@@ -262,6 +262,7 @@ pub async fn stream(
     let mut stream = response.bytes_stream();
     let mut reader = SseReader::new();
     let mut usage = None;
+    let mut cut_off = false;
     let mut pending: Vec<PendingToolCall> = Vec::new();
     let mut draft = DraftEmitter::new();
 
@@ -296,10 +297,15 @@ pub async fn stream(
                     output_tokens: u.get("completion_tokens").and_then(|v| v.as_u64()),
                 });
             }
-            let delta = value
-                .get("choices")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("delta"));
+            let choice = value.get("choices").and_then(|c| c.get(0));
+            if choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(|v| v.as_str())
+                == Some("length")
+            {
+                cut_off = true;
+            }
+            let delta = choice.and_then(|c| c.get("delta"));
             // llama.cpp and DeepSeek say `reasoning_content`, Ollama and
             // OpenRouter say `reasoning`.
             if let Some(text) = delta
@@ -362,7 +368,11 @@ pub async fn stream(
             arguments: p.arguments,
         })
         .collect();
-    Ok(StreamOutcome { usage, tool_calls })
+    Ok(StreamOutcome {
+        usage,
+        tool_calls,
+        cut_off,
+    })
 }
 
 /// Lists model ids (`GET /models`). Also used as the connection health check.

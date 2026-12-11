@@ -27,6 +27,7 @@ import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
 import { draftBody, draftPath, draftSize } from '../draft';
 import { stripSuggestion } from '../suggestion';
+import { baseName } from '../paths';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import {
 	rulesGlobalEnsure,
@@ -39,7 +40,7 @@ import {
 	type CheckpointInfo,
 	type RulesEnabled
 } from '../ipc';
-import { attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
+import { AttachmentError, attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
@@ -75,6 +76,7 @@ $effect(() => {
 function failLabel(reason: string): string {
 	if (reason === 'cancelled') return t('chat.cancelled');
 	if (reason === 'interrupted') return t('chat.interrupted');
+	if (reason === 'cut off') return t('chat.cutOff');
 	if (reason.includes('error sending request')) return t('chat.unreachable');
 	return `${t('chat.failed')}: ${reason}`;
 }
@@ -469,7 +471,7 @@ const rightsOn = $derived(
  *  surfaces in the status bar rather than navigating the webview. */
 function openCitation(url: string): void {
 	openExternalUrl(url).catch((err: unknown) => {
-		ui.setStatus(`link: ${String(err)}`);
+		ui.setStatus(`${t('chat.linkFailed')}: ${String(err)}`);
 	});
 }
 
@@ -525,6 +527,9 @@ onMount(() => {
 		// Flag FIRST: a drag-drop `listen()` still in flight sees it and
 		// unregisters itself rather than leaking after teardown.
 		dragDropTornDown = true;
+		window.removeEventListener('dragover', onPageDragOver);
+		window.removeEventListener('dragleave', onPageDragLeave);
+		window.removeEventListener('drop', onPageDrop);
 		unlistenDrop?.();
 		unlistenDragEnter?.();
 		unlistenDragLeave?.();
@@ -539,8 +544,8 @@ let pinnedConvId: string | null = null;
 /** A conversation switch waits for the first real scroll: the list may not
  *  be rendered or laid out yet in the run that notices the switch. */
 let pendingScroll = false;
-/** Ticks once a second while a turn runs: card countdowns and the live
- *  status line derive from this, not from per-element timers. */
+/** Ticks once a second while a turn runs: the live status line
+ *  derives from this, not from per-element timers. */
 let nowMs = $state(Date.now());
 $effect(() => {
 	if (chat.activeStream === null) return;
@@ -803,23 +808,32 @@ function addAttachments(atts: Attachment[]): void {
 	pending = [...pending, ...accepted];
 }
 
-/** Reads each path and builds an attachment; collects refusals so the user
+function loadAttachmentPaths(paths: string[]): Promise<void> {
+	return loadAttachments(
+		paths.map((path) => ({ name: baseName(path), read: () => readImageFile(path) }))
+	);
+}
+
+/** Why a file was refused, in the user's language. */
+function attachError(err: unknown): string {
+	if (!(err instanceof AttachmentError)) return String(err);
+	return t(`attach.${err.reason}`).replace('{name}', err.file).replace('{limit}', err.limit);
+}
+
+/** Reads each file and builds an attachment; collects refusals so the user
  *  hears WHY a file was not added (Phase 1g). */
-async function loadAttachmentPaths(paths: string[]): Promise<void> {
+async function loadAttachments(
+	files: { name: string; read: () => Promise<ArrayBuffer> }[]
+): Promise<void> {
 	const ok: Attachment[] = [];
 	const failed: string[] = [];
-	for (const path of paths) {
+	for (const { name, read } of files) {
 		try {
-			const name = path.split('/').pop() || path;
 			const mime = mimeFromName(name);
-			if (!mime) {
-				failed.push(`${name}: unsupported type`);
-				continue;
-			}
-			const buf = await readImageFile(path);
-			ok.push(await attachmentFromBytes(new Uint8Array(buf), name, mime));
+			if (!mime) throw new AttachmentError('unsupported', name);
+			ok.push(await attachmentFromBytes(new Uint8Array(await read()), name, mime));
 		} catch (err) {
-			failed.push(String(err));
+			failed.push(attachError(err));
 		}
 	}
 	if (ok.length) addAttachments(ok);
@@ -847,7 +861,7 @@ async function pickClipboardImage(): Promise<void> {
 		// normalises the payload from here.
 		addAttachments([await attachmentFromBytes(new Uint8Array(buf), 'screenshot.jpg', 'image/jpeg')]);
 	} catch (err) {
-		ui.setStatus(String(err));
+		ui.setStatus(attachError(err));
 	}
 }
 
@@ -870,7 +884,7 @@ async function onPaste(e: ClipboardEvent): Promise<void> {
 				const bytes = new Uint8Array(await f.arrayBuffer());
 				atts.push(await attachmentFromBytes(bytes, f.name || 'pasted.png', f.type));
 			} catch (err) {
-				ui.setStatus(String(err));
+				ui.setStatus(attachError(err));
 			}
 		}
 		if (atts.length) addAttachments(atts);
@@ -901,7 +915,37 @@ let dragOver = $state(false);
  *  a dead component (fast view switch near startup). */
 let dragDropTornDown = false;
 
+/** On Windows the native file drop would swallow every drag inside the page
+ *  (tree rows, tabs), so it is off there and files arrive as a page event. */
+const PAGE_DROP = navigator.userAgent.includes('Windows');
+const hasFiles = (e: DragEvent): boolean => e.dataTransfer?.types.includes('Files') ?? false;
+
+function onPageDragOver(e: DragEvent): void {
+	if (hasFiles(e)) dragOver = true;
+}
+
+function onPageDragLeave(e: DragEvent): void {
+	// Without a target the pointer has left the window.
+	if (e.relatedTarget === null) dragOver = false;
+}
+
+function onPageDrop(e: DragEvent): void {
+	dragOver = false;
+	const files = [...(e.dataTransfer?.files ?? [])];
+	if (hasFiles(e) && files.length) {
+		void loadAttachments(
+			files.map((file) => ({ name: file.name, read: () => file.arrayBuffer() }))
+		);
+	}
+}
+
 async function setupDragDrop(): Promise<void> {
+	if (PAGE_DROP) {
+		window.addEventListener('dragover', onPageDragOver);
+		window.addEventListener('dragleave', onPageDragLeave);
+		window.addEventListener('drop', onPageDrop);
+		return;
+	}
 	const reg = async (p: Promise<UnlistenFn>): Promise<UnlistenFn> => {
 		const u = await p;
 		if (dragDropTornDown) u();
@@ -1056,7 +1100,7 @@ function newChat(): void {
 	{#if msg.failed}
 		<p
 			class="failed"
-			class:muted={msg.failed === 'cancelled' || msg.failed === 'interrupted'}
+			class:muted={['cancelled', 'interrupted', 'cut off'].includes(msg.failed)}
 			title={msg.failed}
 		>
 			<span>{failLabel(msg.failed)}</span>
@@ -1491,11 +1535,6 @@ function newChat(): void {
 			{@const stream = chat.activeStream}
 			<div class="pending-dock" bind:clientHeight={dockHeight}>
 					{#if stream.approval}
-						{@const approval = stream.approval}
-						{@const remaining = Math.max(
-							0,
-							approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
-						)}
 						<!-- Approval (Phase 1f / 3a): the turn is parked in
 						     Rust until one of these buttons answers. The command
 						     card shows the EXACT argv + cwd — what is approved is
@@ -1524,13 +1563,6 @@ function newChat(): void {
 								</div>
 							{/if}
 							<p class="approval-cwd">{stream.approval.cwd}</p>
-							<p class="approval-countdown">
-								{#if remaining > 0}
-									{t('chat.approvalCountdown').replace('{n}', String(remaining))}
-								{:else}
-									{t('chat.approvalTimedOut')}
-								{/if}
-							</p>
 							<div class="approval-actions">
 								<button
 									class="approval-run"
@@ -1561,23 +1593,12 @@ function newChat(): void {
 					{/if}
 					{#if stream.question}
 						{@const question = stream.question}
-						{@const qRemaining = Math.max(
-							0,
-							question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
-						)}
 						<!-- Decision question (ask_user): the turn is parked in
 						     Rust until one of these answers; the options are
 						     buttons and "Other…" opens a free-text line. -->
 						<div class="question-card" bind:this={pendingCardEl}>
 							<div class="question-head">
 								<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
-								<span class="approval-countdown">
-									{#if qRemaining > 0}
-										{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
-									{:else}
-										{t('chat.questionTimedOut')}
-									{/if}
-								</span>
 							</div>
 							<p class="question-text">{question.question}</p>
 							<div class="question-options">
@@ -2680,14 +2701,6 @@ function newChat(): void {
 		color: var(--fg-muted);
 		font-family: monospace;
 		overflow-wrap: anywhere;
-	}
-	/* Countdown so a parked card is visibly waiting on the user: the backend
-	   denies silently after timeout_secs; the card says so out loud. */
-	.approval-countdown {
-		margin: 0;
-		font-size: 11px;
-		color: #e8b34b;
-		font-family: monospace;
 	}
 	.approval-actions {
 		display: flex;

@@ -109,6 +109,23 @@ pub(crate) fn validate_path(raw: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve path {raw}: {e}"))
 }
 
+/// A path the way the user writes it: Windows answers `canonicalize` with
+/// `\\?\D:\x`, a spelling in which `/` no longer separates folders.
+fn plain_path(path: &Path) -> String {
+    let full = path.to_string_lossy();
+    // Beyond the classic length limit only the long spelling works.
+    if !cfg!(windows) || full.len() >= 260 {
+        return full.into_owned();
+    }
+    match full.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => full.into_owned(),
+    }
+}
+
 /// Lists one directory level (lazy tree: the frontend expands on demand).
 ///
 /// Entries are sorted dirs-first, then alphabetically. The listing is capped
@@ -128,8 +145,8 @@ fn list_dir_blocking(path: String) -> Result<DirListing, String> {
     let mut entries = Vec::new();
     let mut truncated = false;
     for entry in rd {
-        let entry =
-            entry.map_err(|e| format!("directory entry error in {}: {e}", dir.display()))?;
+        // One unreadable entry must not hide the rest.
+        let Ok(entry) = entry else { continue };
         if entries.len() == MAX_DIR_ENTRIES {
             truncated = true;
             break;
@@ -137,8 +154,10 @@ fn list_dir_blocking(path: String) -> Result<DirListing, String> {
         let entry_path = entry.path();
         // metadata() follows symlinks: a link to a directory must report
         // is_dir so the explorer can expand it.
-        let meta = fs::metadata(&entry_path)
-            .map_err(|e| format!("cannot stat {}: {e}", entry_path.display()))?;
+        // A link whose target is gone is listed as what it is.
+        let Ok(meta) = fs::metadata(&entry_path).or_else(|_| entry_path.symlink_metadata()) else {
+            continue;
+        };
         let is_symlink = entry
             .path()
             .symlink_metadata()
@@ -154,7 +173,7 @@ fn list_dir_blocking(path: String) -> Result<DirListing, String> {
         let name = entry.file_name().to_string_lossy().into_owned();
         entries.push(DirEntry {
             name,
-            path: entry_path.to_string_lossy().into_owned(),
+            path: plain_path(&entry_path),
             is_dir: meta.is_dir(),
             is_symlink,
             cyclic,
@@ -396,7 +415,15 @@ fn validate_existing_raw(raw: &str) -> Result<PathBuf, String> {
     if path.symlink_metadata().is_err() {
         return Err(format!("cannot resolve path {raw}: no such file"));
     }
-    Ok(path.to_path_buf())
+    // The parent is resolved like a new path's, so both spell one folder the
+    // same way.
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map(|p| p.join(name))
+            .map_err(|e| format!("cannot resolve parent {}: {e}", parent.display())),
+        _ => Ok(path.to_path_buf()),
+    }
 }
 
 /// Creates one directory; the parent must exist (no implicit mkdir -p).
@@ -440,10 +467,11 @@ fn rename_entry_blocking(from: String, to: String) -> Result<(), String> {
     })
 }
 
-/// Deletes one entry PERMANENTLY (2.5: no trash system). A symlink is
+/// Deletes one entry: into the system trash, or for good where the user said
+/// so (a drive without one). A symlink is
 /// unlinked itself, never followed into its target; the filesystem root is
 /// refused.
-fn delete_entry_blocking(path: String) -> Result<(), String> {
+fn delete_entry_blocking(path: String, permanent: bool) -> Result<(), String> {
     let target = validate_existing_raw(&path)?;
     if target.parent().is_none() {
         return Err("refusing to delete the filesystem root".to_string());
@@ -452,6 +480,10 @@ fn delete_entry_blocking(path: String) -> Result<(), String> {
     let meta = target
         .symlink_metadata()
         .map_err(|e| format!("cannot stat {}: {e}", target.display()))?;
+    if !permanent {
+        return trash::delete(plain_path(&target))
+            .map_err(|e| format!("cannot move {} to the trash: {e}", target.display()));
+    }
     if meta.is_dir() && !meta.is_symlink() {
         fs::remove_dir_all(&target).map_err(|e| format!("cannot delete {}: {e}", target.display()))
     } else {
@@ -460,7 +492,7 @@ fn delete_entry_blocking(path: String) -> Result<(), String> {
 }
 
 /// 2.5 explorer file management: create / rename / delete entries under the
-/// opened workspace. Permanent by design — no trash system.
+/// opened workspace.
 #[tauri::command]
 pub async fn fs_create_dir(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || create_dir_blocking(path))
@@ -483,8 +515,8 @@ pub async fn fs_rename(from: String, to: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn fs_delete(path: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || delete_entry_blocking(path))
+pub async fn fs_delete(path: String, permanent: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || delete_entry_blocking(path, permanent))
         .await
         .map_err(|e| format!("delete task failed: {e}"))?
 }
@@ -493,18 +525,27 @@ pub async fn fs_delete(path: String) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_does_not_hide_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("dead")).unwrap();
+        let list = list_dir_blocking(dir.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(list.entries.len(), 2);
+    }
+
+    // Making a link needs extra rights on Windows.
+    #[cfg(unix)]
     #[test]
     fn cyclic_symlinks_are_flagged() {
         let dir = std::env::temp_dir().join("norn-fs-cycle");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         // self-link and ancestor-link both close a cycle on expansion.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&dir, dir.join("self")).unwrap();
-            fs::create_dir_all(dir.join("sub")).unwrap();
-            std::os::unix::fs::symlink(&dir, dir.join("sub").join("up")).unwrap();
-        }
+        std::os::unix::fs::symlink(&dir, dir.join("self")).unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sub").join("up")).unwrap();
         let listing = list_dir_blocking(dir.to_string_lossy().into_owned()).unwrap();
         let self_entry = listing.entries.iter().find(|e| e.name == "self").unwrap();
         assert!(self_entry.cyclic, "self-link must be cyclic");
@@ -535,6 +576,8 @@ mod tests {
         handle
             .set_times(std::fs::FileTimes::new().set_modified(stale))
             .unwrap();
+        // Windows replaces no file that is still open.
+        drop(handle);
         let err = write_text_file_blocking(
             file.to_string_lossy().into_owned(),
             "mine".to_string(),
@@ -552,6 +595,25 @@ mod tests {
         .unwrap();
         assert!(new_mtime > 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listed_paths_can_be_built_on() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        let list = list_dir_blocking(dir.path().to_string_lossy().into_owned()).unwrap();
+        let sub = &list.entries[0].path;
+        assert!(!sub.starts_with(r"\\?\"), "{sub}");
+        for name in [format!("{sub}\\a.txt"), format!("{sub}/b.txt")] {
+            create_file_blocking(name).unwrap();
+        }
+        rename_entry_blocking(format!("{sub}\\a.txt"), format!("{sub}\\c.txt")).unwrap();
+        assert!(dir.path().join("sub").join("c.txt").is_file());
+        assert_eq!(
+            plain_path(Path::new(r"\\?\UNC\server\share\x")),
+            r"\\server\share\x"
+        );
     }
 
     #[test]
@@ -589,17 +651,17 @@ mod tests {
 
         // Delete: files, recursive dirs, and symlinks unlinked not followed.
         std::fs::write(root.join("gone.txt"), "x").unwrap();
-        delete_entry_blocking(p("gone.txt")).unwrap();
+        delete_entry_blocking(p("gone.txt"), true).unwrap();
         assert!(!root.join("gone.txt").exists());
         std::fs::create_dir_all(root.join("tree/a")).unwrap();
         std::fs::write(root.join("tree/a/b.txt"), "y").unwrap();
-        delete_entry_blocking(p("tree")).unwrap();
+        delete_entry_blocking(p("tree"), true).unwrap();
         assert!(!root.join("tree").exists());
         #[cfg(unix)]
         {
             std::fs::write(root.join("real.txt"), "z").unwrap();
             std::os::unix::fs::symlink(root.join("real.txt"), root.join("link")).unwrap();
-            delete_entry_blocking(p("link")).unwrap();
+            delete_entry_blocking(p("link"), true).unwrap();
             assert!(!root.join("link").exists());
             assert!(
                 root.join("real.txt").exists(),
@@ -607,6 +669,6 @@ mod tests {
             );
         }
         // The filesystem root is refused.
-        assert!(delete_entry_blocking("/".to_string()).is_err());
+        assert!(delete_entry_blocking("/".to_string(), true).is_err());
     }
 }

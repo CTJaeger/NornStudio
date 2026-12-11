@@ -189,6 +189,9 @@ pub struct ToolSpec {
 pub struct StreamOutcome {
     pub usage: Option<Usage>,
     pub tool_calls: Vec<ToolCall>,
+    /// The model was cut off at its output limit; what arrived is not the
+    /// whole answer.
+    pub cut_off: bool,
 }
 
 /// Everything needed to reach a model, minus the secret.
@@ -344,21 +347,16 @@ pub enum ChatEvent {
         always: bool,
         /// "Always" covers the whole folder instead of this one command.
         for_folder: bool,
-        /// How long the card stays answerable before Rust denies it; the UI
-        /// counts down from this so a stall is visible, not silent.
-        timeout_secs: u64,
     },
     /// The model called ask_user (decision question): the turn PAUSES until
     /// `chat_question_answer` delivers the chosen option or free text, which
-    /// goes back to the model as the tool result. `timeout_secs` counts down
-    /// in the card like the approval's.
+    /// goes back to the model as the tool result.
     QuestionRequest {
         id: String,
         /// Short header topic for the card; None falls back to a generic one.
         title: Option<String>,
         question: String,
         options: Vec<QuestionOption>,
-        timeout_secs: u64,
     },
     /// A mid-turn user message joined the running turn (typed while it ran):
     /// the loop drains the injection at a round boundary and the UI shows the

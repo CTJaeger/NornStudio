@@ -234,11 +234,24 @@ export function imageAttachment(
 	};
 }
 
+/** A refused file; the view words the reason in the user's language. */
+export class AttachmentError extends Error {
+	reason: 'tooLarge' | 'unreadable' | 'unsupported';
+	file: string;
+	limit: string;
+	constructor(reason: 'tooLarge' | 'unreadable' | 'unsupported', file: string, limit = '') {
+		super(`${reason}: ${file}`);
+		this.reason = reason;
+		this.file = file;
+		this.limit = limit;
+	}
+}
+
 /**
  * Builds an attachment from raw bytes, enforcing the composer's caps and
  * branching on mime: images are downscaled to a quota-safe JPEG, PDFs ride as
  * base64 (Anthropic only — the Rust boundary routes them), text/json decode to
- * UTF-8 and ride as base64. Throws a user-facing message on an unsupported
+ * UTF-8 and ride as base64. Throws an AttachmentError on an unsupported
  * type or an oversized file, so the caller can surface WHY a file was refused.
  *
  * The image branch needs the DOM (canvas); the rest is pure.
@@ -250,10 +263,10 @@ export async function attachmentFromBytes(
 ): Promise<Attachment> {
 	if (isImageMime(mime)) {
 		if (bytes.length > MAX_IMAGE_BYTES) {
-			throw new Error(`image too large (limit ${MAX_IMAGE_BYTES >> 20} MiB): ${name}`);
+			throw new AttachmentError('tooLarge', name, `${MAX_IMAGE_BYTES >> 20} MiB`);
 		}
 		const result = await downscaleImageWithThumb(new Blob([bytes as BlobPart], { type: mime }));
-		if (!result) throw new Error(`could not read image: ${name}`);
+		if (!result) throw new AttachmentError('unreadable', name);
 		// The decoded JPEG size, for the chip label.
 		return imageAttachment(
 			name,
@@ -264,16 +277,16 @@ export async function attachmentFromBytes(
 	}
 	if (mime === 'application/pdf') {
 		if (bytes.length > MAX_FILE_BYTES) {
-			throw new Error(`file too large (limit ${MAX_FILE_BYTES >> 20} MiB): ${name}`);
+			throw new AttachmentError('tooLarge', name, `${MAX_FILE_BYTES >> 20} MiB`);
 		}
 		return { kind: 'file', name, mime, size: bytes.length, data: bytesToBase64(bytes) };
 	}
 	if (mime.startsWith('text/') || mime === 'application/json') {
 		if (bytes.length > MAX_TEXT_BYTES) {
-			throw new Error(`text file too large (limit ${MAX_TEXT_BYTES >> 10} KiB): ${name}`);
+			throw new AttachmentError('tooLarge', name, `${MAX_TEXT_BYTES >> 10} KiB`);
 		}
 		const text = new TextDecoder().decode(bytes);
 		return { kind: 'file', name, mime, size: bytes.length, data: textToBase64(text) };
 	}
-	throw new Error(`unsupported file type: ${name}`);
+	throw new AttachmentError('unsupported', name);
 }

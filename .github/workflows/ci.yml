@@ -45,6 +45,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm test
       - run: npm run build
       - run: npm audit --audit-level=high
 
@@ -73,3 +74,27 @@ jobs:
       - run: cargo clippy -- -D warnings
       - run: cargo test
       - run: cargo audit
+
+  # GNU toolchain: the MSVC test binary of a Tauri app does not start without
+  # a manifest of its own.
+  rust-windows:
+    name: Rust on Windows (test)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test --lib
+        env:
+          # A cdylib may not export more than 65535 symbols.
+          RUSTFLAGS: -C link-arg=-Wl,--exclude-all-symbols
+          # The default temp folder is spelled with a short name.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}

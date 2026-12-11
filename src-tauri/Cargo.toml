@@ -71,6 +71,13 @@ base64 = "0.22"
 # compiles the model-supplied pattern. Both are widely audited.
 ignore = "0.4"
 regex = "1"
+# Explorer deletions go to the system trash.
+trash = "5"
+
+# Two windows would share one chat store and overwrite each other. Windows only:
+# macOS starts an app once anyway, and the Linux side needs a session bus.
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

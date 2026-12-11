@@ -173,6 +173,7 @@ pub async fn stream(
     let mut usage = None;
     let mut tool_calls: Vec<super::ToolCall> = Vec::new();
     let mut call_seq = 0u32;
+    let mut cut_off = false;
 
     use futures_util::StreamExt;
     loop {
@@ -186,6 +187,7 @@ pub async fn stream(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
                 continue;
             };
+            cut_off |= hit_output_limit(&value);
             apply_chunk(
                 &value,
                 &mut usage,
@@ -195,7 +197,20 @@ pub async fn stream(
             );
         }
     }
-    Ok(super::StreamOutcome { usage, tool_calls })
+    Ok(super::StreamOutcome {
+        usage,
+        tool_calls,
+        cut_off,
+    })
+}
+
+fn hit_output_limit(value: &serde_json::Value) -> bool {
+    value
+        .get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("finishReason"))
+        .and_then(|v| v.as_str())
+        == Some("MAX_TOKENS")
 }
 
 /// Folds one parsed SSE chunk into the turn state: usage, text deltas (via

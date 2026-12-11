@@ -16,6 +16,7 @@ import {
 	type FileBackup
 } from '../ipc';
 import { t } from '../i18n';
+import { baseName } from '../paths';
 import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
 
@@ -148,7 +149,7 @@ function menuRename(): void {
 	const cm = ui.contextMenu;
 	if (!cm) return;
 	ui.contextMenu = null;
-	ui.renameDraft = cm.path.slice(cm.path.lastIndexOf('/') + 1);
+	ui.renameDraft = baseName(cm.path);
 	ui.renamingPath = cm.path;
 }
 

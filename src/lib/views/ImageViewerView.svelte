@@ -6,6 +6,7 @@
  * external application and no asset-protocol scoping needed. Zoom is a plain
  * CSS scale over an overflow-auto container, so large images stay smooth.
  */
+import { t } from '../i18n';
 import { ui } from '../stores/ui.svelte';
 import { formatBytes } from '../media';
 
@@ -28,21 +29,21 @@ function zoomBy(factor: number): void {
 		<header class="bar">
 			<!-- The viewer replaces the main view; without this button the
 				only way back was the activity bar. -->
-			<button type="button" onclick={() => ui.closeImage()} title="Close and return">
-				✕ Close
+			<button type="button" onclick={() => ui.closeImage()} title={t('image.closeHint')}>
+				✕ {t('image.close')}
 			</button>
 			<span class="name" title={img.path}>{img.name}</span>
 			<span class="muted">{formatBytes(img.size)}</span>
 			<span class="spacer"></span>
-			<button type="button" onclick={() => zoomBy(1 / 1.25)} title="Zoom out">−</button>
-			<button type="button" onclick={() => (zoom = 1)} title="Reset zoom">100%</button>
-			<button type="button" onclick={() => zoomBy(1.25)} title="Zoom in">+</button>
+			<button type="button" onclick={() => zoomBy(1 / 1.25)} title={t('image.zoomOut')}>−</button>
+			<button type="button" onclick={() => (zoom = 1)} title={t('image.zoomReset')}>100%</button>
+			<button type="button" onclick={() => zoomBy(1.25)} title={t('image.zoomIn')}>+</button>
 		</header>
 		<div class="stage">
 			<img src={img.url} alt={img.name} style="width: {zoom * 100}%" />
 		</div>
 	{:else}
-		<p class="hint">Open an image from the Explorer to view it here.</p>
+		<p class="hint">{t('image.empty')}</p>
 	{/if}
 </div>
 

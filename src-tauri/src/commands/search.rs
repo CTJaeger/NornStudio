@@ -137,7 +137,14 @@ fn search(args: &Value, root: &Path) -> Result<String, String> {
             }
             matches += 1;
             let rel = path.strip_prefix(root).unwrap_or(path);
-            let piece = format!("{}:{}: {}\n", rel.display(), idx + 1, line.trim());
+            // One spelling everywhere, the one the file tools are called with.
+            let rel = rel.display().to_string();
+            let rel = if cfg!(windows) {
+                rel.replace('\\', "/")
+            } else {
+                rel
+            };
+            let piece = format!("{rel}:{}: {}\n", idx + 1, line.trim());
             if out.len() + piece.len() > MAX_RESULT_BYTES {
                 truncated_bytes = true;
                 break 'files;

@@ -54,8 +54,9 @@ export function fsRename(from: string, to: string): Promise<void> {
 	return invoke('fs_rename', { from, to });
 }
 
-export function fsDelete(path: string): Promise<void> {
-	return invoke('fs_delete', { path });
+/** Into the system trash, or for good. */
+export function fsDelete(path: string, permanent = false): Promise<void> {
+	return invoke('fs_delete', { path, permanent });
 }
 
 /** Reads a text file (max 5 MiB, UTF-8); binary/oversized files are rejected.
@@ -268,9 +269,6 @@ export type ChatEvent =
 			always: boolean;
 			/** "Always" covers the whole folder instead of this one command. */
 			for_folder: boolean;
-			/** Seconds the card stays answerable before the backend denies
-			 *  it; the card counts down from this. */
-			timeout_secs: number;
 	  }
 	/** The model called ask_user (decision question): the turn is parked
 	 *  until the user picks an option or types free text through
@@ -282,7 +280,6 @@ export type ChatEvent =
 			title?: string | null;
 			question: string;
 			options: QuestionOption[];
-			timeout_secs: number;
 	  }
 	| { type: 'done'; usage: Usage | null }
 	| { type: 'failed'; message: string };
