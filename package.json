@@ -1,6 +1,6 @@
 {
 	"name": "norn-studio",
-	"version": "0.30.24",
+	"version": "0.30.25",
 	"description": "A fast, standalone development environment integrating AI agents and LLM models from multiple providers.",
 	"type": "module",
 	"scripts": {
