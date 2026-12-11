@@ -49,15 +49,24 @@ const MAX_END_NUDGES: u32 = 2;
 /// an endless loop of the same command). Counts repeats after the first
 /// round; MAX_STUCK_REPEATS identical rounds in a row trigger the analysis.
 const MAX_STUCK_REPEATS: u32 = 3;
-/// Consecutive failing tool results that also mean stuck, even when the
-/// model varies the command each time.
-const MAX_STUCK_FAILS: u32 = 6;
-/// Self-analysis rounds a stuck turn may spend before it fails with a
-/// readable message for the user, so no turn loops forever.
+/// Consecutive all-fail rounds that also mean stuck, even when the model
+/// varies the command each time. Counted per round, not per call: one round
+/// with a burst of instant rejections is a single round, not dozens of
+/// "actions" (user report 2026-12-11 — a 34-call argv-rejection burst in
+/// 21 ms tripped a per-call trigger and failed the turn as "stuck").
+const MAX_STUCK_FAILS: u32 = 4;
+/// Self-analysis rounds a stuck turn may spend before it asks the user for
+/// a decision, so no turn loops forever.
 const MAX_ANALYSES: u32 = 2;
 /// The stuck turn's self-analysis instruction (user ask 2026-12-11): stop,
 /// analyze why the repetition happens, and act on a different step.
 const STUCK_ANALYSIS_NOTE: &str = "(system note: you have repeated the same action without progress — you are stuck. Stop and analyze before acting: (1) restate the actual task goal, (2) list what you tried and why each attempt failed, (3) name the root cause of the repetition, (4) pick a different next step and take it. Do not repeat an action that already failed.)";
+/// The self-analysis instruction when the failing round was dominated by
+/// pre-execution rejections: the fix is a different *form* of call (write
+/// the code to a file), not a different strategy.
+const MALFORMED_ANALYSIS_NOTE: &str = "(system note: your recent tool calls were rejected before execution — the arguments were malformed, e.g. raw newlines or invisible characters inside an argv entry. Do not embed multi-line code in argv: write the code to a file with write_file first, then run that file (e.g. `bash script.sh` or `python3 script.py`).)";
+/// The decision-card option that ends a stuck turn.
+const STUCK_STOP_LABEL: &str = "Stop the task";
 
 /// Messages typed while a turn runs join the RUNNING turn (user ask
 /// 2026-12-10): the frontend queues them and calls `chat_inject`; the loop
@@ -617,9 +626,13 @@ pub fn start_turn(
             let mut tool_failures = 0u32;
             let mut end_nudges = 0u32;
             // Stuck detection: the previous round's call signature, the
-            // identical-repeat streak, and the self-analysis rounds spent.
+            // identical-repeat streak, the all-fail round streak, whether the
+            // last round's failures were pre-execution rejections, and the
+            // self-analysis rounds spent.
             let mut last_sig = String::new();
             let mut repeat_streak = 0u32;
+            let mut failing_rounds = 0u32;
+            let mut last_round_malformed = false;
             let mut analyses = 0u32;
             loop {
                 // Mid-turn injections join here: a message typed while the
@@ -656,30 +669,105 @@ pub fn start_turn(
                 }
                 // Stuck detection (user report 2026-12-11): a degraded model
                 // loops the same action forever. Two triggers — identical
-                // rounds in a row while results fail, or a long run of failing
-                // results — spend a self-analysis round; beyond MAX_ANALYSES
-                // the turn fails for the user instead of looping forever.
-                let stuck =
-                    (repeat_streak >= MAX_STUCK_REPEATS && tool_failures > 0)
-                        || tool_failures >= MAX_STUCK_FAILS;
+                // rounds in a row while results fail, or a streak of rounds
+                // in which every call failed — spend a self-analysis round;
+                // beyond MAX_ANALYSES the turn asks the user for the decision
+                // it cannot make itself (the escape the failure message used
+                // to only promise).
+                let stuck = (repeat_streak >= MAX_STUCK_REPEATS && tool_failures > 0)
+                    || failing_rounds >= MAX_STUCK_FAILS;
                 if stuck {
                     if analyses < MAX_ANALYSES {
                         analyses += 1;
                         repeat_streak = 0;
                         log::warn!(
-                            "stuck detection: repeat_streak {repeat_streak}, {tool_failures} failing result(s) — self-analysis round {analyses}/{MAX_ANALYSES}"
+                            "stuck detection: repeat_streak {repeat_streak}, {tool_failures} failing result(s) over {failing_rounds} all-fail round(s) — self-analysis round {analyses}/{MAX_ANALYSES}"
                         );
+                        let note = if last_round_malformed {
+                            MALFORMED_ANALYSIS_NOTE
+                        } else {
+                            STUCK_ANALYSIS_NOTE
+                        };
                         history.push(ChatMessage {
                             role: "user".to_string(),
-                            content: STUCK_ANALYSIS_NOTE.to_string(),
+                            content: note.to_string(),
                             tool_calls: None,
                             tool_call_id: None,
                             attachments: None,
                         });
                     } else {
-                        return Err(format!(
-                            "the task is stuck: the model repeated failing actions ({tool_failures} in a row) even after {MAX_ANALYSES} self-analysis rounds — it needs a user decision; see the last tool results"
-                        ));
+                        log::warn!(
+                            "stuck detection: {tool_failures} failing result(s) over {failing_rounds} all-fail round(s) after {MAX_ANALYSES} self-analysis rounds — asking the user for a decision"
+                        );
+                        let stuck_msg = format!(
+                            "the task is stuck: every tool call failed for {failing_rounds} round(s) in a row even after {MAX_ANALYSES} self-analysis rounds"
+                        );
+                        let answer = park_question(
+                            Some("Stuck task — decision needed".to_string()),
+                            format!(
+                                "{stuck_msg}. See the last tool results. How should I proceed?"
+                            ),
+                            vec![
+                                providers::QuestionOption {
+                                    label: "Try a different approach".to_string(),
+                                    description: Some(
+                                        "reset the loop and let the model pick a different next step"
+                                            .to_string(),
+                                    ),
+                                },
+                                providers::QuestionOption {
+                                    label: "Skip this step and continue".to_string(),
+                                    description: Some(
+                                        "leave the failing step behind and continue with the next part of the task"
+                                            .to_string(),
+                                    ),
+                                },
+                                providers::QuestionOption {
+                                    label: STUCK_STOP_LABEL.to_string(),
+                                    description: Some(
+                                        "end the turn here; the last tool results show where it got stuck"
+                                            .to_string(),
+                                    ),
+                                },
+                            ],
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await;
+                        match answer {
+                            Ok(Some(text)) if text.trim() == STUCK_STOP_LABEL => {
+                                return Err(format!(
+                                    "{stuck_msg} — stopped at the user's decision; see the last tool results"
+                                ));
+                            }
+                            Ok(Some(text)) => {
+                                history.push(ChatMessage {
+                                    role: "user".to_string(),
+                                    content: format!(
+                                        "(user decision on the stuck task: {text}) — resume the task; do not repeat the actions that just failed"
+                                    ),
+                                    tool_calls: None,
+                                    tool_call_id: None,
+                                    attachments: None,
+                                });
+                                failing_rounds = 0;
+                                repeat_streak = 0;
+                                analyses = 0;
+                                last_sig.clear();
+                                continue;
+                            }
+                            Ok(None) => {
+                                return Err(format!(
+                                    "{stuck_msg}, and the decision question went unanswered; see the last tool results"
+                                ));
+                            }
+                            Err(e) => {
+                                return Err(format!(
+                                    "{stuck_msg} — the decision question could not be shown: {e}"
+                                ));
+                            }
+                        }
                     }
                 }
                 let mut specs = Vec::new();
@@ -856,6 +944,12 @@ pub fn start_turn(
                     tool_call_id: None,
                     attachments: None,
                 });
+                // Per-round stuck-detection accumulators: a round in which
+                // every call failed counts as ONE failing round below, and
+                // round_all_malformed says whether those failures were
+                // pre-execution rejections rather than failed actions.
+                let mut round_any_ok = false;
+                let mut round_all_malformed = true;
                 for call in &outcome.tool_calls {
                     log::debug!("tool call {} {}", call.name, call.arguments);
                     emit(ChatEvent::ToolCall {
@@ -988,11 +1082,23 @@ pub fn start_turn(
                     };
                     // A success clears the failing tail: the nudge at the turn
                     // end only fires when the model stops on an unresolved
-                    // failure, not on one it already fixed.
+                    // failure, not on one it already fixed. A call rejected
+                    // before execution (malformed arguments) still counts as a
+                    // failing result for the nudge, but is tracked apart for
+                    // the stuck detector: an all-rejection round is one round,
+                    // not a burst of "actions".
+                    let malformed = result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| e.starts_with("malformed tool call"));
                     if ok {
+                        round_any_ok = true;
                         tool_failures = 0;
                     } else {
                         tool_failures += 1;
+                        if !malformed {
+                            round_all_malformed = false;
+                        }
                     }
                     // The full error, not the shortened bubble text: a failed
                     // tool is the one thing a debug log must not truncate.
@@ -1024,6 +1130,18 @@ pub fn start_turn(
                         tool_call_id: Some(call.id.clone()),
                         attachments: None,
                     });
+                }
+                // Per-round stuck state: an all-fail round extends the
+                // streak, any success clears it; the malformed flag drives
+                // which self-analysis note the next stuck round gets.
+                if !outcome.tool_calls.is_empty() {
+                    if round_any_ok {
+                        failing_rounds = 0;
+                        last_round_malformed = false;
+                    } else {
+                        failing_rounds += 1;
+                        last_round_malformed = round_all_malformed;
+                    }
                 }
                 // Round signature for stuck detection: identical rounds
                 // in a row count as a repeat streak.
@@ -1396,6 +1514,41 @@ async fn ask_user(
     if args.options.len() < 2 {
         return Err("ask_user needs at least two options".to_string());
     }
+    match park_question(
+        args.title,
+        args.question,
+        args.options
+            .iter()
+            .map(|o| providers::QuestionOption {
+                label: o.label.clone(),
+                description: o.description.clone(),
+            })
+            .collect(),
+        channel,
+        ctx,
+        emit,
+    )
+    .await?
+    {
+        Some(answer) => Ok(answer),
+        None => Ok(
+            "the user did not answer in time; proceed with your best judgment and say so"
+                .to_string(),
+        ),
+    }
+}
+
+/// Park a question for the user and wait for the answer; the ask_user tool
+/// and the stuck-turn escape both go through here. Returns None when the
+/// wait ends without an answer (timeout or a cancelled turn).
+async fn park_question(
+    title: Option<String>,
+    question: String,
+    options: Vec<providers::QuestionOption>,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<Option<String>, String> {
     let id = format!(
         "{channel}:{}",
         ctx.approval_ids.fetch_add(1, Ordering::Relaxed)
@@ -1407,38 +1560,32 @@ async fn ask_user(
         .insert(id.clone(), Parked::Question { tx });
     ctx.agents.update(&ctx.app, &ctx.task_id, |t| {
         t.status = TaskStatus::WaitingApproval;
-        t.detail = args.question.clone();
+        t.detail = question.clone();
     });
     emit(ChatEvent::QuestionRequest {
         id: id.clone(),
-        title: args.title.clone(),
-        question: args.question.clone(),
-        options: args
-            .options
-            .iter()
-            .map(|o| providers::QuestionOption {
-                label: o.label.clone(),
-                description: o.description.clone(),
-            })
-            .collect(),
+        title,
+        question: question.clone(),
+        options,
         timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
     let answer = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(text)) => text,
+        Ok(Ok(text)) => Some(text),
         Err(_) => {
             log::warn!(
-                "question {id} timed out after {}s — model proceeds without an answer",
+                "question {id} timed out after {}s — no answer",
                 APPROVAL_TIMEOUT.as_secs()
             );
-            "the user did not answer in time; proceed with your best judgment and say so"
-                .to_string()
+            None
         }
         Ok(Err(_)) => {
-            log::warn!("question {id}: sender dropped (turn cancelled?) — model proceeds");
-            "the user did not answer; proceed with your best judgment and say so".to_string()
+            log::warn!("question {id}: sender dropped (turn cancelled?) — no answer");
+            None
         }
     };
-    log::debug!("question {id}: answered");
+    if answer.is_some() {
+        log::debug!("question {id}: answered");
+    }
     if let Ok(mut map) = ctx.approvals.lock() {
         map.remove(&id);
     }
@@ -1460,7 +1607,9 @@ async fn run_command_approved(
     ctx: &ApprovalCtx,
     emit: &(dyn Fn(ChatEvent) + Sync),
 ) -> Result<String, String> {
-    let argv = exec::parse_argv(arguments)?;
+    // The prefix is the stuck detector's marker for a pre-execution
+    // rejection (see the dispatch's malformed classification).
+    let argv = exec::parse_argv(arguments).map_err(|e| format!("malformed tool call: {e}"))?;
     let target = argv.join(" ");
     await_approval(
         ActionClass::Command,
@@ -1487,8 +1636,8 @@ async fn write_file_approved(
     ctx: &ApprovalCtx,
     emit: &(dyn Fn(ChatEvent) + Sync),
 ) -> Result<String, String> {
-    let args: serde_json::Value =
-        serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
+    let args: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|e| format!("malformed tool call: invalid arguments: {e}"))?;
     let target = args
         .get("path")
         .and_then(serde_json::Value::as_str)
