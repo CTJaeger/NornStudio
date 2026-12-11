@@ -16,8 +16,7 @@ import {
 	providerModelsList,
 	SKILL_TOKEN_TAIL,
 	insertSkillToken,
-	type MsgSeg,
-	type StreamSeg
+	type MsgSeg
 } from '../stores/chat.svelte';
 import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
@@ -96,12 +95,6 @@ function splitMsgSegs(segs: MsgSeg[] | undefined): { flat: MsgSeg[]; tail: strin
 
 /** The live transcript split, same rule: the trailing prose block (while it
  *  streams) is the bubble's final report; everything before it is flat. */
-function splitStreamSegs(segs: StreamSeg[]): { flat: StreamSeg[]; tail: string | null } {
-	const last = segs[segs.length - 1];
-	const tail = last && last.kind === 'prose' ? last.text : null;
-	return { flat: tail === null ? segs : segs.slice(0, -1), tail };
-}
-
 function avatarName(msg: { role: string; provider?: string }): string {
 	if (msg.role === 'user') return 'user';
 	const id = msg.provider ?? chat.active?.providerId;
@@ -1159,7 +1152,6 @@ function newChat(): void {
 				     once, so the bubble renders the active one's stream. -->
 				{#if chat.activeStream !== null}
 					{@const stream = chat.activeStream}
-					{@const live = splitStreamSegs(stream.segments)}
 					<div class="msg assistant">
 						<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
 						<div class="stream-col">
@@ -1326,12 +1318,12 @@ function newChat(): void {
 										<p class="question-hint">{t('chat.questionHint')}</p>
 									</div>
 								{/if}
-								<!-- Transcript layout (user ask 2026-12-10): the flat
-								     process lines sit OUTSIDE the bubble; the trailing
-								     prose block is the bubble's final report and grows
-								     into it while it streams. -->
-								{#each live.flat as seg, si}
-									{@const firstToolPos = live.flat.findIndex((s) => s.kind === 'tool')}
+								<!-- Transcript layout (user ask 2026-12-10/11): process
+								     lines AND narration sit OUTSIDE the bubble while
+								     they appear; the bubble is only the settled final
+								     report of the finished turn. -->
+								{#each stream.segments as seg, si}
+									{@const firstToolPos = stream.segments.findIndex((s) => s.kind === 'tool')}
 									{#if seg.kind === 'prose'}
 										<p class="seg-prose">
 											<span class="seg-at">{timeLabel(seg.at)}</span>
@@ -1395,12 +1387,7 @@ function newChat(): void {
 										{/if}
 									{/if}
 								{/each}
-								{#if live.tail !== null}
-									<div class="body">
-										{@html renderMarkdown(live.tail)}
-										<p class="seg-prose"><span class="cursor">▍</span></p>
-									</div>
-								{:else if stream.segments.length === 0}
+								{#if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
 									<p class="seg-prose"><span class="cursor">▍</span></p>
 								{/if}
 						</div>
