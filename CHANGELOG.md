@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.18] - 2026-12-11
+
+### Fixed
+
+- **The mid-turn compaction guard now sees the window** — the resolved context
+  window was computed frontend-only, so the runner's pause never fired and a
+  long turn ran until the provider itself answered `500 Context size has been
+  exceeded` (the log showed five auto-continues, ~576 rounds, then the server
+  error). The store now passes the resolved window with every turn.
+- **Stuck loops self-analyze, then stop** — a degraded model repeating the
+  same action while results fail (or six consecutive failures) gets a
+  self-analysis instruction: restate the goal, list what failed, name the root
+  cause, take a different step. Two analyses without progress fail the turn
+  with a readable message instead of looping forever.
+- **The "no room" compaction dead-end no longer blocks the chat** — when the
+  in-context history fits the keep budget but the baseline-anchored estimate
+  still crossed the trigger, the baseline (which had counted the previous
+  turn's transient tool results) is re-anchored to the real payload and the
+  note stays informational instead of a persistent red error.
+
 ## [0.30.17] - 2026-12-11
 
 ### Fixed
