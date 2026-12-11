@@ -9,9 +9,11 @@
 //! `spawn_blocking`, and the diff output is capped like every other
 //! frontend-bound string.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use git2::{BranchType, DiffOptions, IndexEntry, IndexTime, Repository};
+use git2::{BranchType, DiffOptions, IndexEntry, IndexTime, Repository, RepositoryState};
 
 use crate::commands::fs::validate_path;
 use crate::commands::{github, keys};
@@ -322,7 +324,7 @@ fn commit_signature(repo: &Repository) -> Result<git2::Signature<'static>, Strin
 }
 
 fn commit_blocking(raw: &str, message: &str) -> Result<String, String> {
-    let repo = open_repo(raw)?;
+    let mut repo = open_repo(raw)?;
     let msg = message.trim();
     if msg.is_empty() {
         return Err("the commit message is empty".to_string());
@@ -333,6 +335,24 @@ fn commit_blocking(raw: &str, message: &str) -> Result<String, String> {
         ));
     }
     let signature = commit_signature(&repo)?;
+    // Concluding a merge (the user resolved a pull's conflicts): the commit
+    // needs the merged side as a parent too, or the merge is lost and the next
+    // pull conflicts all over again.
+    let merging = repo.state() == RepositoryState::Merge;
+    let mut merge_heads = Vec::new();
+    if merging {
+        let index = repo
+            .index()
+            .map_err(|e| format!("opening the index failed: {e}"))?;
+        if index.has_conflicts() {
+            return Err("resolve and stage the conflicted files first".to_string());
+        }
+        repo.mergehead_foreach(|oid| {
+            merge_heads.push(*oid);
+            true
+        })
+        .map_err(|e| format!("reading MERGE_HEAD failed: {e}"))?;
+    }
 
     let tree_id = repo
         .index()
@@ -342,12 +362,18 @@ fn commit_blocking(raw: &str, message: &str) -> Result<String, String> {
     let tree = repo
         .find_tree(tree_id)
         .map_err(|e| format!("reading the new tree failed: {e}"))?;
-    let parents: Vec<git2::Commit<'_>> = vec![
+    let mut parents: Vec<git2::Commit<'_>> = vec![
         repo.head()
             .map_err(|_| "the repository has no commits yet".to_string())?
             .peel_to_commit()
             .map_err(|e| format!("reading HEAD failed: {e}"))?,
     ];
+    for oid in merge_heads {
+        parents.push(
+            repo.find_commit(oid)
+                .map_err(|e| format!("reading the merged commit failed: {e}"))?,
+        );
+    }
     let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
     let oid = repo
         .commit(
@@ -359,6 +385,10 @@ fn commit_blocking(raw: &str, message: &str) -> Result<String, String> {
             &parent_refs,
         )
         .map_err(|e| format!("the commit failed: {e}"))?;
+    if merging {
+        repo.cleanup_state()
+            .map_err(|e| format!("clearing the merge state failed: {e}"))?;
+    }
     Ok(oid.to_string().chars().take(7).collect())
 }
 
@@ -582,6 +612,16 @@ fn push_target(raw: &str) -> Result<(String, String), String> {
     Ok((remote_name, url))
 }
 
+/// A pull that could not touch the worktree; local changes in its way are the
+/// usual reason and deserve a plain sentence.
+fn pull_refused(e: git2::Error) -> String {
+    if e.code() == git2::ErrorCode::Conflict {
+        "pull refused — it would overwrite local changes; commit or discard them first".to_string()
+    } else {
+        format!("pull failed: {e}")
+    }
+}
+
 fn pull_blocking(
     raw: &str,
     remote_name: &str,
@@ -590,6 +630,11 @@ fn pull_blocking(
     token: Option<&str>,
 ) -> Result<GitPullResult, String> {
     let repo = open_repo(raw)?;
+    if repo.state() != RepositoryState::Clean {
+        return Err(
+            "a merge or rebase is still in progress — finish it before pulling".to_string(),
+        );
+    }
     let mut remote = repo
         .find_remote(remote_name)
         .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
@@ -631,25 +676,24 @@ fn pull_blocking(
             conflicts: Vec::new(),
         });
     }
-    // Fast-forward: the fetched commit descends from HEAD. Move the branch
-    // ref and check it out — libgit2's merge never updates HEAD on its own,
-    // so the plain path is handled here.
+    // Fast-forward: the fetched commit descends from HEAD. Check it out, then
+    // move the branch ref — libgit2's merge never updates HEAD on its own.
+    // The checkout comes first: it compares against HEAD, so it refuses to
+    // overwrite local changes, and a refusal leaves the branch where it was.
     if repo
-        .graph_descendant_of(local.id(), fetched.id())
+        .graph_descendant_of(fetched.id(), local.id())
         .unwrap_or(false)
     {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.safe();
+        repo.checkout_tree(fetched.as_object(), Some(&mut checkout))
+            .map_err(pull_refused)?;
         let mut reference = repo
             .find_reference(&format!("refs/heads/{branch}"))
             .map_err(|e| format!("moving the branch ref failed: {e}"))?;
         reference
             .set_target(fetched.id(), "pull: fast-forward")
             .map_err(|e| format!("fast-forward failed: {e}"))?;
-        drop(reference);
-        let mut checkout = git2::build::CheckoutBuilder::new();
-        checkout.safe();
-        checkout.update_index(true);
-        repo.checkout_head(Some(&mut checkout))
-            .map_err(|e| format!("checking out the fast-forward failed: {e}"))?;
         return Ok(GitPullResult {
             outcome: "merged",
             conflicts: Vec::new(),
@@ -662,11 +706,10 @@ fn pull_blocking(
         .map_err(|e| format!("annotating FETCH_HEAD failed: {e}"))?;
     // A real merge: libgit2 stages the result and leaves the repo in a
     // merging state; writing the merge commit is ours to do.
-    if let Err(e) = repo.merge(&[&annotated], None, None)
-        && e.code() != git2::ErrorCode::Conflict
-    {
-        return Err(format!("merge failed: {e}"));
-    }
+    // Content conflicts land in the index; an error here means the merge did
+    // not start (local changes in its way).
+    repo.merge(&[&annotated], None, None)
+        .map_err(pull_refused)?;
     // Conflicted paths come from the index, the same source the status
     // command reads. The merge state stays for the user to resolve.
     let mut opts = git2::StatusOptions::new();
@@ -771,7 +814,17 @@ fn push_blocking(raw: &str, remote_name: &str, token: Option<&str>) -> Result<St
         .find_remote(remote_name)
         .map_err(|e| format!("remote `{remote_name}` is missing: {e}"))?;
     let host = url_host(remote.url().unwrap_or(""));
-    let cbs = github::token_callbacks(token, &host);
+    let mut cbs = github::token_callbacks(token, &host);
+    // A ref the server turns down (protected branch, hook) is not an error to
+    // libgit2; it is only reported here.
+    let rejected: Rc<RefCell<Option<String>>> = Rc::default();
+    let slot = Rc::clone(&rejected);
+    cbs.push_update_reference(move |_ref, status| {
+        if let Some(reason) = status {
+            *slot.borrow_mut() = Some(reason.to_string());
+        }
+        Ok(())
+    });
     let mut push_opts = git2::PushOptions::new();
     push_opts.remote_callbacks(cbs);
     // Never force: a non-fast-forward is refused by the remote, and that is
@@ -780,6 +833,9 @@ fn push_blocking(raw: &str, remote_name: &str, token: Option<&str>) -> Result<St
     remote
         .push(&[refspec], Some(&mut push_opts))
         .map_err(|e| format!("push failed: {e}"))?;
+    if let Some(reason) = rejected.borrow_mut().take() {
+        return Err(format!("the server rejected the push: {reason}"));
+    }
     // First push of a branch that only had its remote configured: record the
     // merge ref so the next pull and the sync counts work without extra
     // configuration (the remote name was already there — push_target read it).
@@ -839,6 +895,8 @@ mod tests {
         {
             let mut cfg = repo.config().unwrap();
             cfg.set_str("user.name", "Test").unwrap();
+            // Git for Windows turns this on globally; the tests compare bytes.
+            cfg.set_str("core.autocrlf", "false").unwrap();
             cfg.set_str("user.email", "test@example.com").unwrap();
         }
         fs::write(root.join("tracked.txt"), "one\n").unwrap();
@@ -1029,7 +1087,9 @@ mod tests {
         let bare_path = dir.path().join("remote.git");
         let bare = Repository::init_bare(&bare_path).unwrap();
         bare.set_head("refs/heads/main").unwrap();
-        let bare_url = format!("file://{}", bare_path.to_string_lossy());
+        let bare_url = reqwest::Url::from_file_path(&bare_path)
+            .unwrap()
+            .to_string();
 
         let (_dir_a, _repo_a, root) = fixture();
         // Remote configured WITHOUT a merge ref: the first push must work and
@@ -1058,6 +1118,7 @@ mod tests {
         {
             let mut cfg = clone.config().unwrap();
             cfg.set_str("user.name", "Test").unwrap();
+            cfg.set_str("core.autocrlf", "false").unwrap();
             cfg.set_str("user.email", "test@example.com").unwrap();
         }
         fs::write(clone_path.join("tracked.txt"), "b1\n").unwrap();
@@ -1072,6 +1133,15 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("tracked.txt")).unwrap(),
             "b1\n"
+        );
+        // Nothing diverged, so it is a fast-forward, not a merge commit.
+        let head = _repo_a.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 1);
+        assert!(
+            _repo_a
+                .statuses(Some(StatusOptions::new().include_untracked(true)))
+                .unwrap()
+                .is_empty()
         );
         // Second pull: nothing to do.
         let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
@@ -1088,6 +1158,54 @@ mod tests {
         let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
         assert_eq!(res.outcome, "conflicts");
         assert!(res.conflicts.iter().any(|p| p == "tracked.txt"));
+
+        // Neither a commit nor another pull may run over the open conflict.
+        assert!(commit_blocking(&root_str(&root), "too early").is_err());
+        assert!(pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).is_err());
+
+        // Resolved: the commit joins both sides and ends the merge.
+        fs::write(root.join("tracked.txt"), "both\n").unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&root), "resolve").unwrap();
+        let head = _repo_a.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 2);
+        assert_eq!(_repo_a.state(), RepositoryState::Clean);
+        push_blocking(&root_str(&root), "origin", None).unwrap();
+        let res = pull_blocking(&root_str(&root), "origin", "main", &bare_url, None).unwrap();
+        assert_eq!(res.outcome, "up-to-date");
+
+        // A fast-forward never overwrites a local edit and leaves HEAD alone.
+        let res = pull_blocking(&root_str(&clone_path), "origin", "main", &bare_url, None);
+        assert_eq!(res.unwrap().outcome, "merged");
+        fs::write(root.join("tracked.txt"), "b3\n").unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&root), "b3").unwrap();
+        push_blocking(&root_str(&root), "origin", None).unwrap();
+        fs::write(clone_path.join("tracked.txt"), "my edit\n").unwrap();
+        let before = clone.head().unwrap().target();
+        let refused = pull_blocking(&root_str(&clone_path), "origin", "main", &bare_url, None);
+        assert!(refused.is_err_and(|e| e.contains("local changes")));
+        assert_eq!(clone.head().unwrap().target(), before);
+        assert_eq!(
+            fs::read_to_string(clone_path.join("tracked.txt")).unwrap(),
+            "my edit\n"
+        );
+    }
+
+    #[test]
+    fn push_the_server_turns_down_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare_path = dir.path().join("remote.git");
+        let bare = Repository::init_bare(&bare_path).unwrap();
+        let (_dir, repo, root) = fixture();
+        let url = reqwest::Url::from_file_path(&bare_path).unwrap();
+        repo.remote("origin", url.as_str()).unwrap();
+        // A locked ref makes the remote refuse the update after the upload.
+        fs::create_dir_all(bare_path.join("refs/heads")).unwrap();
+        fs::write(bare_path.join("refs/heads/main.lock"), "").unwrap();
+        let err = push_blocking(&root_str(&root), "origin", None).unwrap_err();
+        assert!(err.contains("rejected the push"), "{err}");
+        assert!(bare.find_reference("refs/heads/main").is_err());
     }
 
     #[test]

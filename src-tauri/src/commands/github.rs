@@ -746,6 +746,19 @@ fn validate_branch(raw: &str) -> Result<String, String> {
     }
 }
 
+/// A PR head: a branch of the target repository, or `owner:branch` when the
+/// branch lives in a fork.
+fn validate_head(raw: &str) -> Result<String, String> {
+    match raw.trim().split_once(':') {
+        Some((owner, branch)) => Ok(format!(
+            "{}:{}",
+            validate_slug(owner, "owner")?,
+            validate_branch(branch)?
+        )),
+        None => validate_branch(raw),
+    }
+}
+
 fn validate_sha(raw: &str) -> Result<String, String> {
     let s = raw.trim();
     if s.len() != 40 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -971,7 +984,7 @@ pub async fn github_pr_create(
         return Err(input_failure("the PR title is empty".to_string()));
     }
     let body = validate_text(&body, MAX_BODY_CHARS, "the PR body").map_err(input_failure)?;
-    let head = validate_branch(&head).map_err(input_failure)?;
+    let head = validate_head(&head).map_err(input_failure)?;
     let base_branch = validate_branch(&base_branch).map_err(input_failure)?;
     let token = read_token(&app).await?;
     let payload = serde_json::json!({
@@ -1160,6 +1173,116 @@ pub async fn github_repo_origin(path: String) -> Result<Option<String>, String> 
     tokio::task::spawn_blocking(move || origin_blocking(&path))
         .await
         .map_err(|e| format!("origin task failed: {e}"))?
+}
+
+/// What a pull request needs to know about a repository.
+#[derive(serde::Serialize)]
+pub struct GithubRepoInfo {
+    pub default_branch: String,
+    /// `owner/repo` this one was forked from.
+    pub parent: Option<String>,
+    pub parent_default_branch: String,
+}
+
+fn parse_repo_info(v: &serde_json::Value) -> GithubRepoInfo {
+    let parent = v.get("parent").filter(|p| p.is_object());
+    GithubRepoInfo {
+        default_branch: jstr(v, "default_branch", 200),
+        parent: parent
+            .map(|p| jstr(p, "full_name", 201))
+            .filter(|s| !s.is_empty()),
+        parent_default_branch: parent
+            .map(|p| jstr(p, "default_branch", 200))
+            .unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+pub async fn github_repo_info(
+    app: tauri::AppHandle,
+    base_url: String,
+    owner: String,
+    repo: String,
+) -> Result<GithubRepoInfo, GithubApiFailure> {
+    let base = validate_base_url(&base_url).map_err(input_failure)?;
+    let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
+    let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
+    let token = read_token(&app).await?;
+    let v = api_request(
+        &token,
+        &base,
+        &format!("/repos/{owner}/{repo}"),
+        None,
+        MAX_OBJECT_BYTES,
+    )
+    .await
+    .map_err(map_failure)?;
+    Ok(parse_repo_info(&v))
+}
+
+/// A remote of the workspace repository on the configured host.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct GithubRemote {
+    /// `owner/repo`
+    pub slug: String,
+    /// The current branch tracks this remote.
+    pub tracked: bool,
+}
+
+#[tauri::command]
+pub async fn github_repo_remotes(
+    path: String,
+    base_url: String,
+) -> Result<Vec<GithubRemote>, String> {
+    let base = validate_base_url(&base_url)?;
+    tokio::task::spawn_blocking(move || remotes_blocking(&path, &base))
+        .await
+        .map_err(|e| format!("remotes task failed: {e}"))?
+}
+
+fn remotes_blocking(raw: &str, base: &reqwest::Url) -> Result<Vec<GithubRemote>, String> {
+    let path = crate::commands::fs::validate_path(raw)?;
+    let repo = match git2::Repository::discover(&path) {
+        Ok(repo) => repo,
+        Err(_) => return Ok(Vec::new()),
+    };
+    // Snapshot: libgit2 rejects string reads on a live config object.
+    let config = repo.config().and_then(|mut c| c.snapshot()).ok();
+    let tracked = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().ok().map(str::to_string))
+        .and_then(|branch| config?.get_string(&format!("branch.{branch}.remote")).ok());
+    let names = repo
+        .remotes()
+        .map_err(|e| format!("listing the remotes failed: {e}"))?;
+    Ok(names
+        .iter()
+        .filter_map(|n| n.ok().flatten())
+        .filter_map(|name| {
+            let remote = repo.find_remote(name).ok()?;
+            Some(GithubRemote {
+                slug: slug_on_host(remote.url().ok()?, base)?,
+                tracked: tracked.as_deref() == Some(name),
+            })
+        })
+        .collect())
+}
+
+/// owner/repo of a remote URL (https, ssh:// or git@host:…) that points at
+/// the configured host.
+fn slug_on_host(url: &str, base: &reqwest::Url) -> Option<String> {
+    let url = validate_clone_url(url).ok()?;
+    let bare = |h: &str| h.trim_start_matches("www.").to_string();
+    let host = bare(url.host_str()?);
+    let wanted = match base.host_str()? {
+        "api.github.com" => "github.com".to_string(),
+        h => bare(h),
+    };
+    if host != wanted {
+        return None;
+    }
+    parse_origin_owner_repo(&format!("https://{host}{}", url.path()))
 }
 
 fn origin_blocking(raw: &str) -> Result<Option<String>, String> {
@@ -1423,6 +1546,48 @@ mod tests {
             origin_blocking(&dir.path().to_string_lossy()).unwrap(),
             Some("maik/nornstudio".to_string())
         );
+    }
+
+    #[test]
+    fn fork_remotes_are_found_on_the_configured_host_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        repo.remote("origin", "https://github.com/up/tool.git")
+            .unwrap();
+        repo.remote("fork", "git@github.com:me/tool.git").unwrap();
+        repo.remote("mirror", "https://gitlab.com/me/tool.git")
+            .unwrap();
+        let base = validate_base_url("https://github.com").unwrap();
+        let mut slugs: Vec<String> = remotes_blocking(&dir.path().to_string_lossy(), &base)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect();
+        slugs.sort();
+        assert_eq!(slugs, ["me/tool", "up/tool"]);
+        assert_eq!(
+            slug_on_host("ssh://git@github.com/a/b.git", &base),
+            Some("a/b".to_string())
+        );
+    }
+
+    #[test]
+    fn pull_request_heads_accept_a_fork_owner() {
+        assert_eq!(validate_head("feature/x").unwrap(), "feature/x");
+        assert_eq!(validate_head("me:feature/x").unwrap(), "me:feature/x");
+        assert!(validate_head("me:").is_err());
+        assert!(validate_head("a/b:main").is_err());
+        assert!(validate_head("a:b:c").is_err());
+
+        let info = parse_repo_info(&serde_json::json!({
+            "default_branch": "main",
+            "parent": {"full_name": "up/tool", "default_branch": "develop"}
+        }));
+        assert_eq!(info.parent.as_deref(), Some("up/tool"));
+        assert_eq!(info.parent_default_branch, "develop");
+        let plain = parse_repo_info(&serde_json::json!({"default_branch": "main"}));
+        assert!(plain.parent.is_none());
     }
 
     #[test]
