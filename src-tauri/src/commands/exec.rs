@@ -63,6 +63,50 @@ const ENV_ALLOWLIST: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
+/// What Windows programs need on top: without the system folders, TEMP and
+/// the profile folders even `dotnet build` fails. Folder names only, nothing
+/// secret.
+const ENV_WINDOWS: &[&str] = &[
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "COMSPEC",
+    "DOTNET_ROOT",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "PUBLIC",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+];
+
+/// Windows writes the same variable as `Path` or `PATH`.
+fn env_allowed(key: &str) -> bool {
+    if cfg!(windows) {
+        ENV_ALLOWLIST
+            .iter()
+            .chain(ENV_WINDOWS)
+            .any(|a| a.eq_ignore_ascii_case(key))
+    } else {
+        ENV_ALLOWLIST.contains(&key) || key.starts_with("LC_") || key.starts_with("XDG_")
+    }
+}
+
 /// Set on every child, always: a GUI turn has no terminal and no browser, so
 /// tools that would prompt for a credential must fail fast instead of
 /// hanging (the `gh` browser-auth hang of 2026-12-11). SSH batch mode keeps
@@ -218,9 +262,8 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
         .args(&argv[1..])
         .current_dir(cwd)
         .env_clear()
-        .envs(std::env::vars().filter(|(k, _)| {
-            ENV_ALLOWLIST.contains(&k.as_str()) || k.starts_with("LC_") || k.starts_with("XDG_")
-        }))
+        // vars_os: one variable that is not Unicode must not end the turn.
+        .envs(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(env_allowed)))
         .envs(NONINTERACTIVE_ENV.iter().copied())
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -308,6 +351,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn children_get_their_folders_but_no_secrets() {
+        assert!(env_allowed("PATH"));
+        assert_eq!(env_allowed("Path"), cfg!(windows));
+        assert_eq!(env_allowed("TEMP"), cfg!(windows));
+        assert_eq!(env_allowed("ProgramFiles(x86)"), cfg!(windows));
+        assert!(!env_allowed("ANTHROPIC_API_KEY"));
+        assert!(!env_allowed("GITHUB_TOKEN"));
+    }
+
+    #[test]
     fn argv_parses_and_validates() {
         let ok = parse_argv(r#"{"argv": ["curl", "-sS", "https://example.com"]}"#).unwrap();
         assert_eq!(ok, vec!["curl", "-sS", "https://example.com"]);
@@ -385,9 +438,7 @@ mod tests {
             .unwrap_or("");
         for line in stdout.lines() {
             let key = line.split('=').next().unwrap_or("");
-            let allowed = ENV_ALLOWLIST.contains(&key)
-                || key.starts_with("LC_")
-                || key.starts_with("XDG_")
+            let allowed = env_allowed(key)
                 // The intentional non-interactive settings, not a leak.
                 || NONINTERACTIVE_ENV.iter().any(|(k, _)| *k == key);
             assert!(allowed, "env var {key:?} leaked past the filter");

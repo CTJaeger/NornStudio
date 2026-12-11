@@ -49,6 +49,22 @@ registerModule({
  *  rows inside (Strato grammar: one fill shape plus stroke paths, 24x24). */
 export const ICON_PROJECTS = `<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2.2 2.2h7.8A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M7.4 12.4h9.2M7.4 15.8h5.6"/>`;
 
+/** Sessions: a tree — one filled project node with its session rows
+ *  (Strato grammar: one fill shape plus stroke paths, 24x24). */
+export const ICON_SESSIONS = `<path d="M3.5 4h7v4.4h-7Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M6 8.4v10.2h4.5M6 12.8h4.5M13 12.8h7.5M13 18.6h7.5"/>`;
+
+registerModule({
+	id: 'core.sessions',
+	name: 'Sessions',
+	version: '0.1.0',
+	description: 'Session tree: every project with its named chat sessions.',
+	surface: 'sidebar',
+	icon: ICON_SESSIONS,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/SessionsView.svelte')).default })
+});
+
 registerModule({
 	id: 'core.projects',
 	name: 'Projects',
@@ -172,6 +188,21 @@ registerModule({
 	defaultActive: true,
 	settingsSchema: [],
 	load: async () => ({ component: (await import('../views/AgentsView.svelte')).default })
+});
+
+// Journal: a page with its entries ticked off (24x24).
+export const ICON_JOURNAL = `<path d="M5 3.4h14v17.2H5Z" fill="#6c93ff" fill-opacity="0.32"/><path d="M8 8.2l1 1 1.8-2M8 14.6l1 1 1.8-2M13.2 8.4h3M13.2 14.8h3"/>`;
+
+registerModule({
+	id: 'core.journal',
+	name: 'Journal',
+	version: '0.1.0',
+	description: 'Every command, file and web access of the model, with who allowed it.',
+	surface: 'main',
+	icon: ICON_JOURNAL,
+	defaultActive: true,
+	settingsSchema: [],
+	load: async () => ({ component: (await import('../views/JournalView.svelte')).default })
 });
 // GitHub: a hub mark — one filled core node with spokes to satellite nodes
 // (Strato grammar: a single fill shape plus stroke paths, 24x24).

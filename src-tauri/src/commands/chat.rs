@@ -167,7 +167,7 @@ fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Re
 /// id the "always allow" set is keyed by (a stream channel is per-send, so
 /// keying on it would only suppress prompts within one turn).
 // `auto_approve` (per-conversation approval mode) skips the approval cards
-// for run_command and write_file when on; it fails CLOSED like the tool flags
+// for write_file when on; it fails CLOSED like the tool flags
 // — absent means ask.
 // `local_tools` carries the Tools page's endpoint list for the system note
 // and the generate_image surface; absent = nothing known.

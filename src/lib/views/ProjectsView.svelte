@@ -10,9 +10,9 @@
 import { onMount } from 'svelte';
 import { open } from '@tauri-apps/plugin-dialog';
 import { t } from '../i18n';
-import { checkpointDelete, checkpointList, memoryDelete } from '../ipc';
 import { chat, type Conversation } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
+import { deleteChat } from '../sessions';
 import { workspaces, type Project } from '../stores/workspaces.svelte';
 
 /** Folder paths whose directory probe failed (moved or removed on disk). */
@@ -82,55 +82,6 @@ function assignChat(convId: string, projectPath: string): void {
 	if (!window.confirm(t('projects.assignConfirm'))) return;
 	chat.setConversationWorkspace(convId, projectPath);
 	ui.setStatus(t('projects.assigned'), 'ok');
-}
-
-/** Deletes a conversation record — the only door to it anywhere — and offers
- *  the cleanup of what it leaves behind (memory doc, checkpoints) so no
- *  orphaned state survives silently, and none is removed unasked. */
-async function deleteChat(conv: Conversation): Promise<void> {
-	const name = conv.title || t('chat.newChat');
-	if (!window.confirm(t('projects.chatDeleteConfirm').replace('{name}', name))) return;
-	const artifacts = await chat.artifactsOf(conv.id);
-	let cleanup = false;
-	let cleanupFailed = false;
-	if (artifacts.memory && artifacts.checkpoints.length > 0) {
-		cleanup = window.confirm(
-			t('projects.chatDeleteCleanupBoth').replace('{n}', String(artifacts.checkpoints.length))
-		);
-	} else if (artifacts.memory) {
-		cleanup = window.confirm(t('projects.chatDeleteCleanupMemory'));
-	} else if (artifacts.checkpoints.length > 0) {
-		cleanup = window.confirm(
-			t('projects.chatDeleteCleanupCheckpoints').replace('{n}', String(artifacts.checkpoints.length))
-		);
-	}
-	if (cleanup) {
-		if (artifacts.memory) {
-			const err = await memoryDelete(conv.id).then(
-				() => null,
-				(e: unknown) => String(e)
-			);
-			if (err !== null) {
-				cleanupFailed = true;
-				ui.setStatus(err);
-			}
-		}
-		for (const cp of artifacts.checkpoints) {
-			const err = await checkpointDelete(conv.id, cp.id).then(
-				() => null,
-				(e: unknown) => String(e)
-			);
-			if (err !== null) {
-				cleanupFailed = true;
-				ui.setStatus(err);
-			}
-		}
-		// Cleanup was asked for but failed: keep the record so the cleanup can
-		// be offered again — deleting now would orphan what the user accepted
-		// removing, with no further door to it.
-		if (cleanupFailed) return;
-	}
-	chat.deleteConversation(conv.id);
 }
 
 // -- actions -------------------------------------------------------------------

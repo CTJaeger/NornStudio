@@ -14,6 +14,7 @@ import {
 	ICON_AGENTS,
 	ICON_CHAT,
 	ICON_GIT,
+	ICON_JOURNAL,
 	ICON_PROJECTS,
 	ICON_RULES,
 	ICON_SETTINGS,
@@ -23,7 +24,8 @@ import {
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { chat } from '../lib/stores/chat.svelte';
-import { workspaces } from '../lib/stores/workspaces.svelte';
+import { baseName, workspaces } from '../lib/stores/workspaces.svelte';
+import { noteVisit, switchBack } from '../lib/sessions';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
 
@@ -37,9 +39,10 @@ let sidebarWidth = $state(260);
 let dragging = $state(false);
 
 onMount(async () => {
-	info = await appInfo();
 	const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
 	if (saved >= 180 && saved <= 720) sidebarWidth = saved;
+	void restoreView();
+	info = await appInfo();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup
 	// would just walk every source twice.
@@ -110,6 +113,7 @@ const gitModule = allModules().find((m) => m.id === 'core.git');
 // Agents follow view (Phase 3b/3c): same fixed-entry pattern — the chat
 // strip segment is a shortcut while a task runs, not the only door.
 const agentsModule = allModules().find((m) => m.id === 'core.agents');
+const journalModule = allModules().find((m) => m.id === 'core.journal');
 // Project workspaces (4a): the organisation page, fixed entry above chat.
 const projectsModule = allModules().find((m) => m.id === 'core.projects');
 // Rules page (Phase 5): every rule source in one view, same fixed entry.
@@ -168,6 +172,18 @@ $effect(() => {
 $effect(() => {
 	chat.applyProjectConversation();
 });
+// Ctrl+Tab flips between the last two chats, also across projects.
+$effect(() => noteVisit(chat.activeId));
+function onShortcut(e: KeyboardEvent): void {
+	if (e.key !== 'Tab' || !e.ctrlKey || e.altKey || e.metaKey) return;
+	e.preventDefault();
+	e.stopPropagation();
+	if (!e.repeat) switchBack();
+}
+// Closing the window mid-turn asks first.
+$effect(() => {
+	ui.setTurnRunning(chat.runningCount > 0);
+});
 $effect(() => {
 	if (ui.restoring) return;
 	chat.noteActiveConversation();
@@ -183,10 +199,50 @@ $effect(() => {
 
 const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null);
 
-// Startup lands on the welcome screen: the last project is NOT re-opened
-// automatically (user decision 2026-12-10). Its session memory still
-// restores tabs and view the moment a project is picked again.
+// Startup shows what was open when the app closed: the sidebar view, the
+// project with its session, and the page on top of it.
+const VIEW_KEY = 'norn.view';
+let viewRestored = $state(false);
+
+async function restoreView(): Promise<void> {
+	try {
+		const raw: unknown = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null');
+		if (raw === null || typeof raw !== 'object') return;
+		const { sidebar, main } = raw as { sidebar?: unknown; main?: unknown };
+		if (sidebar === null || sidebarModules().some((m) => m.id === sidebar)) {
+			ui.sidebarView = sidebar as string | null;
+		}
+		const path = workspaces.currentPath;
+		if (path !== null && (await workspaces.pathExists(path)) && ui.workspacePath === null) {
+			chat.init();
+			await ui.openWorkspace(path);
+		}
+		// Editor and image come back with the project's session or not at all.
+		const mod = allModules().find((m) => m.id === main && m.surface === 'main');
+		if (mod && isActive(mod) && mod.id !== 'core.editor' && mod.id !== 'core.imageviewer') {
+			ui.mainView = mod.id;
+		}
+	} catch {
+		// Nothing usable was saved: the welcome screen.
+	} finally {
+		viewRestored = true;
+	}
+}
+
+$effect(() => {
+	const view = { sidebar: ui.sidebarView, main: ui.mainView };
+	if (viewRestored) localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+});
+
+/** A module's name in the user's language. */
+function moduleLabel(mod: { id: string; name: string }): string {
+	const key = `module.${mod.id}`;
+	const label = t(key);
+	return label === key ? mod.name : label;
+}
 </script>
+
+<svelte:window onkeydowncapture={onShortcut} />
 
 <div
 	class="shell"
@@ -198,7 +254,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#each sidebars as mod (mod.id)}
 			<button
 				class:active={ui.sidebarView === mod.id}
-				title={mod.name}
+				data-tip={moduleLabel(mod)}
+				aria-label={moduleLabel(mod)}
 				onclick={() => (ui.sidebarView = ui.sidebarView === mod.id ? null : mod.id)}
 			>
 				<svg
@@ -221,7 +278,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		     point in the activity bar (same pattern as Settings). -->
 		<button
 			class:active={ui.mainView === 'core.chat'}
-			title={t('chat.title')}
+			data-tip={t('chat.title')}
+			aria-label={t('chat.title')}
 			onclick={() => toggleMain('core.chat')}
 		>
 			<svg
@@ -242,7 +300,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#if projectsModule && isActive(projectsModule)}
 			<button
 				class:active={ui.mainView === 'core.projects'}
-				title={projectsModule.name}
+				data-tip={moduleLabel(projectsModule)}
+				aria-label={moduleLabel(projectsModule)}
 				onclick={() => toggleMain('core.projects')}
 			>
 				<svg
@@ -264,7 +323,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#if rulesModule && isActive(rulesModule)}
 			<button
 				class:active={ui.mainView === 'core.rules'}
-				title={rulesModule.name}
+				data-tip={moduleLabel(rulesModule)}
+				aria-label={moduleLabel(rulesModule)}
 				onclick={() => toggleMain('core.rules')}
 			>
 				<svg
@@ -285,7 +345,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#if agentsModule && isActive(agentsModule)}
 			<button
 				class:active={ui.mainView === 'core.agents'}
-				title={agentsModule.name}
+				data-tip={moduleLabel(agentsModule)}
+				aria-label={moduleLabel(agentsModule)}
 				onclick={() => toggleMain('core.agents')}
 			>
 				<svg
@@ -303,10 +364,33 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 				</svg>
 			</button>
 		{/if}
+		{#if journalModule && isActive(journalModule)}
+			<button
+				class:active={ui.mainView === 'core.journal'}
+				data-tip={moduleLabel(journalModule)}
+				aria-label={moduleLabel(journalModule)}
+				onclick={() => toggleMain('core.journal')}
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<!-- Strato-set inner markup (assets/icons/strato). -->
+					{@html ICON_JOURNAL}
+				</svg>
+			</button>
+		{/if}
 		{#if toolsModule && isActive(toolsModule)}
 			<button
 				class:active={ui.mainView === 'core.tools'}
-				title={toolsModule.name}
+				data-tip={moduleLabel(toolsModule)}
+				aria-label={moduleLabel(toolsModule)}
 				onclick={() => toggleMain('core.tools')}
 			>
 				<svg
@@ -327,7 +411,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#if skillsModule && isActive(skillsModule)}
 			<button
 				class:active={ui.mainView === 'core.skills'}
-				title={skillsModule.name}
+				data-tip={moduleLabel(skillsModule)}
+				aria-label={moduleLabel(skillsModule)}
 				onclick={() => toggleMain('core.skills')}
 			>
 				<svg
@@ -348,7 +433,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{#if gitModule && isActive(gitModule)}
 			<button
 				class:active={ui.mainView === 'core.git'}
-				title={gitModule.name}
+				data-tip={moduleLabel(gitModule)}
+				aria-label={moduleLabel(gitModule)}
 				onclick={() => toggleMain('core.git')}
 			>
 				<svg
@@ -368,7 +454,8 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		{/if}
 		<button
 			class:active={ui.mainView === 'core.settings'}
-			title={t('shell.settings')}
+			data-tip={t('shell.settings')}
+			aria-label={t('shell.settings')}
 			onclick={() => toggleMain('core.settings')}
 		>
 			<svg
@@ -407,9 +494,9 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 				if (!dragging) return;
 				sidebarWidth = Math.min(720, Math.max(180, sidebarWidth + e.movementX));
 			}}
-			onpointerup={() => {
+			onlostpointercapture={() => {
 				dragging = false;
-				localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+				localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
 			}}
 		></div>
 	{/if}
@@ -427,7 +514,7 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 					<div class="recent">
 						<h2>{t('shell.recentFolders')}</h2>
 						{#each ui.recentFolders as path (path)}
-							{@const name = path.split('/').filter(Boolean).pop() ?? path}
+							{@const name = baseName(path)}
 							<!-- role=button, not <button>: the webview's button UA style
 								collapses/mis-sizes a flex or overflow-hidden stack (the
 								path line was invisible inside it); a div lays out predictably. -->
@@ -525,6 +612,7 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		border-right: 1px solid var(--border);
 	}
 	.activity button {
+		position: relative;
 		width: 36px;
 		height: 36px;
 		display: grid;
@@ -534,6 +622,31 @@ const projectName = $derived(workspaces.project(ui.workspacePath)?.label ?? null
 		background: transparent;
 		color: var(--fg-muted);
 		cursor: pointer;
+	}
+	.activity button::after {
+		content: attr(data-tip);
+		position: absolute;
+		left: calc(100% + 8px);
+		top: 50%;
+		transform: translateY(-50%);
+		z-index: 60;
+		padding: 4px 9px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--bg-main);
+		color: var(--fg);
+		font-size: 12px;
+		white-space: nowrap;
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+		pointer-events: none;
+		opacity: 0;
+		visibility: hidden;
+	}
+	.activity button:hover::after,
+	.activity button:focus-visible::after {
+		opacity: 1;
+		visibility: visible;
+		transition: opacity 0.1s 0.3s;
 	}
 	.activity button:hover {
 		background: var(--bg-hover);

@@ -48,14 +48,15 @@ interface WorkspacesDoc {
 	sessions: Record<string, ProjectSession>;
 }
 
-/** Last path segment of an absolute POSIX path. */
-function baseName(path: string): string {
-	return path.slice(path.lastIndexOf('/') + 1);
+/** Last path segment of an absolute path. */
+export function baseName(path: string): string {
+	return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) || path;
 }
 
-/** Absolute POSIX path or null — the one shape a project key may have. */
+/** Absolute path (POSIX, Windows drive or UNC) or null — the one shape a
+ *  project key may have. */
 function asPath(v: unknown): string | null {
-	return typeof v === 'string' && v.startsWith('/') ? v : null;
+	return typeof v === 'string' && /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(v) ? v : null;
 }
 
 function emptySession(): ProjectSession {
@@ -96,7 +97,12 @@ function loadDoc(): WorkspacesDoc {
 			const ms = e.lastOpenedMs;
 			projects.push({
 				path,
-				label: typeof e.label === 'string' && e.label !== '' ? e.label : baseName(path),
+				// The bare path as a name is what older versions made of a
+				// Windows folder.
+				label:
+					typeof e.label === 'string' && e.label !== '' && e.label !== path
+						? e.label
+						: baseName(path),
 				lastOpenedMs: typeof ms === 'number' && Number.isFinite(ms) ? ms : 0
 			});
 		}
