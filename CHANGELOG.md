@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.30.26] - 2026-12-11
-
 ### Added
 
 - **Session tree** — a sidebar view lists every project with its chat sessions;
