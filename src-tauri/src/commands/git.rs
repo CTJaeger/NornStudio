@@ -337,9 +337,12 @@ mod tests {
         let status = status_of(&root);
         assert!(status.is_repo);
         assert_eq!(status.branch.as_deref(), Some("main"));
+        // git spells the folder its own way on Windows.
         assert_eq!(
-            status.repo_root.as_deref(),
-            Some(root.to_string_lossy().as_ref())
+            Path::new(&status.repo_root.unwrap())
+                .canonicalize()
+                .unwrap(),
+            root.canonicalize().unwrap()
         );
         assert!(status.entries.is_empty());
         assert!(!status.truncated);
@@ -398,7 +401,7 @@ mod tests {
         let (_fixture, repo, root) = fixture_repo();
 
         // Push main to the bare remote, track it, fetch the ref back.
-        let url = format!("file://{}", bare.to_string_lossy());
+        let url = url::Url::from_file_path(&bare).unwrap().to_string();
         let mut remote = repo.remote("origin", &url).unwrap();
         remote.connect(git2::Direction::Push).unwrap();
         remote

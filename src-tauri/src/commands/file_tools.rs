@@ -400,7 +400,7 @@ mod tests {
         let root = dir.path();
         let args = json!({ "path": "site/index.html", "content": "<h1>hi</h1>" });
         let wrote = execute("write_file", &args.to_string(), root).unwrap();
-        assert!(wrote.contains("site/index.html"));
+        assert!(wrote.replace('\\', "/").contains("site/index.html"));
         let read = execute(
             "read_file",
             &json!({ "path": "site/index.html" }).to_string(),

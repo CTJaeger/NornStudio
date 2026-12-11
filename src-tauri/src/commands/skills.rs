@@ -1462,7 +1462,7 @@ mod tests {
                 path: dir.path().to_string_lossy().into_owned(),
                 kind: SourceKind::Dir,
             }],
-            disabled: vec![file.to_string_lossy().into_owned()],
+            disabled: vec![canonical_or_raw(&file.to_string_lossy())],
         };
         let outcome = scan_sources(&registry);
         let skills = outcome.skills;
@@ -1855,7 +1855,8 @@ mod tests {
     fn source_validation_rejects_bad_paths() {
         let err = validate_source_path("relative/path", SourceKind::Dir).unwrap_err();
         assert!(err.contains("absolute"));
-        let err = validate_source_path("/nonexistent/x", SourceKind::Dir).unwrap_err();
+        let missing = tempfile::tempdir().unwrap().path().join("x");
+        let err = validate_source_path(&missing.to_string_lossy(), SourceKind::Dir).unwrap_err();
         assert!(err.contains("cannot resolve"));
     }
 

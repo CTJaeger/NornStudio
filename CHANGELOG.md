@@ -66,6 +66,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   right above the composer, and the question countdown ticks.
 - **Commands work on Windows** — they get the folders Windows programs need
   (builds failed without them), and the model is told which system it runs on.
+- **Cut-off answers are visible** — an answer that hits the model's output
+  limit says so and can be continued; Claude models get 32k tokens per answer.
+- **Waiting cards wait** — approvals and questions no longer expire after five
+  minutes.
+- **Explorer on Windows** — creating and renaming in subfolders works, and the
+  git markers show.
+- **Commands on Windows** — builds behind `cmd /c` get the long time limit, a
+  stopped command takes along what it started, a started program stays open
+  without holding the chat, output keeps its umlauts, and no console window
+  flashes up.
+- **Dragging works on Windows** — explorer rows and chat tabs can be moved by
+  mouse.
+- **Explorer** — deleting goes to the system trash, and a broken link no longer
+  makes its folder unreadable.
+- **Long command output keeps its end** — where a build names its errors.
+- **Smaller things** — sentences between two work steps no longer run together,
+  more messages follow the app's language, the journal goes back one year, and
+  the tests run on Windows too.
+- **Chats are kept** — on Windows the app opens only once, and chats that
+  cannot be read are set aside instead of overwritten.
 - **Context display during a turn** — it counts tool results as they arrive.
 
 ## [0.30.25] - 2026-12-11

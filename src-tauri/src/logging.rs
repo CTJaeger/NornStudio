@@ -297,8 +297,8 @@ mod tests {
         let path = Path::new("/home/u/Programs/Norn Studio/Norn Studio_0.30.13_amd64.AppImage");
         let base = path.parent().unwrap();
         assert_eq!(
-            base.join("logs").join(LOG_FILE).to_str(),
-            Some("/home/u/Programs/Norn Studio/logs/norn-studio.log")
+            base.join("logs").join(LOG_FILE),
+            Path::new("/home/u/Programs/Norn Studio/logs/norn-studio.log")
         );
     }
 }

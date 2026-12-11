@@ -24,7 +24,8 @@ import {
 import { sidebarModules, allModules, loadView, isActive } from '../lib/modules/registry';
 import { ui } from '../lib/stores/ui.svelte';
 import { chat } from '../lib/stores/chat.svelte';
-import { baseName, workspaces } from '../lib/stores/workspaces.svelte';
+import { baseName } from '../lib/paths';
+import { workspaces } from '../lib/stores/workspaces.svelte';
 import { noteVisit, switchBack } from '../lib/sessions';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { t } from '../lib/i18n';
@@ -74,7 +75,7 @@ $effect(() => {
 		.catch((err: unknown) => {
 			if (token === sidebarToken) {
 				sidebarComponent = null;
-				ui.setStatus(`module failed to load: ${mod.id} — ${String(err)}`);
+				ui.setStatus(`${t('app.moduleFailed')}: ${mod.id} — ${String(err)}`);
 			}
 		});
 });
@@ -97,7 +98,7 @@ $effect(() => {
 		.catch((err: unknown) => {
 			if (token === mainToken) {
 				mainComponent = null;
-				ui.setStatus(`module failed to load: ${mod.id} — ${String(err)}`);
+				ui.setStatus(`${t('app.moduleFailed')}: ${mod.id} — ${String(err)}`);
 			}
 		});
 });
@@ -250,7 +251,7 @@ function moduleLabel(mod: { id: string; name: string }): string {
 		? `44px ${sidebarWidth}px 5px 1fr`
 		: '44px 0 0 1fr'}
 >
-	<nav class="activity" aria-label="Activity bar">
+	<nav class="activity" aria-label={t('app.activityBar')}>
 		{#each sidebars as mod (mod.id)}
 			<button
 				class:active={ui.sidebarView === mod.id}

@@ -11,10 +11,12 @@
 //!   secrets from the parent process leak into the command.
 //! - stdin is /dev/null (no interactive input), no PTY, a wall-clock timeout
 //!   with a kill (30 s, or 10 min for build toolchains), and a 64 KiB cap per
-//!   output stream.
+//!   output stream. A program the command starts (`dotnet run`, a dev server)
+//!   is left running instead when its time is up.
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -190,15 +192,74 @@ pub fn parse_argv(arguments: &str) -> Result<Vec<String>, String> {
 /// COMMAND_TIMEOUT — a hung short command should die fast, a slow compile
 /// should not be killed mid-build.
 fn timeout_for(argv: &[String]) -> std::time::Duration {
-    let exe = argv
-        .first()
-        .map(|s| {
-            Path::new(s)
-                .file_stem()
-                .map(|f| f.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
+    if steps_of(argv).iter().any(|step| is_build(step)) {
+        BUILD_TIMEOUT
+    } else {
+        COMMAND_TIMEOUT
+    }
+}
+
+/// The commands behind an argv: itself, or those of a shell line.
+fn steps_of(argv: &[String]) -> Vec<Vec<String>> {
+    let shell_line = match (stem(argv).as_str(), argv.get(1).map(|f| f.to_lowercase())) {
+        ("cmd", Some(flag)) if flag == "/c" => 2,
+        ("bash" | "sh" | "zsh", Some(flag)) if flag == "-c" || flag == "-lc" => 2,
+        ("powershell" | "pwsh", _) => argv
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case("-command") || a.eq_ignore_ascii_case("-c"))
+            .map_or(1, |p| p + 1),
+        _ => return vec![argv.to_vec()],
+    };
+    argv[shell_line.min(argv.len())..]
+        .join(" ")
+        .split(['&', '|', ';'])
+        .map(|step| {
+            step.split_whitespace()
+                .map(|w| w.trim_matches(['"', '\'']).to_string())
+                .collect()
         })
-        .unwrap_or_default();
+        .collect()
+}
+
+/// The program's name without folder and extension.
+fn stem(argv: &[String]) -> String {
+    let name = argv.first().map_or("", String::as_str);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    Path::new(name)
+        .file_stem()
+        .map(|f| f.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// A command that may start a program which stays open: the project's own, a
+/// script or a dev server.
+fn may_stay_open(argv: &[String]) -> bool {
+    steps_of(argv).iter().any(|step| {
+        let word = |i: usize| step.get(i).map(|w| w.to_lowercase()).unwrap_or_default();
+        match stem(step).as_str() {
+            "dotnet" | "cargo" | "go" => word(1) == "run",
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                let script = if word(1) == "run" { word(2) } else { word(1) };
+                ["start", "dev", "serve", "preview", "tauri"]
+                    .iter()
+                    .any(|s| script.starts_with(s))
+            }
+            "python" | "python3" | "py" | "node" => {
+                !word(1).is_empty() && !word(1).starts_with('-')
+            }
+            // `./app`, `bin\\app.exe`: by its path, unlike a system tool.
+            _ => {
+                let program = word(0);
+                !Path::new(&program).is_absolute()
+                    && (program.contains(['/', '\\']) || program.ends_with(".exe"))
+                    && !matches!(stem(step).as_str(), "cmd" | "gradlew" | "mvnw")
+            }
+        }
+    })
+}
+
+fn is_build(argv: &[String]) -> bool {
+    let exe = stem(argv);
     let build_tool = matches!(
         exe.as_str(),
         "cargo"
@@ -215,6 +276,9 @@ fn timeout_for(argv: &[String]) -> std::time::Duration {
             | "cc"
             | "tsc"
             | "dotnet"
+            | "msbuild"
+            | "gradlew"
+            | "mvnw"
             | "gradle"
             | "mvn"
             | "javac"
@@ -231,11 +295,8 @@ fn timeout_for(argv: &[String]) -> std::time::Duration {
         exe.as_str(),
         "npm" | "pnpm" | "yarn" | "npx" | "pip" | "pip3"
     );
-    if build_tool || (pkg_manager && pkg_subcommand) {
-        BUILD_TIMEOUT
-    } else {
-        COMMAND_TIMEOUT
-    }
+    // Running is not building: a window that stays open would hold the turn.
+    (build_tool && sub != Some("run")) || (pkg_manager && pkg_subcommand)
 }
 
 /// True for characters that can lie about the visible text of an argv
@@ -258,7 +319,8 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
             cwd.display()
         ));
     }
-    let mut child = tokio::process::Command::new(&argv[0])
+    let mut command = tokio::process::Command::new(&argv[0]);
+    command
         .args(&argv[1..])
         .current_dir(cwd)
         .env_clear()
@@ -268,80 +330,229 @@ pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command
         .spawn()
         .map_err(|e| format!("could not start `{}`: {e}", argv[0]))?;
+    // Declared after the child, so it goes first when a stop drops both: the
+    // tree can only be walked while its root is alive.
+    let mut tree = KillTree(child.id());
 
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    // Timeout covers the reads too: a child that never exits holds the pipes
-    // open forever, and dropping the future kills it (kill_on_drop).
+    let out = Capture::of(child.stdout.take().expect("piped stdout"));
+    let err = Capture::of(child.stderr.take().expect("piped stderr"));
     let timeout = timeout_for(argv);
-    let (out, err) = tokio::time::timeout(timeout, async {
-        let (out, err) = tokio::join!(read_capped(stdout), read_capped(stderr));
-        Ok::<_, String>((out?, err?))
-    })
-    .await
-    .map_err(|_| {
-        format!(
-            "`{}` did not finish within {}s and was killed",
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => {
+            tree.0 = None;
+            let status = status.map_err(|e| format!("waiting for the command failed: {e}"))?;
+            // The output ends with the command, unless a program it started
+            // keeps the pipes open: that one is not waited for.
+            let _ = tokio::time::timeout(PIPE_GRACE, async {
+                out.ended().await;
+                err.ended().await;
+            })
+            .await;
+            let code = status.code().unwrap_or(-1);
+            let body = format!("exit code: {code}\n{}", format_output(&out, &err));
+            if status.success() {
+                Ok(body)
+            } else {
+                Err(format!("command exited with code {code}\n{body}"))
+            }
+        }
+        Err(_) if may_stay_open(argv) => {
+            tree.0 = None;
+            let body = format!(
+                "`{}` is still running after {}s and stays open (pid {}). It has to be closed \
+                 before its files can be built again.\n{}",
+                argv[0],
+                timeout.as_secs(),
+                child.id().unwrap_or_default(),
+                format_output(&out, &err)
+            );
+            // The task keeps the child: dropping it would kill the program.
+            tokio::spawn(async move { child.wait().await });
+            Ok(body)
+        }
+        Err(_) => Err(format!(
+            "`{}` did not finish within {}s and was killed\n{}",
             argv[0],
-            timeout.as_secs()
+            timeout.as_secs(),
+            format_output(&out, &err)
+        )),
+    }
+}
+
+/// How long to wait for the rest of the output once the command has ended.
+const PIPE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Without it every command opens a console window for a moment.
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Ends a command with everything it started: killing `cmd` alone leaves the
+/// build it runs behind.
+struct KillTree(Option<u32>);
+
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.take() else { return };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let _ = std::process::Command::new(Path::new(&root).join(r"System32\taskkill.exe"))
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        // Elsewhere kill_on_drop ends the command itself.
+        #[cfg(not(windows))]
+        let _ = pid;
+    }
+}
+
+/// The start and the end of a long output: a build names its errors last.
+#[derive(Default)]
+struct Kept {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    dropped: usize,
+}
+
+impl Kept {
+    const HALF: usize = MAX_OUTPUT_BYTES / 2;
+
+    fn push(&mut self, bytes: &[u8]) {
+        let room = Self::HALF.saturating_sub(self.head.len()).min(bytes.len());
+        self.head.extend_from_slice(&bytes[..room]);
+        self.tail.extend(&bytes[room..]);
+        let over = self.tail.len().saturating_sub(Self::HALF);
+        self.tail.drain(..over);
+        self.dropped += over;
+    }
+
+    fn text(&self) -> String {
+        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        if self.dropped == 0 {
+            return decode(&[self.head.as_slice(), &tail].concat());
+        }
+        // The cut line goes: half a character would garble it.
+        let from = tail.iter().position(|&b| b == b'\n').map_or(0, |p| p + 1);
+        format!(
+            "{}\n[… {} bytes left out …]\n{}",
+            decode(&self.head),
+            self.dropped + from,
+            decode(&tail[from..])
         )
-    })??;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("waiting for the command failed: {e}"))?;
-    let code = status.code().unwrap_or(-1);
-    let body = format_output(&out, &err, code);
-    if status.success() {
-        Ok(body)
-    } else {
-        Err(format!("command exited with code {code}\n{body}"))
     }
 }
 
-/// Reads a pipe up to MAX_OUTPUT_BYTES; marks truncation in the result.
-async fn read_capped<R>(mut reader: R) -> Result<(String, bool), String>
-where
-    R: AsyncReadExt + Unpin,
-{
-    let mut buf = Vec::new();
-    let mut truncated = false;
-    let mut chunk = [0u8; 8192];
-    loop {
-        let n = match reader.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => return Err(format!("reading command output failed: {e}")),
-        };
-        let room = MAX_OUTPUT_BYTES.saturating_sub(buf.len());
-        if n > room {
-            buf.extend_from_slice(&chunk[..room]);
-            truncated = true;
-            break;
+/// One output stream, read to its end in the background so a program that is
+/// left running never blocks on a full pipe.
+struct Capture {
+    kept: Arc<Mutex<Kept>>,
+    reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Capture {
+    fn of<R>(mut pipe: R) -> Self
+    where
+        R: AsyncReadExt + Unpin + Send + 'static,
+    {
+        let kept = Arc::new(Mutex::new(Kept::default()));
+        let sink = Arc::clone(&kept);
+        let reader = tokio::spawn(async move {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+                let Ok(mut kept) = sink.lock() else { return };
+                kept.push(&chunk[..n]);
+            }
+        });
+        Self {
+            kept,
+            reader: Mutex::new(Some(reader)),
         }
-        buf.extend_from_slice(&chunk[..n]);
     }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    Ok((text, truncated))
+
+    async fn ended(&self) {
+        let reader = self.reader.lock().ok().and_then(|mut r| r.take());
+        if let Some(reader) = reader {
+            let _ = reader.await;
+        }
+    }
+
+    fn text(&self) -> String {
+        self.kept.lock().map(|kept| kept.text()).unwrap_or_default()
+    }
 }
 
-fn format_output(out: &(String, bool), err: &(String, bool), code: i32) -> String {
-    let mut text = format!("exit code: {code}\n");
-    text.push_str("--- stdout ---\n");
-    text.push_str(&out.0);
-    if out.1 {
-        text.push_str("\n[stdout truncated]");
+/// Command output as text. Windows tools write the console's old code page
+/// where others write UTF-8, sometimes both in one stream.
+fn decode(bytes: &[u8]) -> String {
+    #[cfg(windows)]
+    {
+        bytes
+            .split_inclusive(|&b| b == b'\n')
+            .map(|line| match std::str::from_utf8(line) {
+                Ok(text) => text.to_string(),
+                // Only cut short by the cap: still UTF-8.
+                Err(e) if e.error_len().is_none() => String::from_utf8_lossy(line).into_owned(),
+                Err(_) => decode_oem(line),
+            })
+            .collect()
     }
-    if !err.0.is_empty() || err.1 {
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(windows)]
+fn decode_oem(bytes: &[u8]) -> String {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            text: *const u8,
+            text_len: i32,
+            wide: *mut u16,
+            wide_len: i32,
+        ) -> i32;
+    }
+    const CP_OEMCP: u32 = 1;
+    let len = bytes.len().min(MAX_OUTPUT_BYTES);
+    // At most one UTF-16 unit per byte in every OEM code page.
+    let mut wide = vec![0u16; len];
+    // SAFETY: both pointers are valid for the lengths passed along.
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            len as i32,
+            wide.as_mut_ptr(),
+            len as i32,
+        )
+    };
+    String::from_utf16_lossy(&wide[..written.max(0) as usize])
+}
+
+fn format_output(out: &Capture, err: &Capture) -> String {
+    let mut text = format!("--- stdout ---\n{}", out.text());
+    let err = err.text();
+    if !err.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
         text.push_str("--- stderr ---\n");
-        text.push_str(&err.0);
-        if err.1 {
-            text.push_str("\n[stderr truncated]");
-        }
+        text.push_str(&err);
     }
     text
 }
@@ -468,5 +679,93 @@ mod tests {
             timeout_for(&argv(&["curl", "-sS", "https://x"])),
             COMMAND_TIMEOUT
         );
+        for build in [
+            &["cmd", "/c", "dotnet", "build", "2>&1"][..],
+            &["cmd", "/c", "cd app && dotnet build"],
+            &["bash", "-c", "cargo test"],
+        ] {
+            assert_eq!(timeout_for(&argv(build)), BUILD_TIMEOUT, "{build:?}");
+        }
+        assert_eq!(timeout_for(&argv(&["cmd", "/c", "dir"])), COMMAND_TIMEOUT);
+    }
+
+    #[test]
+    fn long_output_keeps_its_start_and_its_end() {
+        let mut kept = Kept::default();
+        kept.push("first\nkurz ü\n".as_bytes());
+        assert_eq!(kept.text(), "first\nkurz ü\n");
+        for i in 0..50_000 {
+            kept.push(format!("line {i} ü\n").as_bytes());
+        }
+        kept.push(b"error: last\n");
+        let text = kept.text();
+        assert!(text.starts_with("first\n"));
+        assert!(text.ends_with("line 49999 ü\nerror: last\n"));
+        assert!(text.contains("bytes left out"));
+        assert!(text.len() < MAX_OUTPUT_BYTES + 100);
+    }
+
+    #[test]
+    fn only_started_programs_stay_open() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for open in [
+            &["dotnet", "run"][..],
+            &["cmd", "/c", "cd app && dotnet run"],
+            &["npm", "run", "dev"],
+            &["python", "game.py"],
+            &["cmd", "/c", "bin\\game.exe"],
+        ] {
+            assert!(may_stay_open(&argv(open)), "{open:?}");
+            assert_eq!(timeout_for(&argv(open)), COMMAND_TIMEOUT, "{open:?}");
+        }
+        for done in [
+            &["dotnet", "build"][..],
+            &["cmd", "/c", "dir"],
+            &["python", "-c", "print(1)"],
+            &["git", "status"],
+        ] {
+            assert!(!may_stay_open(&argv(done)), "{done:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_started_program_does_not_hold_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let argv: Vec<String> = ["cmd", "/c", "start", "/b", "ping", "-n", "6", "127.0.0.1"]
+            .map(String::from)
+            .to_vec();
+        run(&argv, dir.path()).await.unwrap();
+        assert!(started.elapsed().as_secs() < 4);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_stop_ends_what_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        // The inner shell would leave its mark after about three seconds.
+        let argv: Vec<String> = [
+            "cmd",
+            "/c",
+            "cmd",
+            "/c",
+            "ping -n 4 127.0.0.1 >nul & echo x > mark.txt",
+        ]
+        .map(String::from)
+        .to_vec();
+        let stopped =
+            tokio::time::timeout(std::time::Duration::from_secs(1), run(&argv, dir.path())).await;
+        assert!(stopped.is_err());
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert!(!dir.path().join("mark.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umlauts_survive_the_console_code_page() {
+        // 0x81 is no UTF-8; every Western OEM code page reads it as ü.
+        assert_eq!(decode(b"f\x81r\n"), "für\n");
+        assert_eq!(decode("für\n".as_bytes()), "für\n");
     }
 }

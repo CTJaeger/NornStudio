@@ -10,6 +10,7 @@
  * checkpoints). Per-field validation, like the settings store: one corrupt
  * field falls back alone and never takes the whole document with it.
  */
+import { baseName } from '../paths';
 import { listDir } from '../ipc';
 
 export interface Project {
@@ -46,11 +47,6 @@ interface WorkspacesDoc {
 	projects: Project[];
 	currentPath: string | null;
 	sessions: Record<string, ProjectSession>;
-}
-
-/** Last path segment of an absolute path. */
-export function baseName(path: string): string {
-	return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) || path;
 }
 
 /** Absolute path (POSIX, Windows drive or UNC) or null — the one shape a

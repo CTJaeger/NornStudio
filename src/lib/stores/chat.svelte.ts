@@ -575,20 +575,6 @@ function isWellFormedMessage(m: unknown): m is ChatMsg {
 	);
 }
 
-/** Loads a persisted list, dropping entries whose shape no longer matches. */
-function loadList<T>(key: string, valid: (v: unknown) => v is T): T[] {
-	if (!browser) return [];
-	try {
-		const raw = localStorage.getItem(key);
-		if (!raw) return [];
-		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter(valid);
-	} catch {
-		return [];
-	}
-}
-
 /** The per-chat toggle defaults: each field must be a real boolean, anything
  *  else falls back to "on" (the documented default of every toggle). */
 function loadNewChatPrefs(): NewChatPrefs {
@@ -666,10 +652,6 @@ export interface ChatStream {
 		cwd: string;
 		always: boolean;
 		forFolder: boolean;
-		/** Wall-clock ms when the card arrived and how long it stays
-		 *  answerable: the card counts down from this. */
-		requestedAt: number;
-		timeoutSecs: number;
 	};
 	/** A decision question (ask_user) waiting for the user: the turn is
 	 *  parked in Rust until chatQuestionAnswer delivers the chosen option
@@ -680,8 +662,6 @@ export interface ChatStream {
 		title?: string | null;
 		question: string;
 		options: QuestionOption[];
-		requestedAt: number;
-		timeoutSecs: number;
 	};
 }
 
@@ -879,7 +859,7 @@ class ChatStore {
 		if (migrated || this.providers.some((p, i) => p !== rawProviders[i])) {
 			this.persistProviders();
 		}
-		const rawConversations = loadList(CONVERSATIONS_KEY, isConversation);
+		const rawConversations = this.loadConversations();
 		this.conversations = rawConversations.map(sanitizeConversation);
 		if (this.conversations.some((c, i) => c !== rawConversations[i])) {
 			this.persistConversations();
@@ -949,6 +929,39 @@ class ChatStore {
 		}
 	}
 
+	/** Unreadable chats could not be set aside: saving would destroy them. */
+	private keepStored = false;
+
+	/** The stored chats. What cannot be read is set aside first, because the
+	 *  next save overwrites the whole list. */
+	private loadConversations(): Conversation[] {
+		const raw = localStorage.getItem(CONVERSATIONS_KEY);
+		if (!raw) return [];
+		let entries: unknown[] = [];
+		let whole = false;
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (Array.isArray(parsed)) {
+				entries = parsed;
+				whole = true;
+			}
+		} catch {
+			// Set aside below.
+		}
+		const good = entries.filter(isConversation);
+		if (!whole || good.length < entries.length) {
+			try {
+				localStorage.setItem(`${CONVERSATIONS_KEY}.unreadable`, raw);
+				ui.setStatus(t('chat.unreadable'));
+			} catch {
+				this.keepStored = true;
+				this.error = t('chat.unreadableKept');
+				this.errorPersistent = true;
+			}
+		}
+		return good;
+	}
+
 	private liveSavedAt = 0;
 
 	/** Writes the progress of running turns, when there is any since the last
@@ -995,6 +1008,7 @@ class ChatStore {
 	 *  could not be saved" error that just landed. */
 	private persistConversations(): boolean {
 		if (!browser) return true;
+		if (this.keepStored) return false;
 		if (this.conversations.length > MAX_CONVERSATIONS) {
 			// Protected ids (open tabs, the active chat, every project's
 			// remembered ones — across ALL sessions, not just live tabs) and
@@ -1042,7 +1056,7 @@ class ChatStore {
 			// Even the slimmed view does not fit. Must not throw inside
 			// send/finalize. Persistent: the history is NOT saved, so the error
 			// must survive a successful turn.
-			this.error = `conversation history could not be saved: ${String(err)}`;
+			this.error = `${t('chat.notSaved')}: ${String(err)}`;
 			this.errorPersistent = true;
 			return false;
 		}
@@ -1887,6 +1901,11 @@ class ChatStore {
 							state.contextTokens = event.payload.tokens;
 							break;
 						case 'delta':
+							// A new block after a tool: without the gap two sentences
+							// would run into one.
+							if (state.segments.at(-1)?.kind === 'tool' && /\S$/.test(state.text)) {
+								state.text += '\n\n';
+							}
 							state.text += event.payload.text;
 							appendProseSeg(state, event.payload.text);
 							break;
@@ -1982,9 +2001,7 @@ class ChatStore {
 								argv: event.payload.argv,
 								cwd: event.payload.cwd,
 								always: event.payload.always,
-								forFolder: event.payload.for_folder,
-								requestedAt: Date.now(),
-								timeoutSecs: event.payload.timeout_secs
+								forFolder: event.payload.for_folder
 							};
 							break;
 						case 'question_request':
@@ -1994,9 +2011,7 @@ class ChatStore {
 								id: event.payload.id,
 								title: event.payload.title ?? null,
 								question: event.payload.question,
-								options: event.payload.options,
-								requestedAt: Date.now(),
-								timeoutSecs: event.payload.timeout_secs
+								options: event.payload.options
 							};
 							break;
 						case 'done': {

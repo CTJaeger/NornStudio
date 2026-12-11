@@ -411,7 +411,10 @@ fn default_identity_key() -> Option<PathBuf> {
 /// in (verified live 2026-12-08).
 async fn gh_auth_token() -> Result<String, String> {
     let home = home_dir();
-    let mut child = tokio::process::Command::new("gh")
+    let mut command = tokio::process::Command::new("gh");
+    #[cfg(windows)]
+    command.creation_flags(crate::commands::exec::CREATE_NO_WINDOW);
+    let mut child = command
         .args(["auth", "token"])
         .current_dir(&home)
         .env_clear()
@@ -1486,7 +1489,7 @@ mod tests {
 
         let fake = "ghp_NOT_A_REAL_TOKEN_VALUE";
         let target = dir.path().join("cloned");
-        let url = format!("file://{}", source.to_string_lossy());
+        let url = url::Url::from_file_path(&source).unwrap().to_string();
         clone_blocking(Some(fake), &url, &target).unwrap();
         assert!(target.join("f.txt").is_file());
 
@@ -1495,7 +1498,7 @@ mod tests {
         let missing = dir.path().join("missing.git");
         let err = clone_blocking(
             Some(fake),
-            &format!("file://{}", missing.to_string_lossy()),
+            url::Url::from_file_path(&missing).unwrap().as_str(),
             &dir.path().join("t2"),
         )
         .unwrap_err();

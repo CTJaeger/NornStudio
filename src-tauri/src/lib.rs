@@ -14,7 +14,16 @@ pub fn run() {
     // Inside an AppImage (or with NORN_DEBUG_LOG) the same events also land
     // in a persistent log file; see the logging module.
     logging::init();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First of all plugins: a second start hands over to the running window.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+    builder
         // Folder picker for "Open Folder…" in the explorer view.
         .plugin(tauri_plugin_dialog::init())
         // Remembers window size/position across sessions.

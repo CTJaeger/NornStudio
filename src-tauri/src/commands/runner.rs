@@ -144,9 +144,9 @@ fn is_tool_call_parse_error(e: &str) -> bool {
     e.contains("parse tool call arguments")
 }
 
-/// How long a command approval may sit unanswered before the turn treats it
-/// as denied. Long on purpose: the user may be reading the argv carefully.
-const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Failure of a turn whose answer the model could not finish; the frontend
+/// knows it by this name.
+const CUT_OFF: &str = "cut off";
 
 /// The user's answer to a command approval card.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
@@ -896,6 +896,34 @@ pub fn start_turn(
                         tokens: round_estimate + uncounted,
                     });
                 }
+                // Cut off at the output limit. A call that is whole still runs;
+                // a broken one goes back with the reason, because "invalid
+                // JSON" alone makes the model send the same thing again.
+                let broken_call = outcome.tool_calls.iter().any(|c| {
+                    serde_json::from_str::<serde_json::Value>(&c.arguments).is_err()
+                });
+                if outcome.cut_off && (outcome.tool_calls.is_empty() || broken_call) {
+                    if !broken_call || parse_retries >= MAX_PARSE_RETRIES {
+                        return Err(CUT_OFF.to_string());
+                    }
+                    parse_retries += 1;
+                    log::warn!(
+                        "tool call cut off at the output limit (retry {parse_retries}/{MAX_PARSE_RETRIES})"
+                    );
+                    history.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: "(system note: your last message reached the output limit in \
+                                  the middle of a tool call, so none of its calls ran. Send \
+                                  them again in smaller parts; write a long file in several \
+                                  steps.)"
+                            .to_string(),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        attachments: None,
+                    });
+                    rounds += 1;
+                    continue;
+                }
                 if outcome.tool_calls.is_empty() {
                     // Self-healing tail: the model wants to end with a summary
                     // while its tool results are still failing. Hold the turn
@@ -1428,28 +1456,18 @@ async fn await_approval(
         cwd: cwd.display().to_string(),
         always: can_always,
         for_folder,
-        timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
     let mut how = "user";
-    let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(d)) => {
+    // Without a limit: an absent user has not decided anything. Stop ends the
+    // wait by dropping the sender.
+    let decision = match rx.await {
+        Ok(d) => {
             if matches!(d, ApprovalDecision::Deny) {
                 how = "denied";
             }
             d
         }
-        // Timed out, or the turn was cancelled (sender dropped): deny. The
-        // two are logged apart: a silent five-minute stall and a cancel read
-        // the same in the UI otherwise.
         Err(_) => {
-            log::warn!(
-                "approval {id} for {target} timed out after {}s — denied",
-                APPROVAL_TIMEOUT.as_secs()
-            );
-            how = "timeout";
-            ApprovalDecision::Deny
-        }
-        Ok(Err(_)) => {
             log::warn!("approval {id} for {target}: sender dropped (turn cancelled?) — denied");
             how = "cancelled";
             ApprovalDecision::Deny
@@ -1671,7 +1689,7 @@ async fn ask_user(
 
 /// Park a question for the user and wait for the answer; the ask_user tool
 /// and the stuck-turn escape both go through here. Returns None when the
-/// wait ends without an answer (timeout or a cancelled turn).
+/// wait ends without an answer (a cancelled turn).
 async fn park_question(
     title: Option<String>,
     question: String,
@@ -1698,18 +1716,10 @@ async fn park_question(
         title,
         question: question.clone(),
         options,
-        timeout_secs: APPROVAL_TIMEOUT.as_secs(),
     });
-    let answer = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(text)) => Some(text),
+    let answer = match rx.await {
+        Ok(text) => Some(text),
         Err(_) => {
-            log::warn!(
-                "question {id} timed out after {}s — no answer",
-                APPROVAL_TIMEOUT.as_secs()
-            );
-            None
-        }
-        Ok(Err(_)) => {
             log::warn!("question {id}: sender dropped (turn cancelled?) — no answer");
             None
         }
