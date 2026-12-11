@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.22] - 2026-12-11
+
+### Fixed
+
+- **Malformed tool-call arguments no longer poison the history** — a streamed
+  tool call can carry arguments that never formed valid JSON (a stray
+  backslash swallowing the closing quote). Stored verbatim, llama.cpp's
+  template re-parses them and 500s on every later request within ~30 ms at
+  the same column, so the parse retries could never succeed and the turn
+  died. Unparseable arguments are now stored as an escaped JSON string
+  wrapper: the history stays parseable, the model still sees what it sent,
+  and the tool error keeps driving the fix.
+
 ## [0.30.21] - 2026-12-11
 
 ### Fixed
