@@ -20,6 +20,10 @@ import {
 	chatStatus,
 	chatStream,
 	chatToolDecision,
+	commandAccessGet,
+	commandAccessSet,
+	writeAccessGet,
+	writeAccessSet,
 	checkpointCreate,
 	checkpointDelete,
 	checkpointList,
@@ -47,6 +51,7 @@ import {
 	type SkillsReport,
 	type Usage
 } from '../ipc';
+import { findSuggestion, stripSuggestion } from '../suggestion';
 import { isImageMime, visionSupported } from '../attachments';
 import { t } from '../i18n';
 import { rules } from './rules.svelte';
@@ -138,11 +143,19 @@ export interface ChatMsg {
 	 *  It rides in the history as a real user message but renders as a flat
 	 *  line inside the turn transcript, not as its own bubble. */
 	midTurn?: boolean;
+	/** The reply the model proposes for the user; the composer offers it. */
+	suggestion?: string;
 	/** Phase 1g: images / PDFs / text files attached to this turn (user
 	 *  messages). `data` is absent on a placeholder chip (payload not stored
 	 *  this session) — those are never sent, and a send that meets one says so
 	 *  instead of dropping it silently. */
 	attachments?: Attachment[];
+}
+
+/** Grows the live draft, starting a new one when the source changes. */
+function pushDraft(state: ChatStream, key: string, name: string | null, text: string): void {
+	if (state.draft?.key === key) state.draft.text += text;
+	else state.draft = { key, name, text, startedAt: Date.now() };
 }
 
 /** Append streamed text to the trailing prose segment, starting a new one
@@ -169,6 +182,8 @@ export interface ToolActivity {
 	/** Wall-clock ms when the call arrived: the live view labels each row
 	 *  with it so progress pacing stays readable (user ask 2026-12-10). */
 	at?: number;
+	/** ask_user only: what the user answered. */
+	answer?: string;
 }
 
 /** One live-turn segment: prose blocks, tool rows and mid-turn user lines in
@@ -371,6 +386,21 @@ function toPersistedConversations(
 		})
 	}));
 }
+
+/** `failed` marker of a turn the app was closed on. */
+const TURN_INTERRUPTED = 'interrupted';
+/** How often a running turn's progress is written to storage. */
+const LIVE_SAVE_MS = 5000;
+
+/** The last answer of a conversation that was left without any content: the
+ *  app ended mid-turn before anything was saved. Marked so it does not read
+ *  as an empty reply. Only valid at load, when nothing streams yet. */
+function markInterrupted(c: Conversation): Conversation {
+	const last = c.messages[c.messages.length - 1];
+	if (last?.role !== 'assistant' || last.content || last.failed || last.tools?.length) return c;
+	return { ...c, messages: [...c.messages.slice(0, -1), { ...last, failed: TURN_INTERRUPTED }] };
+}
+
 /** The compaction turn's instruction. English on purpose: it is model-
  *  agnostic infrastructure, not user content, and every backend handles it. */
 const COMPACTION_INSTRUCTION = [
@@ -614,6 +644,14 @@ export interface ChatStream {
 	/** Ordered live-bubble segments (prose blocks and tool rows); the tools
 	 *  array holds the same tool objects, so results update both. */
 	segments: StreamSeg[];
+	/** What the model is producing right now but has not finished: a tool
+	 *  call's JSON arguments (`name` set) or reasoning text (`name` null). */
+	draft?: { key: string; name: string | null; text: string; startedAt: number };
+	/** Wall-clock ms of the last backend event: the status line counts how
+	 *  long the model has been silent from this. */
+	lastEventAt: number;
+	/** Context fill the backend reported last. */
+	contextTokens?: number;
 	/** Round-limit auto-continue notice: seconds until the loop resumes by
 	 *  itself. Cleared when the first tool result of the new segment lands. */
 	autoContinueSecs?: number;
@@ -626,6 +664,8 @@ export interface ChatStream {
 		target: string;
 		argv: string[];
 		cwd: string;
+		always: boolean;
+		forFolder: boolean;
 		/** Wall-clock ms when the card arrived and how long it stays
 		 *  answerable: the card counts down from this. */
 		requestedAt: number;
@@ -844,6 +884,9 @@ class ChatStore {
 		if (this.conversations.some((c, i) => c !== rawConversations[i])) {
 			this.persistConversations();
 		}
+		this.conversations = this.conversations.map(markInterrupted);
+		setInterval(() => this.saveLiveTurns(), LIVE_SAVE_MS);
+		window.addEventListener('pagehide', () => this.saveLiveTurns());
 		// Remembered state: last open conversation, last strip pick and the
 		// default — each only when its id still resolves to a record (a
 		// stale pick falls through to the chain's next link).
@@ -906,6 +949,47 @@ class ChatStore {
 		}
 	}
 
+	private liveSavedAt = 0;
+
+	/** Writes the progress of running turns, when there is any since the last
+	 *  write: an answer must survive the app closing before it is done. */
+	private saveLiveTurns(): void {
+		const since = this.liveSavedAt;
+		const news = Object.values(this.streams).some(
+			(s) => s.mode === 'turn' && s.lastEventAt > since
+		);
+		if (!news) return;
+		this.liveSavedAt = Date.now();
+		this.persistConversations();
+	}
+
+	/** The conversations as they go to storage: a running turn's still-empty
+	 *  slot carries what has arrived so far, marked interrupted. The finished
+	 *  turn overwrites it; the in-memory list never sees it. */
+	private conversationsToStore(): Conversation[] {
+		return this.conversations.map((c) => {
+			const stream = this.streams[c.id];
+			if (stream === undefined || stream.mode !== 'turn') return c;
+			const slot = c.messages[stream.assistantIndex];
+			if (slot?.role !== 'assistant' || slot.content || slot.failed) return c;
+			const segs = ChatStore.msgSegs(stream.segments);
+			const tools = stream.tools.map((tool) =>
+				tool.ok === undefined ? { ...tool, ok: false, detail: TURN_INTERRUPTED } : tool
+			);
+			const partial: ChatMsg = {
+				...slot,
+				content: stream.text,
+				failed: TURN_INTERRUPTED,
+				...(tools.length ? { tools } : {}),
+				...(segs ? { segs } : {})
+			};
+			return {
+				...c,
+				messages: c.messages.map((m, i) => (i === stream.assistantIndex ? partial : m))
+			};
+		});
+	}
+
 	/** Persists the conversation list; false when the write FAILED (quota) —
 	 *  writeFinal must not let a turn error overwrite the persistent "history
 	 *  could not be saved" error that just landed. */
@@ -913,7 +997,8 @@ class ChatStore {
 		if (!browser) return true;
 		if (this.conversations.length > MAX_CONVERSATIONS) {
 			// Protected ids (open tabs, the active chat, every project's
-			// remembered ones — across ALL sessions, not just live tabs) are
+			// remembered ones — across ALL sessions, not just live tabs) and
+			// every chat that belongs to a project are
 			// never evicted: deleting a chat the user still has somewhere in
 			// front of them is silent data loss. If everything is protected the
 			// cap is temporarily exceeded instead — the bounded store shrinks
@@ -926,7 +1011,9 @@ class ChatStore {
 			}
 			const byOldest = this.conversations.slice().sort((a, b) => a.updatedAt - b.updatedAt);
 			const excess = this.conversations.length - MAX_CONVERSATIONS;
-			const evictable = byOldest.filter((c) => !protectedIds.has(c.id));
+			const evictable = byOldest.filter(
+				(c) => c.workspace === undefined && !protectedIds.has(c.id)
+			);
 			const doomed = new Set(evictable.slice(0, excess).map((c) => c.id));
 			this.conversations = this.conversations.filter((c) => !doomed.has(c.id));
 			this.chatTabs = this.chatTabs.filter((t) => !doomed.has(t));
@@ -937,7 +1024,7 @@ class ChatStore {
 		try {
 			localStorage.setItem(
 				CONVERSATIONS_KEY,
-				JSON.stringify(toPersistedConversations(this.conversations))
+				JSON.stringify(toPersistedConversations(this.conversationsToStore()))
 			);
 			return true;
 		} catch {
@@ -948,7 +1035,7 @@ class ChatStore {
 		try {
 			localStorage.setItem(
 				CONVERSATIONS_KEY,
-				JSON.stringify(toPersistedConversations(this.conversations, true))
+				JSON.stringify(toPersistedConversations(this.conversationsToStore(), true))
 			);
 			return true;
 		} catch (err) {
@@ -1134,6 +1221,52 @@ class ChatStore {
 		if (!stream || !approval) return;
 		stream.approval = undefined;
 		void chatToolDecision(approval.id, decision).catch(() => undefined);
+		if (decision === 'always' && approval.forFolder) {
+			if (approval.class === 'write') this.writeAccess = true;
+			else this.commandAccess = true;
+		}
+	}
+
+	/** The folder the open chat works in. */
+	get activeWorkspace(): string | null {
+		return this.active ? this.workspaceFor(this.active) : ui.workspacePath;
+	}
+	/** The model may write in that folder without asking. */
+	writeAccess = $state(false);
+	/** ...and build, start and delete files there. */
+	commandAccess = $state(false);
+	private writeAccessToken = 0;
+
+	async refreshWriteAccess(root: string | null): Promise<void> {
+		const token = ++this.writeAccessToken;
+		const ask = async (get: (r: string) => Promise<boolean>): Promise<boolean> =>
+			root ? get(root).catch(() => false) : false;
+		const [write, commands] = await Promise.all([ask(writeAccessGet), ask(commandAccessGet)]);
+		if (token !== this.writeAccessToken) return;
+		this.writeAccess = write;
+		this.commandAccess = commands;
+	}
+
+	setWriteAccess(on: boolean): Promise<void> {
+		return this.setAccess(writeAccessSet, on);
+	}
+
+	setCommandAccess(on: boolean): Promise<void> {
+		return this.setAccess(commandAccessSet, on);
+	}
+
+	private async setAccess(
+		set: (root: string, on: boolean) => Promise<void>,
+		on: boolean
+	): Promise<void> {
+		const root = this.activeWorkspace;
+		if (!root) return;
+		try {
+			await set(root, on);
+		} catch (err) {
+			ui.setStatus(String(err));
+		}
+		await this.refreshWriteAccess(this.activeWorkspace);
 	}
 
 	/** Answers a parked ask_user question with the chosen option's text or
@@ -1144,6 +1277,9 @@ class ChatStore {
 		const question = stream?.question;
 		if (!stream || !question) return;
 		stream.question = undefined;
+		// The transcript keeps the answer next to the question.
+		const asked = stream.tools.find((tool) => tool.name === 'ask_user' && tool.ok === undefined);
+		if (asked) asked.answer = answer;
 		void chatQuestionAnswer(question.id, answer).catch(() => undefined);
 	}
 
@@ -1241,6 +1377,14 @@ class ChatStore {
 
 	get active(): Conversation | undefined {
 		return this.conversations.find((c) => c.id === this.activeId);
+	}
+
+	/** Draft reply for the composer: the last answer's proposal, until the
+	 *  conversation moves on. */
+	get suggestion(): string | null {
+		const conv = this.active;
+		if (!conv || this.isBusy(conv.id)) return null;
+		return conv.messages.at(-1)?.suggestion ?? null;
 	}
 
 	/** The composer toggles as the composer shows them: the conversation's own
@@ -1428,6 +1572,15 @@ class ChatStore {
 		this.persistConversations();
 		this.persistActiveConversation();
 		return conv.id;
+	}
+
+	/** Names a conversation; a blank name keeps the current title. */
+	renameConversation(id: string, title: string): void {
+		const conv = this.conversations.find((c) => c.id === id);
+		const name = title.trim().slice(0, 80);
+		if (conv === undefined || name === '' || name === conv.title) return;
+		conv.title = name;
+		this.persistConversations();
 	}
 
 	deleteConversation(id: string): void {
@@ -1702,7 +1855,8 @@ class ChatStore {
 					mode: 'turn',
 					historyChars,
 					tools: [],
-					segments: []
+					segments: [],
+					lastEventAt: Date.now()
 				}
 			};
 			// Name the operation in the status bar for the whole stream;
@@ -1713,7 +1867,25 @@ class ChatStore {
 				this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
 					const state = this.streams[conv.id];
 					if (!state || state.channel !== channel) return;
+					state.lastEventAt = Date.now();
+					if (!['tool_draft', 'reasoning', 'context_size'].includes(event.payload.type)) {
+						state.draft = undefined;
+					}
 					switch (event.payload.type) {
+						case 'tool_draft':
+							pushDraft(
+								state,
+								`tool:${event.payload.index}:${event.payload.name}`,
+								event.payload.name,
+								event.payload.text
+							);
+							break;
+						case 'reasoning':
+							pushDraft(state, 'reasoning', null, event.payload.text);
+							break;
+						case 'context_size':
+							state.contextTokens = event.payload.tokens;
+							break;
 						case 'delta':
 							state.text += event.payload.text;
 							appendProseSeg(state, event.payload.text);
@@ -1809,6 +1981,8 @@ class ChatStore {
 								target: event.payload.target,
 								argv: event.payload.argv,
 								cwd: event.payload.cwd,
+								always: event.payload.always,
+								forFolder: event.payload.for_folder,
 								requestedAt: Date.now(),
 								timeoutSecs: event.payload.timeout_secs
 							};
@@ -1907,9 +2081,9 @@ class ChatStore {
 					// root when open, the home directory otherwise. The scope key
 					// makes "always allow" conversation-scoped, not turn-scoped.
 					settings.commandTools && conv.execTools !== false,
-					// Approval mode (per-conversation opt-in): skips the command and
-					// write cards for this conversation.
-					this.autoApproveOn,
+					// Approval mode (per-conversation opt-in): skips the write
+					// cards for this conversation.
+					conv.autoApprove === true,
 					conv.id,
 					// Tools page endpoints: system-section note + generate_image
 					// surface (user report 2026-12-10: the model kept asking
@@ -1959,6 +2133,9 @@ class ChatStore {
 		// Claim finalization synchronously *before* awaiting: a `done` event or a
 		// second Stop click must not write over this result.
 		const { text, conversationId: streamConvId, assistantIndex, mode, segments } = state;
+		const tools = state.tools.map((tool) =>
+			tool.ok === undefined ? { ...tool, ok: false, detail: 'cancelled' } : tool
+		);
 		// The assistant slot OBJECT, captured before the cancel await below: a new
 		// send during that await can re-index conv.messages, so the deferred
 		// writeFinal must resolve the slot by identity, not the captured index.
@@ -1993,7 +2170,7 @@ class ChatStore {
 		// re-indexed the history; indexOf -1 = the slot was replaced away —
 		// nothing left to finalize.
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
-		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled', undefined, undefined, segments);
+		if (idx !== -1) this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments);
 	}
 
 	/** Detaches one stream's event listener and marks it finished. The
@@ -2020,7 +2197,7 @@ class ChatStore {
 		let ti = 0;
 		const out: MsgSeg[] = [];
 		for (const s of segments) {
-			if (s.kind === 'prose') out.push({ kind: 'p', text: s.text, at: s.at });
+			if (s.kind === 'prose') out.push({ kind: 'p', text: stripSuggestion(s.text), at: s.at });
 			else if (s.kind === 'tool') {
 				out.push({ kind: 't', index: ti });
 				ti += 1;
@@ -2043,13 +2220,15 @@ class ChatStore {
 		segments?: StreamSeg[]
 	): void {
 		const segs = ChatStore.msgSegs(segments);
+		const suggestion = failure ? null : findSuggestion(text);
 		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
 			i === assistantIndex
 				? {
 						...m,
-						content: text,
+						content: stripSuggestion(text),
 						failed: failure,
+						...(suggestion ? { suggestion } : {}),
 						...(tools?.length ? { tools } : {}),
 						...(segs ? { segs } : {})
 					}
@@ -2187,6 +2366,12 @@ class ChatStore {
 		this.contextWindow = window;
 		this.windowModel = model;
 		this.windowProviderId = provider.id;
+	}
+
+	/** Context fill for display: what the running turn reports, else the
+	 *  estimate of the history. */
+	get contextTokens(): number {
+		return this.activeStream?.contextTokens ?? this.estimatedTokens;
 	}
 
 	/** Estimated context tokens of the active conversation: the backend's
@@ -2441,7 +2626,8 @@ class ChatStore {
 				mode: 'compact',
 				historyChars: 0,
 				tools: [],
-				segments: []
+				segments: [],
+				lastEventAt: Date.now()
 			}
 		};
 		// Name the operation in the status bar from the moment the summary turn
@@ -2463,6 +2649,7 @@ class ChatStore {
 			this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
 				const state = this.streams[conv.id];
 				if (!state || state.channel !== channel || state.mode !== 'compact') return;
+				state.lastEventAt = Date.now();
 				switch (event.payload.type) {
 					case 'delta':
 						state.text += event.payload.text;
@@ -2643,7 +2830,7 @@ class ChatStore {
 		const replaced = conv.messages.slice(0, keepFrom).filter((m) => !m.superseded).length;
 		conv.messages = [
 			...conv.messages.slice(0, keepFrom).map((m) => ({ ...m, superseded: true })),
-			{ role: 'user', content: trimmed, compacted: true },
+			{ role: 'user', content: stripSuggestion(trimmed), compacted: true },
 			...conv.messages.slice(keepFrom)
 		];
 		// Re-anchor instead of nulling: the ESTIMATE and the re-fire guard must

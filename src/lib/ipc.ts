@@ -235,6 +235,12 @@ export interface Usage {
 /** Streamed chat event (mirrors Rust `ChatEvent`, tagged by `type`). */
 export type ChatEvent =
 	| { type: 'delta'; text: string }
+	/** Display-only progress: a tool call's JSON arguments, or the model's
+	 *  reasoning, while they are still streaming in. */
+	| { type: 'tool_draft'; index: number; name: string; text: string }
+	| { type: 'reasoning'; text: string }
+	/** How full the model's context is right now, tool results included. */
+	| { type: 'context_size'; tokens: number }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string }
 	/** The model requested the tool but the tool loop ended before it ran
@@ -258,6 +264,10 @@ export type ChatEvent =
 			target: string;
 			argv: string[];
 			cwd: string;
+			/** The card may offer "always". */
+			always: boolean;
+			/** "Always" covers the whole folder instead of this one command. */
+			for_folder: boolean;
 			/** Seconds the card stays answerable before the backend denies
 			 *  it; the card counts down from this. */
 			timeout_secs: number;
@@ -347,8 +357,8 @@ export function connectSubscription(providerId: string): Promise<void> {
  *  tools. `execTools` (Phase 1f) does the same for run_command, which Rust
  *  additionally requires a workspace for (the command's cwd IS the workspace
  *  root). `autoApprove` is the per-conversation approval mode: true skips
- *  the approval cards for run_command and write_file; absent/false = ask
- *  for everything not on the "always allow" list.
+ *  the approval card for write_file; absent/false = ask for everything that
+ *  is not allowed already.
  *  `execScope` is the conversation id the Rust side keys its "always allow"
  *  argv set by (per-send stream channels would only suppress one turn). */
 /** One ask_user option on the wire: label + optional one-line description. */
@@ -395,9 +405,79 @@ export function chatInject(channel: string, text: string): Promise<void> {
 	return invoke<void>('chat_inject', { channel, text });
 }
 
-/** The user's answer to a parked command approval (Phase 1f). `always`
- *  remembers the exact argv for the conversation — Rust knows the argv, so
- *  only the decision travels back. */
+/** One tool call of the model, as the journal keeps it. */
+export interface JournalEntry {
+	id: string;
+	at_ms: number;
+	chat: string;
+	folder: string;
+	tool: string;
+	target: string;
+	/** Who let it run or stopped it; empty when no approval was needed. */
+	decision: string;
+	/** null: still running, or cut short. */
+	ok: boolean | null;
+	detail: string;
+}
+
+/** Newest first. */
+export function journalRead(limit: number): Promise<JournalEntry[]> {
+	return invoke<JournalEntry[]>('journal_read', { limit });
+}
+
+/** Whether the model may write files in this folder without a card. */
+export function writeAccessGet(root: string): Promise<boolean> {
+	return invoke<boolean>('write_access_get', { root });
+}
+
+export function writeAccessSet(root: string, on: boolean): Promise<void> {
+	return invoke<void>('write_access_set', { root, on });
+}
+
+/** Whether the model may build, start and delete files in this folder without
+ *  a card. */
+export function commandAccessGet(root: string): Promise<boolean> {
+	return invoke<boolean>('command_access_get', { root });
+}
+
+export function commandAccessSet(root: string, on: boolean): Promise<void> {
+	return invoke<void>('command_access_set', { root, on });
+}
+
+/** A kept file that is gone from the disk; `path` is relative to the folder. */
+export interface DeletedFile {
+	id: string;
+	path: string;
+	at_ms: number;
+}
+
+/** Latest first. */
+export function fileBackupDeleted(folder: string): Promise<DeletedFile[]> {
+	return invoke<DeletedFile[]>('file_backup_deleted', { folder });
+}
+
+export function fileBackupUndelete(id: string): Promise<void> {
+	return invoke<void>('file_backup_undelete', { id });
+}
+
+/** A version of a file the model has overwritten. */
+export interface FileBackup {
+	at_ms: number;
+	size: number;
+}
+
+/** Newest first. */
+export function fileBackupList(path: string): Promise<FileBackup[]> {
+	return invoke<FileBackup[]>('file_backup_list', { path });
+}
+
+export function fileBackupRestore(path: string, atMs: number): Promise<void> {
+	return invoke<void>('file_backup_restore', { path, atMs });
+}
+
+/** The user's answer to a parked approval (Phase 1f). `always` remembers the
+ *  exact argv for the conversation, or the folder (`for_folder`) — Rust knows
+ *  both, so only the decision travels back. */
 export function chatToolDecision(
 	id: string,
 	decision: 'allow' | 'always' | 'deny'
@@ -934,6 +1014,7 @@ export interface GithubRepo {
 	ssh_url: string;
 	default_branch: string | null;
 	updated_at: string | null;
+	pushed_at: string | null;
 }
 
 export function githubAuthStatus(): Promise<GithubAuthStatus> {

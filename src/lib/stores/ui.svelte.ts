@@ -13,6 +13,7 @@ import {
 	readImageFile,
 	readTextFile,
 	setDirtyTabs,
+	fileBackupRestore,
 	watchWorkspace,
 	writeTextFile,
 	type DirEntry
@@ -21,7 +22,7 @@ import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 import { t } from '../i18n';
 import { git } from './git.svelte';
-import { workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
+import { baseName, workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
 import { allModules, isActive } from '../modules/registry';
 
 /** One open file in the editor. */
@@ -61,11 +62,6 @@ export interface ImageDoc {
  *  it auto-clears (a completed-action note, not something to keep around). */
 const OK_STATUS_MS = 6000;
 
-/** Last path segment of an absolute POSIX path. */
-function baseName(path: string): string {
-	return path.slice(path.lastIndexOf('/') + 1);
-}
-
 /** Welcome-screen shortcut list: the most recently opened folders. */
 const RECENT_FOLDERS_KEY = 'norn.recentFolders';
 const MAX_RECENT_FOLDERS = 5;
@@ -100,7 +96,10 @@ class UiStore {
 		// Rust refuses the window close while a tab is dirty (C6) and asks
 		// here; confirming arms the one-shot close on the Rust side.
 		void listen('app://confirm-close', () => {
-			if (window.confirm(t('app.closeConfirm'))) {
+			const reasons: string[] = [];
+			if (this.tabs.some((tab) => tab.dirty)) reasons.push(t('app.closeConfirm'));
+			if (this.turnRunning) reasons.push(t('app.closeRunningConfirm'));
+			if (reasons.length === 0 || window.confirm(reasons.join('\n\n'))) {
 				void closeWindowConfirmed().catch(() => undefined);
 			}
 		}).catch(() => undefined);
@@ -154,8 +153,8 @@ class UiStore {
 	/** Set while openWorkspace swaps a project's session: the shell's
 	 *  session-note effects read the LIVE ui state, so recording during the
 	 *  swap would write the state being left into the session being
-	 *  restored. Plain field — the effects re-check it on every run. */
-	restoring = false;
+	 *  restored. Reactive: an effect that stopped here runs again after. */
+	restoring = $state(false);
 	/** Image currently shown in the viewer, if any. */
 	image = $state<ImageDoc | null>(null);
 	/** The main view shown before the viewer took over — its close button
@@ -308,16 +307,39 @@ class UiStore {
 		void this.openFile(path);
 	}
 
-	/** C6: tell Rust whether any tab is dirty (the window-close guard reads
-	 *  it). Debounced — typing flips dirty on every keystroke and must not
+	/** A chat turn is running: closing the window asks first. */
+	private turnRunning = false;
+	setTurnRunning(running: boolean): void {
+		if (this.turnRunning === running) return;
+		this.turnRunning = running;
+		this.syncDirtySoon();
+	}
+
+	/** C6: tell Rust whether closing would lose something — a dirty tab or a
+	 *  running turn (the window-close guard reads it). Debounced — typing flips dirty on every keystroke and must not
 	 *  cost an IPC round per keystroke. */
 	private syncDirtySoon(): void {
 		if (this.dirtySyncTimer) clearTimeout(this.dirtySyncTimer);
 		this.dirtySyncTimer = setTimeout(() => {
 			this.dirtySyncTimer = null;
-			const dirty = this.tabs.some((tab) => tab.dirty);
+			const dirty = this.turnRunning || this.tabs.some((tab) => tab.dirty);
 			void setDirtyTabs(dirty).catch(() => undefined);
 		}, 300);
+	}
+
+	/** Brings an overwritten version of a file back. An open tab is reopened;
+	 *  one with unsaved edits asks first and can call it off. */
+	async restoreVersion(path: string, atMs: number): Promise<void> {
+		const wasOpen = this.tabs.some((tab) => tab.path === path);
+		if (wasOpen) this.closeTab(path);
+		if (this.tabs.some((tab) => tab.path === path)) return;
+		try {
+			await fileBackupRestore(path, atMs);
+			this.setStatus(t('explorer.restored'), 'ok');
+		} catch (err) {
+			this.setStatus(String(err));
+		}
+		if (wasOpen) await this.openFile(path);
 	}
 
 	closeTab(path: string): void {
@@ -394,7 +416,7 @@ class UiStore {
 			localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
 			// Live tree refresh for files that appear while the folder is open.
 			void watchWorkspace(path).catch(() => undefined);
-			const name = path.split('/').filter(Boolean).pop() ?? path;
+			const name = baseName(path);
 			const root: TreeNode = {
 				entry: { name, path, is_dir: true, is_symlink: false, cyclic: false },
 				expanded: true,

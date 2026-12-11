@@ -10,6 +10,7 @@
 //! surface the message to the user. No panics, no unwrap on network paths.
 
 pub mod anthropic;
+pub mod draft;
 pub mod gemini;
 pub mod openai_compat;
 pub mod sse;
@@ -275,6 +276,23 @@ pub enum ChatEvent {
     Delta {
         text: String,
     },
+    /// The next piece of a tool call's raw JSON arguments while the model is
+    /// still writing them: a large file takes minutes, and without this the
+    /// turn looks frozen. Display only — `ToolCall` stays authoritative.
+    ToolDraft {
+        index: usize,
+        name: String,
+        text: String,
+    },
+    /// The next piece of the model's reasoning text. Display only, never
+    /// part of the answer or the history.
+    Reasoning {
+        text: String,
+    },
+    /// How full the model's context is right now, tool results included.
+    ContextSize {
+        tokens: u64,
+    },
     /// The model requested a workspace file tool (shown live in the bubble).
     ToolCall {
         name: String,
@@ -321,6 +339,11 @@ pub enum ChatEvent {
         target: String,
         argv: Vec<String>,
         cwd: String,
+        /// Whether the card may offer "always": writes to sensitive files
+        /// and in broad folders ask every time.
+        always: bool,
+        /// "Always" covers the whole folder instead of this one command.
+        for_folder: bool,
         /// How long the card stays answerable before Rust denies it; the UI
         /// counts down from this so a stall is visible, not silent.
         timeout_secs: u64,

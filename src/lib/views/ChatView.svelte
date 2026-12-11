@@ -9,20 +9,24 @@
  *   cap, context estimate vs. the resolved window, the auto-compaction
  *   toggle and its threshold warning (Phase 1 close-out, 2026-12-06)
  */
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 import { t } from '../i18n';
 import {
 	chat,
 	providerModelsList,
 	SKILL_TOKEN_TAIL,
 	insertSkillToken,
-	type MsgSeg
+	type ChatMsg,
+	type MsgSeg,
+	type StreamSeg,
+	type ToolActivity
 } from '../stores/chat.svelte';
-import { tools } from '../stores/tools.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
+import { draftBody, draftPath, draftSize } from '../draft';
+import { stripSuggestion } from '../suggestion';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import {
 	rulesGlobalEnsure,
@@ -41,7 +45,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
 import Icon from '../components/Icon.svelte';
-import { providerIcon } from '../icons';
 
 /** Strato avatar for a message: the person icon for users; assistants get
  *  the icon of the provider that produced THIS answer (stamped at send
@@ -65,6 +68,17 @@ function toolTarget(args: string): string {
 	}
 }
 
+$effect(() => {
+	void chat.refreshWriteAccess(chat.activeWorkspace);
+});
+
+function failLabel(reason: string): string {
+	if (reason === 'cancelled') return t('chat.cancelled');
+	if (reason === 'interrupted') return t('chat.interrupted');
+	if (reason.includes('error sending request')) return t('chat.unreachable');
+	return `${t('chat.failed')}: ${reason}`;
+}
+
 /** Wall-clock label for a prose block in the flat transcript (the reference
  *  look puts one right-aligned time per paragraph, not per tool row). */
 function timeLabel(at?: number): string {
@@ -75,36 +89,112 @@ function timeLabel(at?: number): string {
 	});
 }
 
-/** The settled transcript split: flat lines (everything but the trailing
- *  prose block) plus the bubble's final report. `tail: null` means the turn
- *  ended on process activity — no bubble. Returns null when the message has
- *  no persisted segments (legacy / tool-less turns render as one bubble). */
-function splitMsgSegs(segs: MsgSeg[] | undefined): { flat: MsgSeg[]; tail: string | null } | null {
-	if (!segs?.length) return null;
-	let tail: string | null = null;
-	for (let i = segs.length - 1; i >= 0; i--) {
-		const s = segs[i];
-		if (s.kind === 'p') {
-			tail = s.text;
-			break;
+/** One entry of a turn's transcript: prose, a line the user typed into the
+ *  turn, a question with its answer, or a run of tool calls in a row. */
+type TranscriptItem =
+	| { kind: 'prose'; text: string; at?: number }
+	| { kind: 'user'; text: string }
+	| { kind: 'question'; tool: ToolActivity }
+	| { kind: 'tools'; tools: ToolActivity[] };
+
+/** Orders a turn's segments for display. Blank prose (the line breaks models
+ *  put between two calls) is dropped, so it neither leaves gaps nor splits a
+ *  run of calls. */
+function transcriptItems(
+	segs: readonly (MsgSeg | StreamSeg)[],
+	tools: ToolActivity[]
+): TranscriptItem[] {
+	const items: TranscriptItem[] = [];
+	let next = 0;
+	for (const s of segs) {
+		if (s.kind === 'p' || s.kind === 'prose') {
+			const text = stripSuggestion(s.text);
+			if (text.trim()) items.push({ kind: 'prose', text, at: s.at });
+		} else if (s.kind === 'u' || s.kind === 'user') {
+			items.push({ kind: 'user', text: s.text });
+		} else {
+			// Live segments hold their own copy of the call, which never sees
+			// the result: the tools list is the one that is kept current.
+			const tool = tools[s.kind === 't' ? s.index : next++];
+			if (!tool) continue;
+			const last = items[items.length - 1];
+			if (tool.name === 'ask_user') items.push({ kind: 'question', tool });
+			else if (last?.kind === 'tools') last.tools.push(tool);
+			else items.push({ kind: 'tools', tools: [tool] });
 		}
-		break; // ended on a tool row or a user line: no bubble
 	}
-	return { flat: tail === null ? segs : segs.slice(0, -1), tail };
+	return items;
 }
 
-/** The live transcript split, same rule: the trailing prose block (while it
- *  streams) is the bubble's final report; everything before it is flat. */
-function avatarName(msg: { role: string; provider?: string }): string {
-	if (msg.role === 'user') return 'user';
-	const id = msg.provider ?? chat.active?.providerId;
-	const p = chat.providers.find((x) => x.id === id);
-	if (!p) return 'model';
-	// Un-stamped providers (created before the flavor stamp existed) still
-	// get their dedicated icon: the tools store knows the flavor of every
-	// discovered/registered tool by URL, without waiting for a scan.
-	const flavor = p.tool_flavor ?? tools.flavorForProviderId(p.id);
-	return providerIcon({ kind: p.kind, tool_flavor: flavor });
+/** A settled turn: the trailing prose is the bubble's report, the rest is
+ *  flat. Null when the message has no segments (one bubble). */
+function splitTranscript(msg: ChatMsg): { flat: TranscriptItem[]; tail: string | null } | null {
+	if (!msg.segs?.length) return null;
+	const items = transcriptItems(msg.segs, msg.tools ?? []);
+	const last = items[items.length - 1];
+	return last?.kind === 'prose'
+		? { flat: items.slice(0, -1), tail: last.text }
+		: { flat: items, tail: null };
+}
+
+/** The question an ask_user call put to the user. */
+function askedQuestion(tool: ToolActivity): string {
+	try {
+		const v = JSON.parse(tool.arguments) as Record<string, unknown>;
+		return typeof v.question === 'string' ? v.question : '';
+	} catch {
+		return '';
+	}
+}
+
+function givenAnswer(tool: ToolActivity): string {
+	if (tool.answer) return tool.answer;
+	if (!tool.ok || tool.detail?.startsWith('the user did not answer')) {
+		return t('chat.questionUnanswered');
+	}
+	return tool.detail ?? '';
+}
+
+type StepKind = 'write' | 'command' | 'search' | 'web' | 'other' | 'read';
+function stepKind(name: string): StepKind {
+	if (name === 'write_file') return 'write';
+	if (name === 'run_command') return 'command';
+	if (name === 'search') return 'search';
+	if (name.startsWith('web_')) return 'web';
+	if (['memory_note', 'generate_image', 'report_finding'].includes(name)) return 'other';
+	return 'read';
+}
+
+/** "3 files written, 5 commands, 1 failed" */
+function stepsLabel(list: ToolActivity[]): string {
+	const counts = new Map<StepKind, number>();
+	for (const tool of list) {
+		const kind = stepKind(tool.name);
+		counts.set(kind, (counts.get(kind) ?? 0) + 1);
+	}
+	const parts = [...counts].map(([kind, n]) =>
+		t(n === 1 ? `chat.steps.${kind}.one` : `chat.steps.${kind}`).replace('{n}', String(n))
+	);
+	return parts.join(', ');
+}
+
+function failedSteps(list: ToolActivity[]): number {
+	return list.filter((tool) => tool.ok === false && !tool.unrun).length;
+}
+
+function stepName(name: string): string {
+	const kind = stepKind(name);
+	return kind === 'other' ? name : t(`chat.step.${kind}`);
+}
+
+/** Which runs of tool calls are unfolded. */
+let openSteps = $state<Record<string, boolean>>({});
+
+function onActivate(e: KeyboardEvent, action: () => void): void {
+	if (e.key === 'Enter' || e.key === ' ') {
+		e.preventDefault();
+		action();
+	}
 }
 
 // The app bar keeps a never-freeze signal while agent tasks run (Phase 3b):
@@ -299,7 +389,79 @@ function applySkill(name: string): void {
 
 let messagesEl = $state<HTMLElement | null>(null);
 /** Rules menu (Phase 1e) open state — lives in the status strip, not Settings. */
-let showRulesMenu = $state(false);
+let showRightsMenu = $state(false);
+let showMoreMenu = $state(false);
+let showAttachMenu = $state(false);
+let attachWrap: HTMLElement | undefined = $state();
+let moreWrap: HTMLElement | undefined = $state();
+
+/** Tab whose name is being edited, with the edited text. */
+let renamingTab = $state<string | null>(null);
+let tabName = $state('');
+let tabNameEl = $state<HTMLInputElement | null>(null);
+async function startTabRename(id: string, title: string): Promise<void> {
+	renamingTab = id;
+	tabName = title;
+	await tick();
+	tabNameEl?.focus();
+	tabNameEl?.select();
+}
+function commitTabRename(): void {
+	if (renamingTab !== null) chat.renameConversation(renamingTab, tabName);
+	renamingTab = null;
+}
+
+/** One picker for provider and model: every provider with its models. */
+const modelChoices = $derived(
+	chat.providers.map((p) => {
+		const models = [...providerModelsList(p)];
+		const current = p.id === chat.activeProvider?.id ? chat.activeModel : undefined;
+		if (current && !models.includes(current)) models.unshift(current);
+		return { id: p.id, name: p.name, models: models.length ? models : [''] };
+	})
+);
+function pickModel(value: string): void {
+	const [providerId, model] = JSON.parse(value) as [string, string];
+	if (providerId !== chat.activeProvider?.id) chat.setActiveProvider(providerId);
+	if (model) chat.setActiveModel(model);
+}
+
+/** Running tasks besides the chats themselves, which show on their tabs. */
+const otherAgents = $derived(agents.live.filter((a) => a.kind !== 'chat'));
+
+const rulesTrouble = $derived(
+	rules.anyTruncated || rules.reportFailed || rules.failedScopes.length > 0
+);
+
+const contextPercent = $derived(
+	chat.contextWindow === null ? null : Math.round((chat.contextTokens / chat.contextWindow) * 100)
+);
+/** Why the context readout is marked; null while all is well. */
+const contextWarning = $derived.by(() => {
+	if (chat.contextWindow === null) return t('chat.status.windowUnknownHint');
+	if (!chat.active || !chat.compactThresholdReached) return null;
+	if (chat.active.autoCompact === false) return t('chat.status.compact');
+	return chat.compactPending ? t('chat.status.compactAuto') : null;
+});
+const contextTitle = $derived.by(() => {
+	const size = chat.contextWindow === null ? '' : ` / ${chat.contextWindow.toLocaleString()}`;
+	const lines = [`${t('chat.status.tokens')}: ${chat.contextTokens.toLocaleString()}${size}`];
+	const usage = chat.active?.usage;
+	if (usage) {
+		lines.push(`${t('chat.usage')}: ${usage.input_tokens ?? '?'}↓ / ${usage.output_tokens ?? '?'}↑`);
+	}
+	if (contextWarning) lines.push(contextWarning);
+	return lines.join('\n');
+});
+const rightsOn = $derived(
+	[
+		settings.webTools && chat.webToolsOn && t('chat.webTools'),
+		chat.activeWorkspace && chat.writeAccess && t('chat.writeAccess'),
+		settings.commandTools && chat.execToolsOn && t('chat.commandTools'),
+		settings.commandTools && chat.activeWorkspace && chat.commandAccess && t('chat.commandAccess'),
+		settings.commandTools && chat.autoApproveOn && t('chat.autoApprove')
+	].filter((x): x is string => typeof x === 'string' && x !== '')
+);
 
 /** Citation chips (Phase 1d): click opens the URL in the default browser
  *  through the Rust guard (http/https only, no blocked ranges). The chip shows
@@ -321,7 +483,7 @@ function citationHost(url: string): string {
 }
 /** The rules chip + menu wrapper: outside-click dismissal compares against
  *  it (the menu needs a way to close besides re-clicking the chip). */
-let rulesWrap: HTMLElement | undefined = $state();
+let rightsWrap: HTMLElement | undefined = $state();
 
 /** The skill picker + textarea wrapper: outside-click dismissal compares
  *  against it, like the rules menu does against its chip. */
@@ -331,12 +493,14 @@ let pickerWrap: HTMLElement | undefined = $state();
  *  Escape. */
 function onWindowClick(e: MouseEvent): void {
 	const target = e.target instanceof Node ? e.target : null;
-	if (showRulesMenu && !(target && rulesWrap?.contains(target))) showRulesMenu = false;
+	if (showRightsMenu && !(target && rightsWrap?.contains(target))) showRightsMenu = false;
+	if (showAttachMenu && !(target && attachWrap?.contains(target))) showAttachMenu = false;
+	if (showMoreMenu && !(target && moreWrap?.contains(target))) showMoreMenu = false;
 	if (skillPopupOpen && !(target && pickerWrap?.contains(target))) skillPopupOpen = false;
 }
 
 function onWindowKeydown(e: KeyboardEvent): void {
-	if (e.key === 'Escape') showRulesMenu = false;
+	if (e.key === 'Escape') showRightsMenu = showMoreMenu = showAttachMenu = false;
 }
 
 /** Typed scope list for the menu's checkbox rows (template arrays widen to
@@ -375,23 +539,15 @@ let pinnedConvId: string | null = null;
 /** A conversation switch waits for the first real scroll: the list may not
  *  be rendered or laid out yet in the run that notices the switch. */
 let pendingScroll = false;
-/** Ticks once a second while an approval card is pending: the card's
- *  countdown derives from this, not from a per-card timer. */
+/** Ticks once a second while a turn runs: card countdowns and the live
+ *  status line derive from this, not from per-element timers. */
 let nowMs = $state(Date.now());
 $effect(() => {
-	const approval = chat.activeStream?.approval;
-	if (approval === undefined) return;
+	if (chat.activeStream === null) return;
+	nowMs = Date.now();
 	const id = setInterval(() => (nowMs = Date.now()), 1000);
 	return () => clearInterval(id);
 });
-/** Per settled-message expansion of the compact tool line (keyed by message
- *  index): finished turns keep the live-line look, the full log stays one
- *  click away (user report 2026-12-10: the log re-appeared expanded inside
- *  the answer bubble after the turn ended). */
-let logExpanded = $state<Record<number, boolean>>({});
-/** Per-running-turn state of the collapsible tool log (the hide feature):
- *  keyed by the stream channel so sibling tabs never share an open log. */
-let liveToolOpen = $state<Record<string, boolean>>({});
 /** "Other…" line of the decision question card; a NEW question starts with
  *  the line closed and empty. */
 let questionOther = $state(false);
@@ -422,6 +578,60 @@ function onMessagesScroll(): void {
 	if (!el) return;
 	atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 }
+/** Seconds of backend silence before the status line says so. */
+const SILENCE_SECS = 2;
+function elapsedLabel(since: number): string {
+	const secs = Math.max(0, Math.floor((nowMs - since) / 1000));
+	return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+}
+/** Status line of a draft: what the model is producing, and how much. */
+function draftLabel(name: string | null, text: string): string {
+	if (name === null) return t('chat.draft.think');
+	if (name === 'run_command') return t('chat.draft.command');
+	if (name !== 'write_file') return t('chat.draft.tool').replace('{target}', () => name);
+	const path = draftPath(text);
+	const label = path
+		? t('chat.draft.write').replace('{target}', () => path)
+		: t('chat.draft.writeUnknown');
+	const kb = (draftSize(text) / 1024).toLocaleString([], {
+		minimumFractionDigits: 1,
+		maximumFractionDigits: 1
+	});
+	return `${label} … ${kb} KB`;
+}
+/** The live view under the status line; it follows new text until the
+ *  reader scrolls up inside it. */
+let draftOpen = $state(false);
+let draftEl = $state<HTMLElement | null>(null);
+let draftPinned = true;
+function onDraftScroll(): void {
+	if (draftEl) draftPinned = draftEl.scrollHeight - draftEl.scrollTop - draftEl.clientHeight < 24;
+}
+function toggleDraft(): void {
+	draftOpen = !draftOpen;
+	draftPinned = true;
+}
+$effect(() => {
+	void chat.activeStream?.draft?.text;
+	if (draftEl && draftPinned) draftEl.scrollTop = draftEl.scrollHeight;
+});
+/** The card the active conversation's turn is parked on, if any. */
+let pendingCardEl = $state<HTMLElement | null>(null);
+const cardPending = $derived(
+	chat.activeStream?.approval !== undefined || chat.activeStream?.question !== undefined
+);
+let dockHeight = $state(0);
+/** Room the waiting card takes at the list's end. */
+const dockPad = $derived(cardPending ? dockHeight + 8 : 0);
+/** Status-strip chip: jumps to the waiting card when it is in this
+ *  conversation, otherwise opens the follow view. */
+function openAgentStatus(): void {
+	if (cardPending && pendingCardEl) {
+		pendingCardEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+	} else {
+		ui.mainView = 'core.agents';
+	}
+}
 /** Back to the bottom after reading history; re-arms the pin. */
 function jumpToLatest(): void {
 	const el = messagesEl;
@@ -439,6 +649,12 @@ $effect(() => {
 	// the card appears, and the parked turn's Run/Deny buttons stay below the
 	// fold (user report 2026-12-08).
 	const approvalId = chat.activeStream?.approval?.id ?? null;
+	// Same for the decision question card.
+	const questionId = chat.activeStream?.question?.id ?? null;
+	const dock = dockPad;
+	// And for the live status line with its opened view.
+	const draftLen = chat.activeStream?.draft?.text.length ?? null;
+	const draftShown = draftOpen;
 	// Tool activity grows the column WITHOUT touching text length or the
 	// message count: without these dependencies the pin never re-runs during
 	// a pure tool phase, and the live line stays below the fold (user report
@@ -468,6 +684,10 @@ $effect(() => {
 	void messageCount;
 	void streamLen;
 	void approvalId;
+	void questionId;
+	void dock;
+	void draftLen;
+	void draftShown;
 	void toolCount;
 	void lastStatus;
 });
@@ -511,7 +731,7 @@ $effect(() => {
  *  editor at all; the status message names the path so the user can remove
  *  or fix it (e.g. by opening the config folder in the Explorer). */
 async function openGlobalRules(): Promise<void> {
-	showRulesMenu = false;
+	showRightsMenu = false;
 	try {
 		// Rust creates the file empty on first use and returns the path —
 		// no get-then-create dance that could not tell "absent" from "exists
@@ -707,7 +927,20 @@ async function setupDragDrop(): Promise<void> {
 	);
 }
 
+/** The model's draft reply, while the composer is empty. */
+const suggestion = $derived(input === '' && pending.length === 0 ? chat.suggestion : null);
+function acceptSuggestion(): void {
+	if (suggestion === null) return;
+	input = suggestion;
+	taEl?.focus();
+}
+
 function onKeydown(e: KeyboardEvent): void {
+	if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && suggestion !== null) {
+		e.preventDefault();
+		acceptSuggestion();
+		return;
+	}
 	// The picker owns the navigation keys while it is open; Enter/Tab insert
 	// the highlighted skill instead of sending the turn.
 	if (skillPopupOpen) {
@@ -749,6 +982,93 @@ function newChat(): void {
 }
 </script>
 
+{#snippet toolRow(tool: ToolActivity)}
+	<span class="tool-name" title={tool.name}>{stepName(tool.name)}</span>
+	<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+	{#if tool.unrun}
+		<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
+	{:else if tool.ok === true}
+		<span class="tool-ok">✓</span>
+	{:else if tool.ok === false}
+		<span class="tool-fail" title={tool.detail}>✕</span>
+	{:else}
+		<span class="spin" aria-hidden="true"></span>
+	{/if}
+{/snippet}
+
+<!-- Tool calls in a row: one line, the single calls on click. -->
+{#snippet steps(list: ToolActivity[], key: string)}
+	{@const open = openSteps[key] === true}
+	{@const last = list[list.length - 1]}
+	{@const toggle = () => (openSteps[key] = !open)}
+	<div
+		class="tool-live"
+		role="button"
+		tabindex="0"
+		aria-expanded={open}
+		title={t(open ? 'chat.toolLogHide' : 'chat.toolLogShow')}
+		onclick={toggle}
+		onkeydown={(e) => onActivate(e, toggle)}
+	>
+		{#if list.length === 1}
+			{@render toolRow(last)}
+		{:else}
+			<span>{stepsLabel(list)}</span>
+			{#if failedSteps(list)}
+				<span class="tool-fail">· {t('chat.steps.failed').replace('{n}', String(failedSteps(list)))}</span>
+			{/if}
+			{#if last.ok === undefined && !last.unrun && !open}
+				{@render toolRow(last)}
+			{/if}
+		{/if}
+		<span class="chevron" class:open aria-hidden="true">›</span>
+	</div>
+	{#if open}
+		<div class="tool-log open">
+			{#each list as tool, ti (ti)}
+				<div class="tool-line">{@render toolRow(tool)}</div>
+				{#if tool.ok === false && tool.detail}
+					<div class="tool-detail">{tool.detail}</div>
+				{/if}
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet transcript(items: TranscriptItem[], key: string)}
+	{#each items as item, n (n)}
+		{#if item.kind === 'prose'}
+			<div class="seg-prose" title={timeLabel(item.at)}>{@html renderMarkdown(item.text)}</div>
+		{:else if item.kind === 'user'}
+			<div class="seg-user"><span class="plain">{item.text}</span></div>
+		{:else if item.kind === 'tools'}
+			{@render steps(item.tools, `${key}:${n}`)}
+		{:else if item.tool.answer || item.tool.ok !== undefined}
+			<div class="seg-qa">
+				<p class="qa-question">{askedQuestion(item.tool)}</p>
+				<p class="qa-answer">{givenAnswer(item.tool)}</p>
+			</div>
+		{/if}
+	{/each}
+{/snippet}
+
+{#snippet failure(msg: ChatMsg, index: number)}
+	{#if msg.failed}
+		<p
+			class="failed"
+			class:muted={msg.failed === 'cancelled' || msg.failed === 'interrupted'}
+			title={msg.failed}
+		>
+			<span>{failLabel(msg.failed)}</span>
+			{#if index === (chat.active?.messages.length ?? 0) - 1 && !chat.busy}
+				<button class="resume" onclick={() => void chat.send(t('chat.resumePrompt'))}>
+					{t('chat.resume')}
+				</button>
+			{/if}
+		</p>
+	{/if}
+{/snippet}
+
 <div class="chat">
 	<header class="bar">
 		<!-- History switcher: only once there is something to switch between
@@ -771,7 +1091,7 @@ function newChat(): void {
 							role="tab"
 							tabindex="-1"
 							aria-selected={chat.activeId === id}
-							draggable="true"
+							draggable={renamingTab !== id}
 							ondragstart={() => (dragTabId = id)}
 							ondragover={(e) => e.preventDefault()}
 							ondrop={(e) => {
@@ -794,6 +1114,21 @@ function newChat(): void {
 							{:else if streamingHere}
 								<span class="tab-stream" aria-hidden="true"></span>
 							{/if}
+							{#if renamingTab === id}
+								<input
+									class="tab-name"
+									bind:this={tabNameEl}
+									bind:value={tabName}
+									placeholder={t('sessions.name')}
+									aria-label={t('sessions.name')}
+									maxlength="80"
+									onblur={commitTabRename}
+									onkeydown={(e) => {
+										if (e.key === 'Enter') commitTabRename();
+										if (e.key === 'Escape') renamingTab = null;
+									}}
+								/>
+							{:else}
 							<div
 								role="button"
 								tabindex="0"
@@ -802,8 +1137,10 @@ function newChat(): void {
 									(conv.title || t('chat.newChat')) +
 									(!streamingHere && chat.runningCount > 0
 										? ` — ${t('chat.tabStreamingElsewhere')}`
-										: '')
+										: '') +
+									` — ${t('chat.tabRename')}`
 								}
+								ondblclick={() => void startTabRename(id, conv.title)}
 								onclick={() => chat.selectConversation(id)}
 								onkeydown={(e) => {
 									if (e.key === 'Enter' || e.key === ' ') chat.selectConversation(id);
@@ -811,6 +1148,7 @@ function newChat(): void {
 							>
 								{conv.title || t('chat.newChat')}
 							</div>
+							{/if}
 							<button
 								type="button"
 								class="tab-close"
@@ -824,15 +1162,55 @@ function newChat(): void {
 				{/each}
 			</div>
 		{/if}
+		<button class="quiet" onclick={newChat} title={t('chat.newChat')} aria-label={t('chat.newChat')}
+			>+</button
+		>
 		<span class="spacer"></span>
-		<button onclick={newChat}>{t('chat.newChat')}</button>
-		{#if chat.active}
-			<button onclick={openMemory}>{t('chat.memory')}</button>
-			<button class={showCheckpoints ? 'on' : ''} onclick={toggleCheckpoints}>
-				{t('chat.checkpoints')}
-			</button>
-		{/if}
-		<button onclick={() => (showProviders = true)}>{t('chat.manage')}</button>
+		<div class="rules-wrap" bind:this={moreWrap}>
+			<button
+				class="quiet"
+				class:on={showCheckpoints}
+				onclick={() => (showMoreMenu = !showMoreMenu)}
+				title={t('chat.more')}
+				aria-label={t('chat.more')}
+				aria-expanded={showMoreMenu}>⋯</button
+			>
+			{#if showMoreMenu}
+				<div class="rules-menu more" role="menu">
+					{#if chat.active}
+						<button
+							class="menu-item"
+							onclick={() => {
+								showMoreMenu = false;
+								void openMemory();
+							}}>{t('chat.memory')}</button
+						>
+						<button
+							class="menu-item"
+							onclick={() => {
+								showMoreMenu = false;
+								toggleCheckpoints();
+							}}>{t('chat.checkpoints')}</button
+						>
+					{/if}
+					<button
+						class="menu-item"
+						onclick={() => {
+							showMoreMenu = false;
+							showProviders = true;
+						}}>{t('chat.manage')}</button
+					>
+					<label class="rules-toggle menu-item" title={t('chat.status.autoCompactHint')}>
+						<input
+							type="checkbox"
+							checked={chat.autoCompactOn}
+							onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
+						/>
+						{t('chat.status.autoCompact')}
+					</label>
+				</div>
+			{/if}
+		</div>
 	</header>
 
 	{#if showCheckpoints && chat.active}
@@ -875,7 +1253,12 @@ function newChat(): void {
 		</div>
 	{:else}
 		<div class="messages-wrap">
-			<div class="messages" bind:this={messagesEl} onscroll={onMessagesScroll}>
+			<div
+				class="messages"
+				bind:this={messagesEl}
+				onscroll={onMessagesScroll}
+				style:padding-bottom={dockPad ? `${dockPad + 12}px` : null}
+			>
 				{#each chat.active?.messages ?? [] as msg, i (i)}
 					{@const stream = chat.activeStream}
 					{@const streamingSlot = stream !== null && i === stream.assistantIndex && !msg.content && !msg.failed}
@@ -888,7 +1271,7 @@ function newChat(): void {
 					     rendered under it. Only settled messages cite — a streaming
 					     slot has no final text yet. -->
 					{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
-					{@const segsView = msg.role === 'assistant' ? splitMsgSegs(msg.segs) : null}
+					{@const segsView = msg.role === 'assistant' ? splitTranscript(msg) : null}
 					{#if !streamingSlot && !msg.midTurn}
 					<div
 						class="msg"
@@ -896,24 +1279,19 @@ function newChat(): void {
 						class:assistant={msg.role === 'assistant'}
 						class:compacted={msg.compacted}
 						class:superseded={msg.superseded}
+						title={msg.role === 'assistant' && msg.model ? msg.model : undefined}
 					>
-						<div class="role">
-					<Icon name={msg.compacted ? 'model' : avatarName(msg)} size={18} />
-					<!-- Auto-compaction artifact: a model-written summary that
-					     replaced older messages. -->
-					{#if msg.compacted}
-						<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
-					<!-- Which model produced this answer; older messages without a
-					     stamp show none. -->
-					{:else if msg.role === 'assistant' && msg.model}
-						<span class="who" title={msg.model}>{msg.model}</span>
-					{/if}
-					<!-- Superseded messages keep their bubble with a small marker:
-					     readable, but out of the model context. -->
-					{#if msg.superseded}
-						<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
-					{/if}
-				</div>
+						{#if msg.compacted || msg.superseded}
+							<div class="role">
+								{#if msg.compacted}
+									<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
+								{/if}
+								<!-- Readable, but out of the model context. -->
+								{#if msg.superseded}
+									<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
+								{/if}
+							</div>
+						{/if}
 						<!-- Transcript turns (user ask 2026-12-10): the flat process
 						     lines (narration with a right-aligned time, tool rows,
 						     mid-turn user lines) sit OUTSIDE the bubble; the
@@ -927,71 +1305,7 @@ function newChat(): void {
 									{t('chat.stoppedHint')}
 								</p>
 							{/if}
-							{#each segsView.flat as seg, si}
-								{@const firstToolPos = segsView.flat.findIndex((s) => s.kind === 't')}
-								{#if seg.kind === 'p'}
-									<p class="seg-prose">
-										<span class="seg-at">{timeLabel(seg.at)}</span>
-										{@html renderMarkdown(seg.text)}
-									</p>
-								{:else if seg.kind === 'u'}
-									<div class="seg-user">
-										<span class="plain">{seg.text}</span>
-									</div>
-								{:else if si === firstToolPos}
-									<!-- The hide feature (user ask 2026-12-10): the running commands
-									     collapse to one human-readable line; the full log opens on
-									     click — outside the bubble, monospace like the command log. -->
-									<div
-										class="tool-live"
-										role="button"
-										tabindex="0"
-										title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-										onclick={() => (logExpanded[i] = !logExpanded[i])}
-										onkeydown={(e) => {
-											if (e.key === 'Enter' || e.key === ' ') {
-												e.preventDefault();
-												logExpanded[i] = !logExpanded[i];
-											}
-										}}
-									>
-									{#if msg.tools?.length}
-										{@const lastTool = msg.tools[(msg.tools).length - 1]}
-										<span class="tool-name">{lastTool.name}</span>
-										<span class="tool-arg">{toolTarget(lastTool.arguments)}</span>
-										{#if lastTool.unrun}
-											<span class="tool-unrun" title={lastTool.detail}>{t('chat.toolUnrun')}</span>
-										{:else if lastTool.ok === true}
-											<span class="tool-ok">✓</span>
-										{:else if lastTool.ok === false}
-											<span class="tool-fail" title={lastTool.detail}>✕</span>
-										{:else}
-											<span class="tool-run">…</span>
-										{/if}
-										<span class="tool-count">{msg.tools.length}</span>
-									{/if}
-									</div>
-									{#if logExpanded[i]}
-										<div class="tool-log">
-											{#each msg.tools as tool (tool)}
-												<div class="tool-line">
-													<span class="tool-name">{tool.name}</span>
-													<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-													{#if tool.unrun}
-														<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-													{:else if tool.ok === true}
-														<span class="tool-ok">✓</span>
-													{:else if tool.ok === false}
-														<span class="tool-fail" title={tool.detail}>✕</span>
-													{:else}
-														<span class="tool-run">…</span>
-													{/if}
-												</div>
-											{/each}
-										</div>
-									{/if}
-								{/if}
-							{/each}
+							{@render transcript(segsView.flat, `${chat.activeId}:${i}`)}
 							{#if segsView.tail !== null || msg.failed || images.length || citations.length}
 								<div class="body">
 									{#if segsView.tail !== null}
@@ -1018,11 +1332,7 @@ function newChat(): void {
 											{/each}
 										</div>
 									{/if}
-									{#if msg.failed}
-										<p class="failed">
-											{msg.failed === 'cancelled' ? t('chat.cancelled') : `${t('chat.failed')}: ${msg.failed}`}
-										</p>
-									{/if}
+									{@render failure(msg, i)}
 								</div>
 							{/if}
 						</div>
@@ -1055,54 +1365,7 @@ function newChat(): void {
 								</p>
 							{/if}
 							{#if msg.tools?.length}
-								{@const settled = msg.tools[msg.tools.length - 1]}
-								<!-- Settled turns keep the live-line look: one row with
-								     the last call and a count, full log on click. -->
-								<div
-									class="tool-live"
-									role="button"
-									tabindex="0"
-									title={logExpanded[i] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-									onclick={() => (logExpanded[i] = !logExpanded[i])}
-									onkeydown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											logExpanded[i] = !logExpanded[i];
-										}
-									}}
-								>
-									<span class="tool-name">{settled.name}</span>
-									<span class="tool-arg">{toolTarget(settled.arguments)}</span>
-									{#if settled.unrun}
-										<span class="tool-unrun" title={settled.detail}>{t('chat.toolUnrun')}</span>
-									{:else if settled.ok === true}
-										<span class="tool-ok">✓</span>
-									{:else if settled.ok === false}
-										<span class="tool-fail" title={settled.detail}>✕</span>
-									{:else}
-										<span class="tool-run">…</span>
-									{/if}
-									<span class="tool-count">{msg.tools.length}</span>
-								</div>
-								{#if logExpanded[i]}
-									<div class="tool-log">
-										{#each msg.tools as tool (tool)}
-											<div class="tool-line">
-												<span class="tool-name">{tool.name}</span>
-												<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-												{#if tool.unrun}
-													<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-												{:else if tool.ok === true}
-													<span class="tool-ok">✓</span>
-												{:else if tool.ok === false}
-													<span class="tool-fail" title={tool.detail}>✕</span>
-												{:else}
-													<span class="tool-run">…</span>
-												{/if}
-											</div>
-										{/each}
-									</div>
-								{/if}
+								{@render steps(msg.tools, `${chat.activeId}:${i}:all`)}
 							{/if}
 							{#if msg.role === 'assistant' || msg.compacted}
 								{@const html = renderMarkdown(msg.content)}
@@ -1131,11 +1394,7 @@ function newChat(): void {
 									{/each}
 								</div>
 							{/if}
-							{#if msg.failed}
-								<p class="failed">
-									{msg.failed === 'cancelled' ? t('chat.cancelled') : `${t('chat.failed')}: ${msg.failed}`}
-								</p>
-							{/if}
+							{@render failure(msg, i)}
 						</div>
 						{/if}
 					</div>
@@ -1153,7 +1412,6 @@ function newChat(): void {
 				{#if chat.activeStream !== null}
 					{@const stream = chat.activeStream}
 					<div class="msg assistant">
-						<div class="role"><Icon name={avatarName({ role: 'assistant', provider: stream.providerId })} size={18} /></div>
 						<div class="stream-col">
 							<!-- Auto-compaction runs as a real model turn; it must be
 							     visible while it streams. -->
@@ -1170,224 +1428,34 @@ function newChat(): void {
 								{#if stream.autoContinueSecs}
 									<p class="stopped-note">{t('chat.autoContinueNote')}</p>
 								{/if}
-								{#if stream.approval}
-									{@const approval = stream.approval}
-									{@const remaining = Math.max(
-										0,
-										approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
-									)}
-									<!-- Approval (Phase 1f / 3a): the turn is parked in
-									     Rust until one of these buttons answers. The command
-									     card shows the EXACT argv + cwd — what is approved is
-									     literally what runs; the write card (Phase 3a) shows
-									     the target path inside the workspace. -->
-									<div class="approval-card">
-										<p class="approval-title">
-											{t(
-												stream.approval.class === 'write'
-													? 'chat.approvalTitleWrite'
-													: 'chat.approvalTitle'
-											)}
-										</p>
-										{#if stream.approval.class === 'write'}
-											<div class="approval-argv">
-												<span class="approval-arg">{stream.approval.target}</span>
-											</div>
-										{:else}
-											<!-- One quoted line per argument: boundaries stay
-										     visible even when an argument contains spaces,
-										     so the card cannot read as a different command. -->
-											<div class="approval-argv">
-												{#each stream.approval.argv as arg}
-													<span class="approval-arg">"{arg}"</span>
-												{/each}
-											</div>
-										{/if}
-										<p class="approval-cwd">{stream.approval.cwd}</p>
-										<p class="approval-countdown">
-											{#if remaining > 0}
-												{t('chat.approvalCountdown').replace('{n}', String(remaining))}
-											{:else}
-												{t('chat.approvalTimedOut')}
-											{/if}
-										</p>
-										<div class="approval-actions">
-											<button
-												class="approval-run"
-												onclick={() => chat.resolveApproval('allow')}
-												>{t(
-													stream.approval.class === 'write'
-														? 'chat.approvalWrite'
-														: 'chat.approvalRun'
-												)}</button
-											>
-											<button onclick={() => chat.resolveApproval('always')}>
-												{t('chat.approvalAlways')}
-											</button>
-											<button
-												class="approval-deny"
-												onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
-											>
-										</div>
-									</div>
-								{/if}
-								{#if stream.question}
-									{@const question = stream.question}
-									{@const qRemaining = Math.max(
-										0,
-										question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
-									)}
-									<!-- Decision question (ask_user): the turn is parked in
-									     Rust until one of these answers; the options are
-									     buttons and "Other…" opens a free-text line. -->
-									<div class="question-card">
-										<div class="question-head">
-											<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
-											<span class="approval-countdown">
-												{#if qRemaining > 0}
-													{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
-												{:else}
-													{t('chat.questionTimedOut')}
-												{/if}
-											</span>
-										</div>
-										<p class="question-text">{question.question}</p>
-										<div class="question-options">
-											{#each question.options as option}
-												<!-- role=button div, NOT <button>: a flex
-												     <button> mis-measures wrapped flex children
-												     in the webview and the rows overlap
-												     (user report 2026-12-10) — same trap as
-												     the live tool line. -->
-												<div
-													class="question-option"
-													role="button"
-													tabindex="0"
-													onclick={() => chat.answerQuestion(option.label)}
-													onkeydown={(e) => {
-														if (e.key === 'Enter' || e.key === ' ') {
-															e.preventDefault();
-															chat.answerQuestion(option.label);
-														}
-													}}
-												>
-													<span class="question-radio" aria-hidden="true"></span>
-													<span class="question-option-body">
-														<span class="question-option-label">{option.label}</span>
-														{#if option.description}
-															<span class="question-option-desc">{option.description}</span>
-														{/if}
-													</span>
-												</div>
-											{/each}
-											{#if questionOther}
-												<div class="question-other">
-													<span class="question-radio" aria-hidden="true"></span>
-													<input
-														bind:value={questionText}
-														placeholder={t('chat.questionOtherPlaceholder')}
-														onkeydown={(e) => {
-															if (e.key === 'Enter') submitQuestionOther();
-														}}
-													/>
-													<button
-														onclick={submitQuestionOther}
-														disabled={questionText.trim() === ''}>{t('chat.questionSend')}</button
-													>
-												</div>
-											{:else}
-												<div
-													class="question-option question-other-row"
-													role="button"
-													tabindex="0"
-													onclick={() => (questionOther = true)}
-													onkeydown={(e) => {
-														if (e.key === 'Enter' || e.key === ' ') {
-															e.preventDefault();
-															questionOther = true;
-														}
-													}}
-												>
-													<span class="question-radio" aria-hidden="true"></span>
-													<span class="question-option-body">
-														<span class="question-option-label">{t('chat.questionOther')}</span>
-													</span>
-												</div>
-											{/if}
-										</div>
-										<p class="question-hint">{t('chat.questionHint')}</p>
-									</div>
-								{/if}
 								<!-- Transcript layout (user ask 2026-12-10/11): process
 								     lines AND narration sit OUTSIDE the bubble while
 								     they appear; the bubble is only the settled final
 								     report of the finished turn. -->
-								{#each stream.segments as seg, si}
-									{@const firstToolPos = stream.segments.findIndex((s) => s.kind === 'tool')}
-									{#if seg.kind === 'prose'}
-										<p class="seg-prose">
-											<span class="seg-at">{timeLabel(seg.at)}</span>
-											{@html renderMarkdown(seg.text)}
-										</p>
-									{:else if seg.kind === 'user'}
-										<div class="seg-user">
-											<span class="plain">{seg.text}</span>
-										</div>
-									{:else if si === firstToolPos}
-										<!-- The hide feature (user ask 2026-12-10): the running commands
-										     collapse to one human-readable line; the full log opens on
-										     click — outside the bubble, monospace like the command log. -->
-										<div
-											class="tool-live"
-											role="button"
-											tabindex="0"
-											title={liveToolOpen[stream.channel] ? t('chat.toolLogHide') : t('chat.toolLogShow')}
-											onclick={() => (liveToolOpen[stream.channel] = !liveToolOpen[stream.channel])}
-											onkeydown={(e) => {
-												if (e.key === 'Enter' || e.key === ' ') {
-													e.preventDefault();
-													liveToolOpen[stream.channel] = !liveToolOpen[stream.channel];
-												}
-											}}
-										>
-										{#if stream.tools?.length}
-											{@const lastTool = stream.tools[(stream.tools).length - 1]}
-											<span class="tool-name">{lastTool.name}</span>
-											<span class="tool-arg">{toolTarget(lastTool.arguments)}</span>
-											{#if lastTool.unrun}
-												<span class="tool-unrun" title={lastTool.detail}>{t('chat.toolUnrun')}</span>
-											{:else if lastTool.ok === true}
-												<span class="tool-ok">✓</span>
-											{:else if lastTool.ok === false}
-												<span class="tool-fail" title={lastTool.detail}>✕</span>
-											{:else}
-												<span class="tool-run">…</span>
-											{/if}
-											<span class="tool-count">{stream.tools.length}</span>
-										{/if}
-										</div>
-										{#if liveToolOpen[stream.channel]}
-											<div class="tool-log">
-												{#each stream.tools as tool (tool)}
-													<div class="tool-line">
-														<span class="tool-name">{tool.name}</span>
-														<span class="tool-arg">{toolTarget(tool.arguments)}</span>
-														{#if tool.unrun}
-															<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
-														{:else if tool.ok === true}
-															<span class="tool-ok">✓</span>
-														{:else if tool.ok === false}
-															<span class="tool-fail" title={tool.detail}>✕</span>
-														{:else}
-															<span class="tool-run">…</span>
-														{/if}
-													</div>
-												{/each}
-											</div>
-										{/if}
+								{@render transcript(
+									transcriptItems(stream.segments, stream.tools),
+									`${stream.conversationId}:${stream.assistantIndex}`
+								)}
+								{#if stream.draft}
+									{@const draft = stream.draft}
+									<button
+										class="draft-line"
+										title={t(draftOpen ? 'chat.draft.hide' : 'chat.draft.show')}
+										aria-expanded={draftOpen}
+										onclick={toggleDraft}
+										><span class="spin" aria-hidden="true"></span>
+										{draftLabel(draft.name, draft.text)} · {elapsedLabel(draft.startedAt)}
+										<span class="chevron" class:open={draftOpen} aria-hidden="true">›</span></button
+									>
+									{#if draftOpen}
+										<pre class="draft-view" bind:this={draftEl} onscroll={onDraftScroll}>{draft.name ===
+											null
+												? draft.text.slice(-20000)
+												: draftBody(draft.text)}</pre>
 									{/if}
-								{/each}
-								{#if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
+								{:else if !cardPending && !stream.autoContinueSecs && !stream.tools.some((tool) => tool.ok === undefined) && nowMs - stream.lastEventAt > SILENCE_SECS * 1000}
+									<p class="draft-wait">{t('chat.draft.wait')} … {elapsedLabel(stream.lastEventAt)}</p>
+								{:else if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
 									<p class="seg-prose"><span class="cursor">▍</span></p>
 								{/if}
 						</div>
@@ -1407,9 +1475,178 @@ function newChat(): void {
 				{/each}
 			</div>
 		{#if chat.activeStream !== null && !atBottom}
-			<button class="jump-latest" onclick={jumpToLatest} title={t('chat.jumpLatest')}>
+			<button
+				class="jump-latest"
+				style:bottom="{dockPad + 12}px"
+				onclick={jumpToLatest}
+				title={t('chat.jumpLatest')}
+			>
 				↓ {t('chat.jumpLatest')}
 			</button>
+		{/if}
+		<!-- Cards that wait for the user sit on top of the list's lower end,
+		     right above the composer: visible wherever the reader scrolled. The
+		     list gets the same room at its end, so nothing stays covered. -->
+		{#if chat.activeStream !== null && cardPending}
+			{@const stream = chat.activeStream}
+			<div class="pending-dock" bind:clientHeight={dockHeight}>
+					{#if stream.approval}
+						{@const approval = stream.approval}
+						{@const remaining = Math.max(
+							0,
+							approval.timeoutSecs - Math.floor((nowMs - approval.requestedAt) / 1000)
+						)}
+						<!-- Approval (Phase 1f / 3a): the turn is parked in
+						     Rust until one of these buttons answers. The command
+						     card shows the EXACT argv + cwd — what is approved is
+						     literally what runs; the write card (Phase 3a) shows
+						     the target path inside the workspace. -->
+						<div class="approval-card" bind:this={pendingCardEl}>
+							<p class="approval-title">
+								{t(
+									stream.approval.class === 'write'
+										? 'chat.approvalTitleWrite'
+										: 'chat.approvalTitle'
+								)}
+							</p>
+							{#if stream.approval.class === 'write'}
+								<div class="approval-argv">
+									<span class="approval-arg">{stream.approval.target}</span>
+								</div>
+							{:else}
+								<!-- One quoted line per argument: boundaries stay
+							     visible even when an argument contains spaces,
+							     so the card cannot read as a different command. -->
+								<div class="approval-argv">
+									{#each stream.approval.argv as arg}
+										<span class="approval-arg">"{arg}"</span>
+									{/each}
+								</div>
+							{/if}
+							<p class="approval-cwd">{stream.approval.cwd}</p>
+							<p class="approval-countdown">
+								{#if remaining > 0}
+									{t('chat.approvalCountdown').replace('{n}', String(remaining))}
+								{:else}
+									{t('chat.approvalTimedOut')}
+								{/if}
+							</p>
+							<div class="approval-actions">
+								<button
+									class="approval-run"
+									onclick={() => chat.resolveApproval('allow')}
+									>{t(
+										stream.approval.class === 'write'
+											? 'chat.approvalWrite'
+											: 'chat.approvalRun'
+									)}</button
+								>
+								{#if stream.approval.always}
+									<button onclick={() => chat.resolveApproval('always')}>
+										{t(
+											stream.approval.class === 'write'
+												? 'chat.approvalAlwaysWrite'
+												: stream.approval.forFolder
+													? 'chat.approvalAlwaysCommands'
+													: 'chat.approvalAlways'
+										)}
+									</button>
+								{/if}
+								<button
+									class="approval-deny"
+									onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
+								>
+							</div>
+						</div>
+					{/if}
+					{#if stream.question}
+						{@const question = stream.question}
+						{@const qRemaining = Math.max(
+							0,
+							question.timeoutSecs - Math.floor((nowMs - question.requestedAt) / 1000)
+						)}
+						<!-- Decision question (ask_user): the turn is parked in
+						     Rust until one of these answers; the options are
+						     buttons and "Other…" opens a free-text line. -->
+						<div class="question-card" bind:this={pendingCardEl}>
+							<div class="question-head">
+								<span class="question-title">{question.title ?? t('chat.questionTitle')}</span>
+								<span class="approval-countdown">
+									{#if qRemaining > 0}
+										{t('chat.approvalCountdown').replace('{n}', String(qRemaining))}
+									{:else}
+										{t('chat.questionTimedOut')}
+									{/if}
+								</span>
+							</div>
+							<p class="question-text">{question.question}</p>
+							<div class="question-options">
+								{#each question.options as option}
+									<!-- role=button div, NOT <button>: a flex
+									     <button> mis-measures wrapped flex children
+									     in the webview and the rows overlap
+									     (user report 2026-12-10) — same trap as
+									     the live tool line. -->
+									<div
+										class="question-option"
+										role="button"
+										tabindex="0"
+										onclick={() => chat.answerQuestion(option.label)}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												chat.answerQuestion(option.label);
+											}
+										}}
+									>
+										<span class="question-radio" aria-hidden="true"></span>
+										<span class="question-option-body">
+											<span class="question-option-label">{option.label}</span>
+											{#if option.description}
+												<span class="question-option-desc">{option.description}</span>
+											{/if}
+										</span>
+									</div>
+								{/each}
+								{#if questionOther}
+									<div class="question-other">
+										<span class="question-radio" aria-hidden="true"></span>
+										<input
+											bind:value={questionText}
+											placeholder={t('chat.questionOtherPlaceholder')}
+											onkeydown={(e) => {
+												if (e.key === 'Enter') submitQuestionOther();
+											}}
+										/>
+										<button
+											onclick={submitQuestionOther}
+											disabled={questionText.trim() === ''}>{t('chat.questionSend')}</button
+										>
+									</div>
+								{:else}
+									<div
+										class="question-option question-other-row"
+										role="button"
+										tabindex="0"
+										onclick={() => (questionOther = true)}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												questionOther = true;
+											}
+										}}
+									>
+										<span class="question-radio" aria-hidden="true"></span>
+										<span class="question-option-body">
+											<span class="question-option-label">{t('chat.questionOther')}</span>
+										</span>
+									</div>
+								{/if}
+							</div>
+							<p class="question-hint">{t('chat.questionHint')}</p>
+						</div>
+					{/if}
+			</div>
 		{/if}
 		</div>
 
@@ -1441,13 +1678,24 @@ function newChat(): void {
 			<div class="composer-input" bind:this={pickerWrap}>
 				<textarea
 					rows="2"
-					placeholder={t('chat.placeholder')}
+					placeholder={suggestion ?? t('chat.placeholderShort')}
+					class:suggested={suggestion !== null}
+					title={t('chat.placeholder')}
 					bind:value={input}
 					onkeydown={onKeydown}
 					onpaste={onPaste}
 					aria-label={t('chat.placeholder')}
 					bind:this={taEl}
 				></textarea>
+				{#if suggestion !== null}
+					<button
+						type="button"
+						class="accept"
+						title={t('chat.acceptSuggestion')}
+						aria-label={`${t('chat.acceptSuggestion')}: ${suggestion}`}
+						onclick={acceptSuggestion}>Tab</button
+					>
+				{/if}
 				{#if skillPopupOpen}
 					<div class="skill-picker" role="listbox" aria-label={t('chat.skillPicker')}>
 						{#if skillMatches.length === 0}
@@ -1482,168 +1730,186 @@ function newChat(): void {
 				<!-- Attachment inputs (Phase 1g): file picker and clipboard
 				     screenshot. The screenshot button stays enabled even without
 				     vision support — picking is harmless; sending is gated. -->
-				<button
-					type="button"
-					class="icon round bare"
-					onclick={() => void pickFiles()}
-					title={t('chat.attachFiles')}
-					aria-label={t('chat.attachFiles')}
-				>
-					<Icon name="file-plus" size={15} />
-				</button>
-				<button
-					type="button"
-					class="icon round bare"
-					onclick={() => void pickClipboardImage()}
-					title={t('chat.attachScreenshot')}
-					aria-label={t('chat.attachScreenshot')}
-				>
-					<Icon name="image" size={15} />
-				</button>
-				<!-- Rules chip: which scopes feed the system section. The menu
-				     holds the only per-scope controls — rules are always loaded
-				     and stay out of Settings. Toggling a scope flips
-				     `rules.enabled`, which re-runs the refresh $effect above,
-				     so no manual refresh is needed here. -->
-				{#if chat.activeProvider}
-					<div class="rules-wrap" bind:this={rulesWrap}>
-						<button
-							class="rules-chip"
-							class:warn={rules.anyTruncated || rules.reportFailed || rules.failedScopes.length > 0}
-							onclick={() => (showRulesMenu = !showRulesMenu)}
-							title={rules.reportFailed
-								? t('chat.rules.stale')
-								: rules.failedScopes.length > 0
-									? t('chat.rules.scopeError')
-									: t('chat.rules.title')}
-						>
-							{t('chat.rules')}
-							{#if rules.activeScopes.length}
-								: {rules.activeScopes.map((s) => t(`chat.rules.scope.${s.scope}`)).join(' · ')}
+				<div class="rules-wrap" bind:this={attachWrap}>
+					<button
+						type="button"
+						class="rules-chip plus"
+						onclick={() => (showAttachMenu = !showAttachMenu)}
+						title={t('chat.attach')}
+						aria-label={t('chat.attach')}
+						aria-expanded={showAttachMenu}>+</button
+					>
+					{#if showAttachMenu}
+						<div class="rules-menu tight" role="menu">
+							<button
+								type="button"
+								class="menu-item"
+								onclick={() => {
+									showAttachMenu = false;
+									void pickFiles();
+								}}>{t('chat.attachFiles')}</button
+							>
+							<button
+								type="button"
+								class="menu-item"
+								onclick={() => {
+									showAttachMenu = false;
+									void pickClipboardImage();
+								}}>{t('chat.attachScreenshot')}</button
+							>
+						</div>
+					{/if}
+				</div>
+				<!-- What the model may do in this chat; the title names what is on. -->
+				<div class="rules-wrap" bind:this={rightsWrap}>
+					<button
+						class="rules-chip"
+						class:warn={(settings.commandTools && chat.autoApproveOn) || rulesTrouble}
+						title={rightsOn.join(' · ')}
+						onclick={() => (showRightsMenu = !showRightsMenu)}
+					>
+						{t('chat.rights')} <span class="caret" aria-hidden="true">▾</span>
+					</button>
+					{#if showRightsMenu}
+						<div class="rules-menu" role="menu">
+						<!-- Web tools (Phase 1d): per-conversation toggle, default on.
+						     Hidden when the global Settings opt-out is active — the
+						     conversation toggle can only narrow, never re-enable. -->
+						{#if settings.webTools}
+							<label class="rules-toggle" title={t('chat.webToolsHint')}>
+								<input
+									type="checkbox"
+									checked={chat.webToolsOn}
+									onchange={(e) => chat.setWebTools(e.currentTarget.checked)}
+								/>
+								{t('chat.webTools')}
+							</label>
+						{/if}
+						<!-- Folder write grant: set by the write card's "always" or here. -->
+						{#if chat.activeWorkspace}
+							<label
+								class="rules-toggle"
+								title={t('chat.writeAccessHint').replace('{dir}', chat.activeWorkspace)}
+							>
+								<input
+									type="checkbox"
+									checked={chat.writeAccess}
+									onchange={async (e) => {
+										const box = e.currentTarget;
+										await chat.setWriteAccess(box.checked);
+										box.checked = chat.writeAccess;
+									}}
+								/>
+								{t('chat.writeAccess')}
+							</label>
+						{/if}
+						<!-- Command tools (Phase 1f): per-conversation toggle, default on.
+						     The global Settings opt-out still wins; every command waits
+						     for the approval card regardless of this toggle. Shown with
+						     OR without a workspace (cwd falls back to the home dir). -->
+						{#if settings.commandTools}
+							<label class="rules-toggle" title={t('chat.commandToolsHint')}>
+								<input
+									type="checkbox"
+									checked={chat.execToolsOn}
+									onchange={(e) => chat.setExecTools(e.currentTarget.checked)}
+								/>
+								{t('chat.commandTools')}
+							</label>
+							{#if chat.activeWorkspace}
+								<label
+									class="rules-toggle"
+									title={t('chat.commandAccessHint').replace('{dir}', chat.activeWorkspace)}
+								>
+									<input
+										type="checkbox"
+										checked={chat.commandAccess}
+										onchange={async (e) => {
+											const box = e.currentTarget;
+											await chat.setCommandAccess(box.checked);
+											box.checked = chat.commandAccess;
+										}}
+									/>
+									{t('chat.commandAccess')}
+								</label>
 							{/if}
-							{#if rules.anyTruncated || rules.failedScopes.length > 0}⚠{/if}
-						</button>
-						{#if showRulesMenu}
-							<div class="rules-menu" role="menu">
-								{#each RULE_SCOPES as scope (scope)}
-									{@const scopeError = rules.errorFor(scope)}
-									<label class="rules-toggle">
-										<input
-											type="checkbox"
-											checked={rules.enabled[scope]}
-											onchange={(e) => rules.setScope(scope, e.currentTarget.checked)}
-										/>
-										<span>{t(`chat.rules.scope.${scope}`)}</span>
-									</label>
-									{#if scopeError}
-										<!-- A failed source must be visible: the scope is
-										     enabled but contributes nothing; silently skipping
-										     would hide a broken rules file. -->
-										<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
-									{/if}
-								{/each}
-								{#if rules.anyTruncated}
-									<p class="rules-warn">⚠ {t('chat.rules.truncated')}</p>
+							<!-- Approval mode: per-conversation opt-in that skips the
+							     command and write approval cards. Only meaningful with
+							     command tools on, so it hides with them. -->
+							<label class="rules-toggle" title={t('chat.autoApproveHint')}>
+								<input
+									type="checkbox"
+									checked={chat.autoApproveOn}
+									onchange={(e) => chat.setAutoApprove(e.currentTarget.checked)}
+								/>
+								{t('chat.autoApprove')}
+							</label>
+						{/if}
+						<!-- Which rules feed the system section. Toggling a scope flips
+						     `rules.enabled`, which re-runs the refresh $effect above. -->
+						{#if chat.activeProvider}
+							<p class="menu-head">{t('chat.rules')}</p>
+							{#if rules.reportFailed}
+								<p class="rules-warn">⚠ {t('chat.rules.stale')}</p>
+							{/if}
+							{#each RULE_SCOPES as scope (scope)}
+								{@const scopeError = rules.errorFor(scope)}
+								<label class="rules-toggle">
+									<input
+										type="checkbox"
+										checked={rules.enabled[scope]}
+										onchange={(e) => rules.setScope(scope, e.currentTarget.checked)}
+									/>
+									<span>{t(`chat.rules.scope.${scope}`)}</span>
+								</label>
+								{#if scopeError}
+									<!-- A failed source must be visible: the scope is
+									     enabled but contributes nothing; silently skipping
+									     would hide a broken rules file. -->
+									<p class="rules-warn">⚠ {t('chat.rules.scopeError')}: {scopeError}</p>
 								{/if}
-								<div class="rules-actions">
-									<button onclick={() => void openGlobalRules()}>{t('chat.rules.openGlobal')}</button>
-									{#if rules.enabled.global || rules.enabled.project || rules.enabled.provider}
-										<button onclick={() => rules.disableAll()}>{t('chat.rules.disableAll')}</button>
-									{:else}
-										<button onclick={() => rules.enableAll()}>{t('chat.rules.enableAll')}</button>
-									{/if}
-								</div>
+							{/each}
+							{#if rules.anyTruncated}
+								<p class="rules-warn">⚠ {t('chat.rules.truncated')}</p>
+							{/if}
+							<div class="rules-actions">
+								<button onclick={() => void openGlobalRules()}>{t('chat.rules.openGlobal')}</button>
+								{#if rules.enabled.global || rules.enabled.project || rules.enabled.provider}
+									<button onclick={() => rules.disableAll()}>{t('chat.rules.disableAll')}</button>
+								{:else}
+									<button onclick={() => rules.enableAll()}>{t('chat.rules.enableAll')}</button>
+								{/if}
 							</div>
 						{/if}
-					</div>
-				{/if}
-				<!-- Provider picker, styled as part of the bar. -->
+						</div>
+					{/if}
+				</div>
 				{#if chat.providers.length}
 					<span class="select-wrap status-select">
 						<select
-							aria-label={t('chat.provider')}
-							value={chat.activeProvider?.id ?? ''}
-							onchange={(e) => {
-								const v = (e.currentTarget as HTMLSelectElement).value;
-								if (v) chat.setActiveProvider(v);
-							}}
+							aria-label={t('chat.model')}
+							value={JSON.stringify([chat.activeProvider?.id ?? '', chat.activeModel ?? ''])}
+							onchange={(e) => pickModel(e.currentTarget.value)}
 						>
-							{#each chat.providers as p (p.id)}
-								<option value={p.id}>{p.name}</option>
+							{#each modelChoices as p (p.id)}
+								<optgroup label={p.name}>
+									{#each p.models as m (m)}
+										<option value={JSON.stringify([p.id, m])}>{m || p.name}</option>
+									{/each}
+								</optgroup>
 							{/each}
 						</select>
 					</span>
-					<!-- Model switch for providers that serve several; hidden while
-					     the provider offers only its one model. -->
-					{#if chat.activeProvider}
-						<span class="select-wrap status-select">
-							<select
-								aria-label={t('chat.model')}
-								value={chat.activeModel ?? ''}
-								onchange={(e) => {
-									const v = (e.currentTarget as HTMLSelectElement).value;
-									if (v) chat.setActiveModel(v);
-								}}
-							>
-								{#each providerModelsList(chat.activeProvider) as m (m)}
-									<option value={m}>{m}</option>
-								{/each}
-							</select>
-						</span>
-					{/if}
-				{/if}
-				<!-- Auto-compaction opt-out: chat state, not app settings — same
-				     reason rules are not in Settings. The threshold warnings
-				     stay in the status strip, next to the numbers they describe.
-				     Shown from the first open: with no conversation yet the
-				     toggle sets the default new chats seed from (store). -->
-				<label class="auto-compact" title={t('chat.status.autoCompactHint')}>
-					<input
-						type="checkbox"
-						checked={chat.autoCompactOn}
-						onchange={(e) => chat.setAutoCompact(e.currentTarget.checked)}
-					/>
-					{t('chat.status.autoCompact')}
-				</label>
-				<!-- Web tools (Phase 1d): per-conversation toggle, default on.
-				     Hidden when the global Settings opt-out is active — the
-				     conversation toggle can only narrow, never re-enable. -->
-				{#if settings.webTools}
-					<label class="auto-compact" title={t('chat.webToolsHint')}>
-						<input
-							type="checkbox"
-							checked={chat.webToolsOn}
-							onchange={(e) => chat.setWebTools(e.currentTarget.checked)}
-						/>
-						{t('chat.webTools')}
-					</label>
-				{/if}
-				<!-- Command tools (Phase 1f): per-conversation toggle, default on.
-				     The global Settings opt-out still wins; every command waits
-				     for the approval card regardless of this toggle. Shown with
-				     OR without a workspace (cwd falls back to the home dir). -->
-				{#if settings.commandTools}
-					<label class="auto-compact" title={t('chat.commandToolsHint')}>
-						<input
-							type="checkbox"
-							checked={chat.execToolsOn}
-							onchange={(e) => chat.setExecTools(e.currentTarget.checked)}
-						/>
-						{t('chat.commandTools')}
-					</label>
-					<!-- Approval mode: per-conversation opt-in that skips the
-					     command and write approval cards. Only meaningful with
-					     command tools on, so it hides with them. -->
-					<label class="auto-compact" title={t('chat.autoApproveHint')}>
-						<input
-							type="checkbox"
-							checked={chat.autoApproveOn}
-							onchange={(e) => chat.setAutoApprove(e.currentTarget.checked)}
-						/>
-						{t('chat.autoApprove')}
-					</label>
 				{/if}
 				<span class="spacer"></span>
+				{#if chat.activeProvider}
+					<span class="context" class:compact={contextWarning !== null} title={contextTitle}>
+						{#if contextWarning}⚠{/if}
+						{contextPercent === null
+							? t('chat.status.windowUnknown')
+							: t('chat.context').replace('{n}', String(contextPercent))}
+					</span>
+				{/if}
 				{#if chat.queuedCount > 0}
 					<!-- Messages sent while a turn runs: they go out in order once
 					     it ends (Stop discards them). -->
@@ -1653,103 +1919,63 @@ function newChat(): void {
 				{/if}
 				<!-- Stop covers BOTH send phases (busy = the pre-stream claim plus
 				     the running stream): a hung status IPC would otherwise leave
-				     the composer with no cancel affordance. Send stays visible
-				     while busy: those sends queue and flush at turn end. -->
+				     the composer with no cancel affordance. Text typed while
+				     busy brings Send back: it queues and flushes at turn end. -->
 				{#if chat.busy}
 					<button
-						class="danger icon round"
+						class="icon round solid"
 						onclick={() => void chat.stop()}
 						title={t('chat.stop')}
 						aria-label={t('chat.stop')}
 					>
-						<Icon name="stop" size={13} />
+						<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+							<rect x="2" y="2" width="20" height="20" rx="4" fill="currentColor" />
+						</svg>
 					</button>
 				{/if}
-				<!-- Icon-only send (the Strato set has a send glyph); the label
-				     stays for screen readers and the tooltip. -->
-				<button
-					class="icon round bare"
-					onclick={send}
-					disabled={!input.trim() && pending.length === 0}
-					title={chat.busy ? t('chat.queueSend') : t('chat.send')}
-					aria-label={t('chat.send')}
-				>
-					<Icon name="send" size={16} />
-				</button>
+				{#if !chat.busy || input.trim() || pending.length > 0}
+					<button
+						class="icon round solid"
+						onclick={send}
+						disabled={!input.trim() && pending.length === 0}
+						title={chat.busy ? t('chat.queueSend') : t('chat.send')}
+						aria-label={t('chat.send')}
+					>
+						<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+							<path
+								d="M12 19V5M6 11l6-6 6 6"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2.2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						</svg>
+					</button>
+				{/if}
 			</div>
 		</footer>
 
-		<!-- Status strip below the chat: model,
-		     slots + governor cap, context estimate / compaction hint. -->
+		<!-- Below the box: running agents and errors, in a row of fixed height. -->
 		<div class="status">
-			<!-- Model identification lives in the provider/model dropdowns
-			     below; the model select lists the active provider's models, local
-			     ones included. -->
-			{#if chat.status}
-				<span>
-					{t('chat.status.slots')}: {chat.status.inflight}
-					{#if chat.status.slots_total !== null}
-						/ {chat.status.slots_total}
-					{/if}
-				</span>
-				{#if chat.status.governor_cap !== null}
-					<span>{t('chat.status.governor')}: {chat.status.governor_cap}</span>
-				{/if}
-			{/if}
-			<span>
-				{t('chat.status.tokens')}: {chat.estimatedTokens.toLocaleString()}
-				<!-- Window + percentage next to the estimate: the point of
-				     context awareness is seeing the fill level BEFORE the
-				     provider starts refusing. Null window = nothing reliable known;
-				     no guess is shown. -->
-				{#if chat.contextWindow !== null}
-					/ {chat.contextWindow.toLocaleString()}
-					({Math.round((chat.estimatedTokens / chat.contextWindow) * 100)}%)
-				{:else if chat.activeProvider}
-					<!-- Unknown window must be visible: without one there is no
-					     auto-compaction at all. Set an override on the provider
-					     record or probe the server. -->
-					<span class="compact" title={t('chat.status.windowUnknownHint')}>
-						⚠ {t('chat.status.windowUnknown')}
-					</span>
-				{/if}
-				{#if chat.active?.usage}
-					({t('chat.usage')}: {chat.active.usage.input_tokens ?? '?'}↓ / {chat.active.usage.output_tokens ?? '?'}↑)
-				{/if}
-			</span>
-			<!-- Threshold warnings stay in the strip, next to the numbers they
-			     describe — the toggle itself sits in the composer bar. -->
-			{#if chat.active}
-				{#if chat.compactThresholdReached}
-					<!-- Auto-compaction off: the threshold warning stands (it
-					     explains what the toggle would do). Auto on: only
-					     promise the compaction when it will actually run —
-					     the re-fire guard can suppress it. -->
-					{#if chat.active.autoCompact === false}
-						<span class="compact">⚠ {t('chat.status.compact')}</span>
-					{:else if chat.compactPending}
-						<span class="compact">⚠ {t('chat.status.compactAuto')}</span>
-					{/if}
-				{/if}
-			{/if}
 			<!-- Follow-view entry (Phase 3b): live agent tasks; waiting
 			     beats running in the label. Click opens the detail tree. -->
-			{#if agents.live.length > 0}
+			{#if otherAgents.length > 0}
 				<button
 					class="agent-segment"
 					class:waiting={agents.waiting.length > 0}
-					title={t('agents.openHint')}
-					onclick={() => (ui.mainView = 'core.agents')}
+					title={t(cardPending ? 'agents.jumpHint' : 'agents.openHint')}
+					onclick={openAgentStatus}
 				>
 					{#if agents.waiting.length > 0}
 						{agents.waiting.length} {t('agents.waiting')}
 					{:else}
-						{agents.live.length} {t('agents.running')} — {agents.live[0].label}
+						{otherAgents.length} {t('agents.running')} — {otherAgents[0].label}
 					{/if}
 				</button>
 			{/if}
 			<span class="spacer"></span>
-			{#if chat.error}<span class="error">{chat.error}</span>{/if}
+			{#if chat.error}<span class="error" title={chat.error}>{chat.error}</span>{/if}
 		</div>
 	{/if}
 </div>
@@ -1766,14 +1992,17 @@ function newChat(): void {
 		min-height: 0;
 		/* Anchors the checkpoints popover. */
 		position: relative;
+		/* Transcript, cards and composer share one centered column. */
+		--column: max(24px, calc((100% - 860px) / 2));
 	}
 	.bar {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 8px 12px;
+		gap: 4px;
+		height: 46px;
+		flex: none;
+		padding: 0 14px;
 		border-bottom: 1px solid var(--border);
-		background: var(--bg-panel);
 	}
 	/* The conversation <select>'s label rule died with the select: the chat
 	   tab bar (4b) replaced it and carries its own labels. */
@@ -1898,15 +2127,18 @@ function newChat(): void {
 		padding: 0;
 		flex-shrink: 0;
 	}
-	/* Ghost icon button: the glyph alone, no box. Accent tint keeps it reading
-	   as the action; a hover tint marks the hit area. */
-	button.bare {
-		background: transparent;
-		border-color: transparent;
-		color: var(--accent);
+	button.solid {
+		width: 34px;
+		height: 34px;
+		border: none;
+		background: var(--fg);
+		color: var(--bg-main);
 	}
-	button.bare:hover:not(:disabled) {
-		background: var(--bg-hover);
+	button.solid:hover:not(:disabled) {
+		background: color-mix(in srgb, var(--fg) 80%, var(--bg-main));
+	}
+	button.solid:disabled {
+		opacity: 0.25;
 	}
 	.spacer {
 		flex: 1;
@@ -1926,10 +2158,10 @@ function newChat(): void {
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 12px max(12px, 2.5%);
+		padding: 32px var(--column) 28px;
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 16px;
 		min-height: 0;
 	}
 	.jump-latest {
@@ -1949,60 +2181,110 @@ function newChat(): void {
 		border-color: var(--accent);
 	}
 	.msg {
-		display: flex;
-		gap: 8px;
-		max-width: 85%;
+		flex: none;
+		min-width: 0;
+	}
+	.msg .body > .tool-live {
+		margin-bottom: 14px;
 	}
 	.msg.user {
 		align-self: flex-end;
-		flex-direction: row-reverse;
+		max-width: 75%;
+		margin: 12px 0 8px;
 	}
 	.msg .role {
-		font-size: 16px;
-		line-height: 1.4;
 		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 2px;
+		gap: 8px;
+		margin-bottom: 4px;
 	}
 	.msg .role .who {
-		font-size: 9px;
-		line-height: 1.2;
+		font-size: 11px;
 		color: var(--fg-muted);
-		max-width: 72px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.msg .body {
-		background: var(--bg-panel);
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		padding: 8px 12px;
-		font-size: 13px;
-		line-height: 1.5;
+		font-size: 15px;
+		line-height: 1.65;
 		overflow-wrap: anywhere;
 		min-width: 0;
 	}
 	.msg.user .body {
-		background: var(--accent-soft, var(--bg-hover));
+		border-radius: 18px;
+		padding: 10px 16px;
+		background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel));
 	}
 	.plain {
 		white-space: pre-wrap;
 	}
+	.body :global(> :first-child) {
+		margin-top: 0 !important;
+	}
+	.body :global(> :last-child) {
+		margin-bottom: 0 !important;
+	}
+	.body :global(:is(p, ul, ol, pre, blockquote, table)),
+	.seg-prose :global(:is(p, ul, ol, pre, blockquote, table)) {
+		margin: 0 0 14px;
+	}
+	.body :global(:is(ul, ol)),
+	.seg-prose :global(:is(ul, ol)) {
+		padding-left: 24px;
+	}
+	.body :global(li),
+	.seg-prose :global(li) {
+		margin: 3px 0;
+	}
+	.body :global(:is(h1, h2, h3, h4)),
+	.seg-prose :global(:is(h1, h2, h3, h4)) {
+		margin: 22px 0 8px;
+		font-size: 16px;
+		font-weight: 600;
+		line-height: 1.4;
+	}
+	.body :global(:is(h1, h2)),
+	.seg-prose :global(:is(h1, h2)) {
+		font-size: 17px;
+	}
+	.body :global(hr),
+	.seg-prose :global(hr) {
+		height: 1px;
+		margin: 20px 0;
+		border: none;
+		background: var(--border);
+	}
+	.body :global(blockquote),
+	.seg-prose :global(blockquote) {
+		padding-left: 14px;
+		border-left: 3px solid var(--border);
+		color: var(--fg-muted);
+	}
+	.body :global(table),
+	.seg-prose :global(table) {
+		border-collapse: collapse;
+		font-size: 14px;
+	}
+	.body :global(:is(th, td)),
+	.seg-prose :global(:is(th, td)) {
+		padding: 6px 12px 6px 0;
+		border-bottom: 1px solid var(--border);
+		text-align: left;
+	}
 	.body :global(pre),
 	.seg-prose :global(pre) {
-		background: var(--bg-main);
-		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 8px;
+		background: var(--bg-panel);
+		border-radius: 10px;
+		padding: 12px 16px;
 		overflow-x: auto;
-		font-size: 12px;
 	}
 	.body :global(code),
 	.seg-prose :global(code) {
-		font-family: monospace;
-		font-size: 12px;
+		font-family: Consolas, monospace;
+		font-size: 13px;
+	}
+	.body :global(:not(pre) > code),
+	.seg-prose :global(:not(pre) > code) {
+		padding: 1px 5px;
+		border-radius: 5px;
+		background: var(--bg-panel);
 	}
 	.thumbs {
 		display: flex;
@@ -2040,11 +2322,11 @@ function newChat(): void {
 	.tool-log {
 		display: flex;
 		flex-direction: column;
-		gap: 3px;
-		margin: 2px 0 6px;
-		font-family: monospace;
-		font-size: 11px;
-		color: var(--fg-muted);
+		margin-top: -8px;
+		padding: 6px 0;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		font-size: 13px;
 	}
 	/* Live tool column (user ask 2026-12-10): the plain-text live line sits
 	   OUTSIDE the bubble; .stream-col keeps line, expanded log and bubble in
@@ -2052,24 +2334,57 @@ function newChat(): void {
 	.stream-col {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 16px;
 		min-width: 0;
-		flex: 1;
 	}
 	.tool-live {
 		display: flex;
-		gap: 6px;
-		align-items: baseline;
-		font-family: monospace;
-		font-size: 11px;
+		gap: 8px;
+		align-items: center;
+		align-self: flex-start;
+		max-width: 100%;
+		font-size: 14px;
 		color: var(--fg-muted);
 		cursor: pointer;
 	}
 	.tool-live:hover {
 		color: var(--fg);
 	}
-	.tool-count {
-		opacity: 0.7;
+	/* Live status line: what the model is producing before it is visible. */
+	.draft-line,
+	.draft-wait {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: auto;
+		margin: 0;
+		padding: 0;
+		border: none;
+		background: none;
+		font: inherit;
+		font-size: 14px;
+		font-variant-numeric: tabular-nums;
+		text-align: left;
+		color: var(--fg-muted);
+	}
+	.draft-line {
+		cursor: pointer;
+	}
+	.draft-line:hover {
+		color: var(--fg);
+	}
+	.draft-view {
+		max-height: 260px;
+		margin: 2px 0 6px;
+		padding: 8px;
+		overflow: auto;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--bg-main);
+		font-family: monospace;
+		font-size: 11px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 	/* Decision question card (ask_user): options as buttons, "Other…" opens
 	   a free-text line; the countdown reuses the approval card's. */
@@ -2180,56 +2495,132 @@ function newChat(): void {
 	}
 	.tool-line {
 		display: flex;
-		gap: 6px;
+		gap: 12px;
 		align-items: baseline;
+		padding: 4px 14px;
 	}
 	/* Live bubble segments: prose blocks get air between them so a running
 	   turn reads in order instead of as one paragraph. */
 	.seg-prose {
-		margin: 0 0 0.7em;
+		margin: 0;
+	}
+	.seg-prose :global(> :first-child) {
+		margin-top: 0 !important;
+	}
+	.seg-prose :global(> :last-child) {
+		margin-bottom: 0 !important;
+	}
+	.seg-qa {
+		padding: 10px 16px;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		font-size: 15px;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
+	}
+	.seg-qa p {
+		margin: 0;
+		white-space: pre-wrap;
+	}
+	.qa-question {
+		font-size: 14px;
+		color: var(--fg-muted);
+	}
+	.qa-answer {
+		font-weight: 600;
+	}
+	.tool-log.open .tool-name {
+		width: 86px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--fg-muted);
+	}
+	.chevron {
+		flex: none;
+		transition: transform 0.15s;
+	}
+	.chevron.open {
+		transform: rotate(90deg);
+	}
+	.spin {
+		display: inline-block;
+		flex: none;
+		width: 13px;
+		height: 13px;
+		border: 2px solid var(--border);
+		border-top-color: var(--accent);
+		border-radius: 50%;
+		animation: spin 1s linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(1turn);
+		}
+	}
+	.tool-log.open .tool-arg {
+		flex: 1;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.tool-detail {
+		padding: 0 14px 4px 112px;
+		font-size: 12px;
+		color: var(--fg-muted);
+		overflow-wrap: anywhere;
+	}
+	.resume {
+		margin: 0;
+	}
+	.pending-dock {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 6px;
+		z-index: 5;
+		max-height: 75%;
+		overflow-y: auto;
+		margin-inline: var(--column);
+		border-radius: 12px;
+		background: var(--bg-panel);
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	}
+	.pending-dock > :global(div) {
+		margin: 0;
 	}
 	/* Flat feedback lines carry the bubble's typography (user report
 	   2026-12-11): outside the bubble they would fall back to the 16 px
 	   default and read as a different, default font. */
 	.seg-prose,
 	.seg-user {
-		font-size: 13px;
-		line-height: 1.5;
+		font-size: 15px;
+		line-height: 1.65;
 		overflow-wrap: anywhere;
-	}
-	.seg-prose:last-of-type {
-		margin-bottom: 0;
-	}
-	/* Right-aligned arrival time of a prose block in the flat transcript —
-	   one time per paragraph, not per tool row (the reference look). */
-	.seg-at {
-		float: right;
-		opacity: 0.65;
-		font-variant-numeric: tabular-nums;
-		font-size: 11px;
-		margin-left: 8px;
 	}
 	/* Mid-turn user lines: flat transcript lines, not bubbles. */
 	.seg-user {
-		display: flex;
-		gap: 6px;
-		align-items: baseline;
-		font-size: 12px;
-		color: var(--fg-muted);
+		align-self: flex-end;
+		max-width: 75%;
+		padding: 10px 16px;
+		border-radius: 18px;
+		background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel));
 	}
 	.seg-user .plain {
 		color: var(--fg);
 	}
 	.queued-line {
-		margin: 2px 0;
+		margin: 0;
 	}
 	.tool-name {
-		color: var(--fg);
+		flex: none;
 	}
 	.tool-arg {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		font-family: Consolas, monospace;
+		font-size: 13px;
+		color: var(--fg);
 	}
 	.tool-ok {
 		color: var(--fg-success);
@@ -2314,9 +2705,22 @@ function newChat(): void {
 		color: var(--fg-error);
 	}
 	.failed {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin: 12px 0 0;
+		font-size: 13px;
 		color: var(--fg-error);
-		font-size: 12px;
-		margin: 6px 0 0;
+	}
+	.failed.muted {
+		color: var(--fg-muted);
+	}
+	.failed::before,
+	.failed::after {
+		content: '';
+		flex: 1 0 24px;
+		height: 1px;
+		background: var(--border);
 	}
 	.cursor {
 		animation: blink 1s step-start infinite;
@@ -2341,16 +2745,14 @@ function newChat(): void {
 	   end. No divider to the flow above — the border is the only edge. Same
 	   centered column inset as messages and status. */
 	.composer {
+		flex: none;
 		display: flex;
 		flex-direction: column;
-		border: 1px solid var(--border);
-		border-radius: 12px;
+		margin-inline: var(--column);
+		border: 1px solid color-mix(in srgb, var(--border) 85%, var(--fg));
+		border-radius: 18px;
 		background: var(--bg-main);
-		/* The input box is narrower than the flow (80% vs the conversation's
-		   95%) — a centered reading column for typing, wide as the transcript
-		   around it. */
-		margin-inline: max(12px, 10%);
-		margin-bottom: 2px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
 	}
 	/* Anchors the /name picker above the input box. */
 	.composer-input {
@@ -2464,6 +2866,17 @@ function newChat(): void {
 		color: var(--fg-muted);
 		padding: 6px 8px;
 	}
+	.accept {
+		position: absolute;
+		top: 14px;
+		right: 14px;
+		height: 22px;
+		padding: 0 7px;
+		border-radius: 5px;
+		background: transparent;
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
 	.composer textarea {
 		width: 100%;
 		resize: none;
@@ -2471,21 +2884,24 @@ function newChat(): void {
 		color: var(--fg);
 		border: none;
 		outline: none;
-		padding: 10px 12px 4px;
-		font-size: 13px;
+		padding: 14px 18px 4px;
+		font-size: 15px;
 		font-family: inherit;
 		/* Fixed line box so the auto-grow maths (10-line cap) is exact, and
 		   scrolling once the cap is reached. */
 		line-height: 1.5;
 		overflow-y: auto;
-		min-height: 53px;
+		min-height: 63px;
+	}
+	.composer textarea.suggested {
+		padding-right: 64px;
 	}
 	.composer-bar {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 4px;
 		flex-wrap: wrap;
-		padding: 2px 10px 9px;
+		padding: 2px 10px 10px;
 	}
 	.queued-badge {
 		font-size: 11px;
@@ -2497,30 +2913,26 @@ function newChat(): void {
 	/* Follow-view entry chip (Phase 3b): inline pill inside the strip; the
 	   waiting state borrows the approval card's amber. */
 	.agent-segment {
-		padding: 1px 8px;
-		border: 1px solid var(--accent, #6c93ff);
-		border-radius: 999px;
-		background: transparent;
+		height: auto;
+		padding: 0;
+		border: none;
+		background: none;
 		color: inherit;
 		font: inherit;
-		font-size: 11px;
 		cursor: pointer;
 	}
 	.agent-segment.waiting {
-		border-color: #e8b34b;
-		color: #e8b34b;
+		color: var(--fg-warning);
 	}
 	.status {
+		flex: none;
 		display: flex;
 		gap: 14px;
 		align-items: center;
-		/* Telemetry row under the composer box: no panel background anymore
-		   (the box is the visual anchor), aligned to the composer's column. */
-		padding: 0 0 6px;
-		margin-inline: max(12px, 10%);
-		font-size: 11px;
+		height: 26px;
+		margin-inline: var(--column);
+		font-size: 12px;
 		color: var(--fg-muted);
-		flex-wrap: wrap;
 	}
 	/* Provider picker reads as part of the strip, not a form control: strip
 	   font size and muted color, border only appears on hover/focus. */
@@ -2540,18 +2952,17 @@ function newChat(): void {
 		display: flex;
 		align-items: center;
 		min-width: 0;
-		max-width: 190px;
-		border: 1px solid var(--border);
+		max-width: 220px;
 		border-radius: 8px;
-		background: var(--bg-panel);
 		flex-shrink: 1;
 	}
 	.chat-tab.active {
-		border-color: var(--accent);
+		background: var(--bg-panel);
 	}
 	.tab-label {
-		padding: 4px 8px;
-		font-size: 12px;
+		padding: 6px 10px;
+		font-size: 13px;
+		color: var(--fg-muted);
 		cursor: pointer;
 		min-width: 0;
 		overflow: hidden;
@@ -2559,7 +2970,8 @@ function newChat(): void {
 		white-space: nowrap;
 	}
 	.chat-tab.active .tab-label {
-		color: var(--accent);
+		color: var(--fg);
+		font-weight: 600;
 	}
 	.tab-close {
 		border: none;
@@ -2592,61 +3004,46 @@ function newChat(): void {
 		margin-left: 7px;
 		flex-shrink: 0;
 	}
+	/* As wide as the chosen model, its arrow right behind it. */
 	.status-select select {
-		height: 18px;
-		padding: 0 16px 0 4px;
-		font-size: 11px;
+		field-sizing: content;
+		max-width: 280px;
+		height: 32px;
+		padding: 0 22px 0 10px;
+		border: none;
+		border-radius: 8px;
 		background: transparent;
-		border-color: transparent;
+		font-size: 13px;
 		color: var(--fg-muted);
-		max-width: 240px;
 		text-overflow: ellipsis;
+		cursor: pointer;
 	}
 	.status-select::after {
-		right: 5px;
+		right: 9px;
+		border-width: 4px 3.5px 0;
 	}
-	.status-select:hover select,
-	.status-select select:focus-visible {
-		border-color: var(--border);
-		background: var(--bg-main);
-	}
-	.compact {
-		color: var(--fg-warning, #b26a00);
+	.status-select:hover select {
+		background: var(--bg-hover);
+		color: var(--fg);
 	}
 	/* Auto-compaction bubble: a model-written summary standing in for older
 	   messages. Centered and muted so it reads as apparatus, not conversation. */
 	.msg.compacted {
-		align-self: center;
-		max-width: 70%;
-		/* The summary bubble is stored as role 'user' (it stands in for the
-		   conversation), so it would inherit .msg.user's row-reverse — the
-		   icon and label would render on the wrong side of the centered
-		   bubble. */
-		flex-direction: row;
+		align-self: stretch;
+		max-width: none;
 	}
 	.msg.compacted .body {
-		background: var(--bg-main);
-		border-style: dashed;
+		padding: 10px 16px;
+		border: 1px dashed var(--border);
+		border-radius: 12px;
+		background: none;
 		color: var(--fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	/* Superseded messages: replaced by the summary but kept fully visible.
 	   Dimmed so the transcript reads as history the model no longer sees. */
 	.msg.superseded {
 		opacity: 0.55;
-	}
-	.auto-compact {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		cursor: pointer;
-		white-space: nowrap;
-		/* Same strip typography as the rest of the bar. */
-		font-size: 11px;
-		color: var(--fg-muted);
-	}
-	.auto-compact input {
-		margin: 0;
 	}
 	.compacting {
 		color: var(--fg-muted);
@@ -2654,6 +3051,9 @@ function newChat(): void {
 		margin: 0 0 4px;
 	}
 	.error {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--fg-error);
 	}
 	/* Rules chip + menu (Phase 1e). The menu opens upward from the strip so
@@ -2662,25 +3062,21 @@ function newChat(): void {
 		position: relative;
 	}
 	.rules-chip {
-		font-size: 11px;
+		height: 30px;
+		padding: 0 10px;
+		font-size: 13px;
 		color: var(--fg-muted);
 		background: transparent;
-		border: 1px dashed var(--border);
-		border-radius: 999px;
-		padding: 1px 8px;
+		border: none;
+		border-radius: 8px;
 		cursor: pointer;
-		max-width: 320px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.rules-chip:hover {
-		border-style: solid;
+		background: var(--bg-hover);
 		color: var(--fg);
 	}
 	.rules-chip.warn {
 		color: var(--fg-warning, #b26a00);
-		border-color: var(--fg-warning, #b26a00);
 	}
 	.rules-menu {
 		position: absolute;
@@ -2696,6 +3092,72 @@ function newChat(): void {
 		flex-direction: column;
 		gap: 6px;
 		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	}
+	.rules-chip.plus {
+		width: 32px;
+		padding: 0;
+		font-size: 20px;
+		font-weight: 300;
+		line-height: 1;
+	}
+	.caret {
+		font-size: 12px;
+	}
+	.rules-menu.tight {
+		min-width: 190px;
+		gap: 2px;
+		padding: 6px;
+	}
+	.menu-head {
+		margin: 2px 0 0;
+		padding-top: 8px;
+		border-top: 1px solid var(--border);
+		font-size: 12px;
+		color: var(--fg-muted);
+	}
+	.rules-menu.more {
+		top: calc(100% + 6px);
+		bottom: auto;
+		left: auto;
+		right: 0;
+		min-width: 190px;
+		gap: 2px;
+		padding: 6px;
+	}
+	.menu-item {
+		padding: 6px 10px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		font-size: 13px;
+		text-align: left;
+	}
+	.menu-item:hover {
+		background: var(--bg-hover);
+	}
+	.quiet {
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		border: none;
+		background: transparent;
+		font-size: 17px;
+		color: var(--fg-muted);
+	}
+	.context {
+		margin-right: 8px;
+		font-size: 13px;
+		color: var(--fg-muted);
+		white-space: nowrap;
+	}
+	.context.compact {
+		color: var(--fg-warning, #b26a00);
+	}
+	.tab-name {
+		width: 150px;
+		height: 26px;
+		padding: 0 8px;
+		font-size: 13px;
 	}
 	.rules-toggle {
 		display: flex;

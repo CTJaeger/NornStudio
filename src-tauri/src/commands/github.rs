@@ -75,6 +75,8 @@ pub struct GithubRepo {
     pub default_branch: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub pushed_at: Option<String>,
 }
 
 /// An API failure with the HTTP status kept separate: callers act on 401
