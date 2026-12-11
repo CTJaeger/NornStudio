@@ -84,6 +84,22 @@ pub fn midturn_take(channel: &str) -> Vec<String> {
 }
 
 /// Drops whatever is left for `channel` when the turn ends.
+/// Rough token count of what the next model call will carry: chars/4 over
+/// the history and the system section — the same roughness as the frontend's
+/// compaction estimator, so both triggers fire on the same scale.
+fn estimate_history_tokens(history: &[ChatMessage], system: Option<&str>) -> u64 {
+    let mut chars: u64 = system.map_or(0, |s| s.chars().count() as u64);
+    for m in history {
+        chars += m.content.chars().count() as u64;
+        if let Some(calls) = &m.tool_calls {
+            for c in calls {
+                chars += c.name.chars().count() as u64 + c.arguments.chars().count() as u64;
+            }
+        }
+    }
+    chars / 4
+}
+
 pub fn midturn_clear(channel: &str) {
     injects_lock().remove(channel);
 }
@@ -557,8 +573,9 @@ pub fn start_turn(
                 task_id: channel_for_approval.clone(),
             };
             let mut history = messages;
-            // Assigned on every loop iteration before any exit reads it.
-            let mut usage;
+            // Assigned on every loop iteration; the context-pause break
+            // exits before the first assignment, hence the explicit None.
+            let mut usage = None;
             let mut rounds = 0u32;
             let mut parse_retries = 0u32;
             // Failing tool results since the last success, and the retry
@@ -578,6 +595,25 @@ pub fn start_turn(
                         attachments: None,
                     });
                     emit(ChatEvent::Injected { text });
+                }
+                // Mid-turn compaction guard (user report 2026-12-11): the
+                // trigger is only checked between turns, so a long turn
+                // balloons past the window mid-work and the model degrades
+                // over the limit. When the estimate crosses the 80% trigger
+                // before a model call, pause here so the frontend can
+                // compact and resume instead of the turn dying over the top.
+                if let Some(window) = config.context_window {
+                    let est = estimate_history_tokens(&history, system.as_deref());
+                    if est * 5 >= u64::from(window) * 4 {
+                        log::warn!(
+                            "turn paused: {est} estimated tokens against a {window}-token window — the frontend will compact and resume"
+                        );
+                        emit(ChatEvent::ContextPaused {
+                            est_tokens: est,
+                            window,
+                        });
+                        break;
+                    }
                 }
                 let mut specs = Vec::new();
                 if file_tools_on {

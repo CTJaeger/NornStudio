@@ -380,6 +380,11 @@ const COMPACTION_INSTRUCTION = [
 	'open tasks; drop greetings and filler. Output only the summary, no preface.'
 ].join(' ');
 
+/** The auto-resume turn after a context pause: continues the task where the
+ *  pause stopped it, so long work does not wait for a manual "continue". */
+const AUTO_RESUME_TEXT =
+	'(system note: the previous turn paused because the estimated context reached the auto-compaction trigger; the history has just been compacted. Continue the task exactly where it stopped — re-check your last step and keep working until the task is complete.)';
+
 function isProvider(v: unknown): v is Provider {
 	const p = v as Provider;
 	return (
@@ -669,6 +674,9 @@ class ChatStore {
 	 *  send() checks the flag after the await and aborts cleanly. Reset when a
 	 *  send claims. */
 	private cancelIds = $state<Record<string, boolean>>({});
+	/** Conversations whose turn paused on the context trigger (the
+	 *  context_paused event); the done handler compacts and auto-resumes. */
+	private pausedForCompact = new Set<string>();
 
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
@@ -1747,6 +1755,12 @@ class ChatStore {
 							// Stop click can catch it.
 							state.autoContinueSecs = event.payload.after_secs;
 							break;
+						case 'context_paused':
+							// The turn paused before a model call on the compaction
+							// trigger: remember it so the done handler compacts and
+							// auto-resumes instead of the task stalling over the limit.
+							this.pausedForCompact.add(conv.id);
+							break;
 						case 'injected': {
 							// A mid-turn message joined the running turn: its line
 							// shows inline in the transcript, and it rides the NEXT
@@ -1804,6 +1818,9 @@ class ChatStore {
 								void ui.reloadWorkspace();
 							}
 							this.flushQueueFor(conv.id);
+							if (this.pausedForCompact.delete(conv.id)) {
+								void this.autoResumeAfterCompact(conv.id);
+							}
 							break;
 						}
 						case 'failed': {
@@ -2320,6 +2337,27 @@ class ChatStore {
 		// survive a restart.
 		this.persistConversations();
 		return true;
+	}
+
+	/** Context-paused turn: compact, then continue the task by itself. The
+	 *  pause means the history is over the trigger ratio now, so compaction
+	 *  runs unconditionally when auto-compact is on; a failed compaction or
+	 *  a Stop click leaves the turn stopped for a manual resume. */
+	private async autoResumeAfterCompact(convId: string): Promise<void> {
+		const conv = this.conversations.find((c) => c.id === convId);
+		if (!conv || this.cancelIds[convId]) return;
+		const provider = this.activeProvider;
+		if (!provider) return;
+		const model = this.modelFor(conv, provider) ?? provider.model;
+		if (conv.autoCompact !== false && this.compactDue(conv)) {
+			const outcome = await this.compact(conv, provider, model);
+			if (outcome !== 'success') return;
+		}
+		// The conversation can be deleted and a new turn can start while the
+		// compaction runs: re-check both before resuming.
+		if (!this.conversations.some((c) => c.id === convId)) return;
+		if (this.streams[convId] || this.cancelIds[convId]) return;
+		await this.send(AUTO_RESUME_TEXT, [], convId);
 	}
 
 	private async compact(

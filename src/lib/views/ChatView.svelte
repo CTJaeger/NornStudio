@@ -2003,7 +2003,8 @@ function newChat(): void {
 	.plain {
 		white-space: pre-wrap;
 	}
-	.body :global(pre) {
+	.body :global(pre),
+	.seg-prose :global(pre) {
 		background: var(--bg-main);
 		border: 1px solid var(--border);
 		border-radius: 6px;
@@ -2011,7 +2012,8 @@ function newChat(): void {
 		overflow-x: auto;
 		font-size: 12px;
 	}
-	.body :global(code) {
+	.body :global(code),
+	.seg-prose :global(code) {
 		font-family: monospace;
 		font-size: 12px;
 	}
@@ -2198,6 +2200,15 @@ function newChat(): void {
 	   turn reads in order instead of as one paragraph. */
 	.seg-prose {
 		margin: 0 0 0.7em;
+	}
+	/* Flat feedback lines carry the bubble's typography (user report
+	   2026-12-11): outside the bubble they would fall back to the 16 px
+	   default and read as a different, default font. */
+	.seg-prose,
+	.seg-user {
+		font-size: 13px;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
 	}
 	.seg-prose:last-of-type {
 		margin-bottom: 0;

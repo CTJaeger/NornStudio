@@ -301,6 +301,15 @@ pub enum ChatEvent {
     AutoContinue {
         after_secs: u64,
     },
+    /// The turn paused itself before a model call because the estimated
+    /// history crossed the auto-compaction trigger ratio: the frontend
+    /// compacts and resumes the task. Without it a long turn grows past the
+    /// window mid-work and nothing re-checks until the turn is already over
+    /// the limit (user report 2026-12-11).
+    ContextPaused {
+        est_tokens: u64,
+        window: u32,
+    },
     /// The model wants to run a command or write a file (Phase 1f / 3a). The
     /// turn PAUSES here: Rust waits for the user's decision, delivered back
     /// through `chat_tool_decision`. `class`+`target` drive the card's label;

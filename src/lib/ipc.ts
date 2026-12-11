@@ -243,6 +243,7 @@ export type ChatEvent =
 	/** The round limit was reached mid-work: the loop pauses and continues
 	 *  by itself; the bubble shows the pause while it lasts. */
 	| { type: 'auto_continue'; after_secs: number }
+	| { type: 'context_paused'; est_tokens: number; window: number }
 	/** A mid-turn user message joined the running turn at a round boundary;
 	 *  the transcript shows its line inline. */
 	| { type: 'injected'; text: string }
