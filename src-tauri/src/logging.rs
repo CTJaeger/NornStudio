@@ -35,10 +35,9 @@ pub fn sink_path() -> Option<PathBuf> {
         let base = Path::new(&ai).parent()?;
         return Some(base.join("logs").join(LOG_FILE));
     }
-    let home = std::env::var_os("HOME")?;
+    let home = crate::paths::home_dir()?;
     Some(
-        Path::new(&home)
-            .join(".local/share/app.nornstudio/logs")
+        home.join(".local/share/app.nornstudio/logs")
             .join(LOG_FILE),
     )
 }

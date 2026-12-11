@@ -383,9 +383,7 @@ fn parse_user(v: &serde_json::Value) -> Result<GithubUser, String> {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    crate::paths::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// The first existing default ssh identity key — the files ssh falls back to

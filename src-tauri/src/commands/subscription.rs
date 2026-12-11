@@ -52,8 +52,8 @@ fn extract_token(text: &str) -> Option<String> {
 /// on PATH, so the per-user install dir wins when it exists; otherwise rely on
 /// PATH (which also covers Windows installs).
 fn claude_bin() -> std::path::PathBuf {
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let candidate = std::path::Path::new(&home).join(".local/bin/claude");
+    if let Some(home) = crate::paths::home_dir() {
+        let candidate = home.join(".local/bin/claude");
         if candidate.is_file() {
             return candidate;
         }

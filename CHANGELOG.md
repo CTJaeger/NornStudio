@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Chat turns work on Windows without `HOME`** — desktop launches there only
+  set `USERPROFILE`, so every answer failed with "cannot resolve home
+  directory". All home lookups now share one resolver that falls back to it.
+
 ## [0.30.24] - 2026-12-11
 
 ### Fixed

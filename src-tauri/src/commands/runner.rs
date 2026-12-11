@@ -571,9 +571,8 @@ pub fn start_turn(
             let exec_cwd = workspace_root
                 .as_deref()
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                });
+                .or_else(crate::paths::home_dir)
+                .unwrap_or_default();
             // Phase 3f: chat turns can write memory notes. The tool needs a
             // conversation scope — the memory doc is per conversation — so
             // a scopeless chat turn (should not exist, but the type allows
