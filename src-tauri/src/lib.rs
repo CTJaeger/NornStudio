@@ -110,6 +110,8 @@ pub fn run() {
             commands::github::github_commit_comments,
             commands::github::github_commit_comment,
             commands::github::github_rate_limit,
+            commands::github::github_repo_info,
+            commands::github::github_repo_remotes,
             commands::github::github_repo_origin
         ])
         .run(tauri::generate_context!())

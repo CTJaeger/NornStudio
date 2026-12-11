@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pull requests from a fork** — the create card takes the branch from any
+  GitHub remote of the repository and can target the repository it was forked
+  from; the base branch defaults to the target's default branch.
+- **Push, pull and merge fixes** — a push the server turns down is reported as
+  an error, a pull without diverging work fast-forwards instead of adding a
+  merge commit and never overwrites local changes, and committing resolved
+  conflicts concludes the merge.
+
 ## [0.30.25] - 2026-12-11
 
 ### Fixed

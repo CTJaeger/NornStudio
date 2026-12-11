@@ -1,18 +1,23 @@
 <script lang="ts">
 	/**
-	 * Pull requests tab (Phase 2e): the open PRs of the origin repository and
-	 * a create card (head defaults to the current branch). Failures map to the
+	 * Pull requests tab (Phase 2e): the open PRs of the target repository —
+	 * origin, or the repository origin was forked from — and a create card
+	 * (head defaults to the current branch, which may live in a fork). Failures map to the
 	 * stable states — `auth` asks for a reconnect, `rate` says not available —
 	 * and never retry on their own.
 	 */
 	import {
 		githubPrList,
 		githubBranchList,
+		githubRepoInfo,
+		githubRepoRemotes,
 		githubPrCreate,
 		githubIssueComments,
 		openExternalUrl,
 		asGithubFailure,
 		type GithubPull,
+		type GithubRepoInfo,
+		type GithubRemote,
 		type GithubComment,
 		type GithubApiFailure
 	} from '../ipc';
@@ -24,7 +29,32 @@
 	let { baseUrl, origin }: { baseUrl: string; origin: string } = $props();
 	// Derived, not captured: a repository switch changes the origin prop and
 	// the list must follow it.
-	const parts = $derived(origin.split('/'));
+	let info = $state<GithubRepoInfo | null>(null);
+	/** Origin's identity is settled: only then is the target known. */
+	let ready = $state(false);
+	let infoToken = 0;
+	let remotes = $state<GithubRemote[]>([]);
+	let remotesToken = 0;
+
+	/** Where PRs are listed and opened; a fork offers its parent first. */
+	const targets = $derived([...new Set([info?.parent ?? origin, origin])]);
+	let chosenTarget = $state('');
+	const target = $derived(targets.includes(chosenTarget) ? chosenTarget : targets[0]);
+	/** Where the PR's branch lives: by default the remote the current branch
+	 *  is pushed to. */
+	const sources = $derived([...new Set([origin, ...remotes.map((r) => r.slug)])]);
+	let chosenSource = $state('');
+	const source = $derived(
+		sources.includes(chosenSource)
+			? chosenSource
+			: (remotes.find((r) => r.tracked)?.slug ?? origin)
+	);
+	const sameRepo = $derived(source === target);
+
+	const repoRoot = $derived(git.status?.repo_root ?? null);
+	const currentBranch = $derived(git.status?.branch ?? '');
+
+	const parts = $derived(target.split('/'));
 	const owner = $derived(parts[0] ?? '');
 	const repo = $derived(parts[1] ?? '');
 
@@ -70,6 +100,7 @@
 	// GitHub rejects a PR whose head or base does not exist on the remote, so
 	// the create card offers only the remote's branches instead of free text.
 	let branches = $state<string[]>([]);
+	let headBranches = $state<string[]>([]);
 	let branchesLoaded = $state(false);
 	let branchesFailure = $state<string | null>(null);
 	/** Same guard for the branch list. */
@@ -79,7 +110,7 @@
 	let title = $state('');
 	let body = $state('');
 	let head = $state('');
-	let base = $state('main');
+	let base = $state('');
 	let creating = $state(false);
 	let createError = $state<string | null>(null);
 
@@ -87,40 +118,50 @@
 	 *  can then never differ, so the dead end gets an explanation instead of
 	 *  a silently disabled button. */
 	const noOtherBranch = $derived(
-		branchesLoaded && base !== '' && !branches.some((b) => b !== base)
+		sameRepo && branchesLoaded && base !== '' && !branches.some((b) => b !== base)
 	);
 
 	async function loadBranches(): Promise<void> {
 		const token = ++branchToken;
 		branchesFailure = null;
 		try {
-			const result = await githubBranchList(baseUrl, owner, repo);
+			const [sourceOwner = '', sourceRepo = ''] = source.split('/');
+			const [result, heads] = await Promise.all([
+				githubBranchList(baseUrl, owner, repo),
+				sameRepo ? null : githubBranchList(baseUrl, sourceOwner, sourceRepo)
+			]);
 			if (token !== branchToken) return;
 			branches = result;
+			headBranches = heads ?? result;
 			branchesLoaded = true;
 			prefillBranches();
 		} catch (err) {
 			if (token === branchToken) {
 				branchesFailure = asGithubFailure(err).message;
 				branches = [];
+				headBranches = [];
 				branchesLoaded = false;
 			}
 		}
 	}
 
-	/** Discovery-first: base is the remote's main branch when it exists, head
+	/** Discovery-first: base is the target's default branch, head
 	 *  is the branch the user is on when it was pushed — otherwise the first
 	 *  branch that differs from base. */
 	function prefillBranches(): void {
 		if (!branchesLoaded) return;
 		if (!branches.includes(base)) {
-			base = branches.includes('main') ? 'main' : branches[0] ?? '';
+			const preferred =
+				target === origin ? info?.default_branch : info?.parent_default_branch;
+			base =
+				[preferred, 'main'].find((b) => b !== undefined && branches.includes(b)) ??
+				branches[0] ??
+				'';
 		}
-		if (!branches.includes(head)) {
-			const current = git.status?.branch ?? '';
-			head = branches.includes(current)
-				? current
-				: branches.find((b) => b !== base) ?? '';
+		if (!headBranches.includes(head)) {
+			head = headBranches.includes(currentBranch)
+				? currentBranch
+				: headBranches.find((b) => !sameRepo || b !== base) ?? '';
 		}
 	}
 
@@ -144,13 +185,46 @@
 		}
 	}
 
-	// Mount (and any origin change) loads the list; the effect's cleanup makes
-	// a late response from a previous repo harmless.
+	async function loadInfo(slug: string): Promise<void> {
+		const token = ++infoToken;
+		ready = false;
+		info = null;
+		pulls = [];
+		base = '';
+		head = '';
+		const [o = '', r = ''] = slug.split('/');
+		// Without it only the fork's parent is missing; the list reports the
+		// actual failure.
+		const result = await githubRepoInfo(baseUrl, o, r).catch(() => null);
+		if (token !== infoToken) return;
+		info = result;
+		ready = true;
+	}
+
+	async function loadRemotes(path: string | null): Promise<void> {
+		const token = ++remotesToken;
+		const result = path ? await githubRepoRemotes(path, baseUrl).catch(() => []) : [];
+		if (token === remotesToken) remotes = result;
+	}
+
+	// Mount (and any origin change) settles the target first; the list and the
+	// branches follow it. The tokens make late responses harmless.
 	$effect(() => {
 		void baseUrl;
-		void origin;
-		void load();
-		void loadBranches();
+		void loadInfo(origin);
+	});
+	$effect(() => {
+		void currentBranch;
+		void loadRemotes(repoRoot);
+	});
+	$effect(() => {
+		void target;
+		if (ready) void load();
+	});
+	$effect(() => {
+		void target;
+		void source;
+		if (ready) void loadBranches();
 	});
 
 	function toggleCreate(): void {
@@ -159,7 +233,7 @@
 		// Discovery-first: the head branch is the one the user is on; with the
 		// branch list loaded the dropdown values are the safe ones.
 		if (showCreate) {
-			if (head === '') head = git.status?.branch ?? '';
+			if (head === '') head = currentBranch;
 			prefillBranches();
 		}
 	}
@@ -168,8 +242,9 @@
 		if (creating) return;
 		creating = true;
 		createError = null;
+		const headRef = sameRepo ? head : `${source.split('/')[0]}:${head}`;
 		try {
-			const pr = await githubPrCreate(baseUrl, owner, repo, title, body, head, base);
+			const pr = await githubPrCreate(baseUrl, owner, repo, title, body, headRef, base);
 			ui.setStatus(t('git.prCreated').replace('{n}', String(pr.number)), 'ok');
 			showCreate = false;
 			title = '';
@@ -187,6 +262,21 @@
 <div class="gh">
 	<header class="gh-head">
 		<span class="gh-title">{t('git.prsTitle')}</span>
+		{#if targets.length > 1}
+			<select
+				title={t('git.prTargetLabel')}
+				aria-label={t('git.prTargetLabel')}
+				value={target}
+				onchange={(e) => {
+					chosenTarget = e.currentTarget.value;
+					base = '';
+				}}
+			>
+				{#each targets as slug (slug)}
+					<option value={slug}>{slug}</option>
+				{/each}
+			</select>
+		{/if}
 		<button title={t('git.refresh')} onclick={() => void load()}>
 			<Icon name="refresh" size={13} />
 		</button>
@@ -220,12 +310,28 @@
 				<span>{t('git.prBodyLabel')}</span>
 				<textarea bind:value={body} rows={4}></textarea>
 			</label>
+			{#if sources.length > 1}
+				<label>
+					<span>{t('git.prSourceLabel')}</span>
+					<select
+						value={source}
+						onchange={(e) => {
+							chosenSource = e.currentTarget.value;
+							head = '';
+						}}
+					>
+						{#each sources as slug (slug)}
+							<option value={slug}>{slug}</option>
+						{/each}
+					</select>
+				</label>
+			{/if}
 			<div class="branch-row">
 				<label>
 					<span>{t('git.prHeadLabel')}</span>
-					{#if branches.length > 0}
+					{#if headBranches.length > 0}
 						<select bind:value={head} required>
-							{#each branches as b (b)}
+							{#each headBranches as b (b)}
 								<option value={b}>{b}</option>
 							{/each}
 						</select>
@@ -252,7 +358,7 @@
 				<p class="hint">
 					{t('git.prNoOtherBranch').replace('{branch}', base)}
 				</p>
-			{:else if head.trim() !== '' && head.trim() === base.trim()}
+			{:else if sameRepo && head.trim() !== '' && head.trim() === base.trim()}
 				<p class="hint">{t('git.prSameBranch')}</p>
 			{/if}
 			{#if createError}
@@ -260,14 +366,17 @@
 			{/if}
 			<button
 				type="submit"
-				disabled={creating || title.trim() === '' || head.trim() === base.trim()}
+				disabled={creating ||
+					title.trim() === '' ||
+					head.trim() === '' ||
+					(sameRepo && head.trim() === base.trim())}
 			>
 				{creating ? t('git.prCreating') : t('git.prCreate')}
 			</button>
 		</form>
 	{/if}
 
-	{#if loading && pulls.length === 0}
+	{#if (loading || !ready) && pulls.length === 0}
 		<p class="hint">{t('github.loading')}</p>
 	{:else if pulls.length === 0 && !failure}
 		<p class="hint">{t('git.prsEmpty')}</p>
@@ -364,6 +473,15 @@
 		cursor: pointer;
 		padding: 2px;
 		display: flex;
+	}
+	.gh-head select {
+		font: inherit;
+		color: inherit;
+		background: var(--bg-input, rgba(255, 255, 255, 0.04));
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 2px 5px;
+		min-width: 0;
 	}
 	.banner {
 		margin: 0;
