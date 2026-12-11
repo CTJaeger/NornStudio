@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.17] - 2026-12-11
+
+### Fixed
+
+- **Compaction runs before the window is over, not after** — a long turn
+  grew past the context limit mid-work because the 80% trigger was only
+  checked between turns; the run stopped over the top with "compacting
+  before the next reply" showing. The turn loop now estimates the history
+  before every model call and, on crossing the trigger, pauses itself
+  (`context_paused`); the frontend compacts the history and auto-resumes the
+  task, so long work continues instead of stalling. A Stop click still ends
+  it for a manual resume.
+- **Flat feedback text carries the bubble's typography** — prose outside the
+  bubble fell back to the 16 px default and read as a different font; it now
+  renders at the bubble's 13 px / 1.5, and the markdown `pre`/`code` styles
+  apply to it as well.
+
 ## [0.30.16] - 2026-12-10
 
 ### Fixed
