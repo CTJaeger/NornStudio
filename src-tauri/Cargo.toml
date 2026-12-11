@@ -55,7 +55,10 @@ notify = "9.0.0"
 open = "5.4.5"
 # ssh: the SSH transport for clone/push/pull over git@… remotes; without the
 # feature libgit2 builds without it and the ssh credential branch is dead.
-git2 = { version = "0.21.0", features = ["ssh"] }
+# vendored-openssl: libssh2 needs OpenSSL, and the CI macOS job cross-compiles
+# to x86_64-apple-darwin where no system OpenSSL exists — vendoring builds it
+# per target instead.
+git2 = { version = "0.21.0", features = ["ssh", "vendored-openssl"] }
 # Phase 1g chat attachments: clipboard image capture (arboard), PNG encoding
 # for the clipboard's raw RGBA buffer (image, jpeg codec only — the capture is
 # downscaled and JPEG-encoded here so the webview never touches a full-res

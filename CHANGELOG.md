@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`gh` works inside turns like it does in the terminal** — the command
   allowlist carries the session-bus address, so gh finds its stored keyring
   token instead of falling back to interactive browser auth.
+- **The macOS universal build compiles again** — the SSH transport's OpenSSL
+  dependency had no installation for the cross-compiled Intel target; the
+  dependency now vendors OpenSSL per target, so one dmg covers Apple Silicon
+  and Intel alike.
 
 ## [0.30.23] - 2026-12-11
 
