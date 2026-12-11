@@ -750,6 +750,15 @@ class ChatStore {
 		if (idx === -1) return;
 		const entry = this.queued[idx];
 		this.queued = this.queued.filter((_, i) => i !== idx);
+		// The queued notice must not linger once the queue actually drains
+		// (user report 2026-12-11 — it stayed in the status bar until a
+		// manual close). Only clear it when it is still the visible status.
+		if (
+			!this.queued.some((q) => q.conversationId === conversationId) &&
+			ui.statusMessage === t('chat.queuedTitle')
+		) {
+			ui.setStatus(null);
+		}
 		// send() takes the target id: a background flush streams in the
 		// conversation it was typed in without yanking the view to it.
 		void this.send(entry.text, entry.attachments, entry.conversationId);
@@ -1776,7 +1785,18 @@ class ChatStore {
 							const qi = this.queued.findIndex(
 								(q) => q.conversationId === conv!.id && q.attachments.length === 0
 							);
-							if (qi !== -1) this.queued = this.queued.filter((_, i) => i !== qi);
+							if (qi !== -1) {
+								this.queued = this.queued.filter((_, i) => i !== qi);
+								// Same as the flush path: an emptied queue retires
+								// its status-bar notice instead of leaving it for a
+								// manual close.
+								if (
+									!this.queued.some((q) => q.conversationId === conv!.id) &&
+									ui.statusMessage === t('chat.queuedTitle')
+								) {
+									ui.setStatus(null);
+								}
+							}
 							this.persistConversations();
 							break;
 						}

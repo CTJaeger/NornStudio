@@ -521,6 +521,26 @@ pub fn start_turn(
                         .to_string(),
                 );
             }
+            // Command-failure literacy (user report 2026-12-11): the model
+            // read a Cloudflare 403 on curl's default user agent as "crates.io
+            // unreachable" and nearly reported a false blocker. One failed
+            // command is data, not a conclusion — the note keeps a 4xx from
+            // becoming a wrong diagnosis and hands it a user-agent rotation
+            // (user ask: a list to fall through when one gets blocked).
+            if exec_tools.unwrap_or(false) {
+                system_parts.push(
+                    "Command-failure literacy: a failed command is data, not a conclusion — \
+                     read its stderr before concluding anything. An HTTP 4xx/5xx response \
+                     (403, 429, 500…) proves the host IS reachable; it means user-agent \
+                     filtering, rate limiting or auth. If a request is blocked, retry with a \
+                     different user agent before calling a resource unavailable, in this \
+                     order: -A 'norn-studio/1.0', then -A 'Mozilla/5.0 (X11; Linux x86_64) \
+                     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', \
+                     then -A 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 \
+                     Firefox/128.0'. Only DNS/connection failures mean unreachable."
+                        .to_string(),
+                );
+            }
             let system = if system_parts.is_empty() {
                 None
             } else {
