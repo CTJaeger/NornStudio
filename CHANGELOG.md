@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.24] - 2026-12-11
+
+### Fixed
+
+- **A model call can never hang a turn forever** — the idle timeout bounds
+  silence, but a server that keeps the connection open with keep-alive
+  payloads never goes idle and never delivers: a turn sat silent for an
+  hour until the user stopped it (log 2026-12-11 10:32→11:32). One model
+  call now carries a ten-minute wall-clock cap that fails the turn with a
+  readable error.
+- **`gh` works inside turns like it does in the terminal** — the command
+  allowlist carries the session-bus address, so gh finds its stored keyring
+  token instead of falling back to interactive browser auth.
+
 ## [0.30.23] - 2026-12-11
 
 ### Added
