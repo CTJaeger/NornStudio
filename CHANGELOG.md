@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.19] - 2026-12-11
+
+### Changed
+
+- **Failed commands are data, not conclusions** — the system note for turns
+  with command tools tells the model that an HTTP 4xx/5xx response proves the
+  host IS reachable (user-agent filtering, rate limiting or auth) and hands it
+  a user-agent rotation to fall through (honest bot UA, then a Chrome, then a
+  Firefox UA) before calling a resource unavailable; only DNS/connection
+  failures mean unreachable. The log showed a Cloudflare 403 on curl's default
+  user agent read as "crates.io unreachable".
+- **The queued status notice retires by itself** — "Queued — sends when the
+  current turn ends" no longer stays in the status bar after the queue
+  actually drained (flush on turn end, or retired by a mid-turn injection);
+  it cleared only via a manual close.
+
 ## [0.30.18] - 2026-12-11
 
 ### Fixed
