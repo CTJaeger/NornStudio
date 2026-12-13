@@ -31,7 +31,7 @@ scraper = "0.29"
 ego-tree = "0.11"
 futures-util = { version = "0.3", features = ["sink"] }
 # The web preview steers a local Edge/Chrome over its DevTools websocket.
-tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 # Features are mandatory, not optional cosmetics: keyring 3 compiles NO
 # backend without them, and the no-backend build stores secrets in process
 # memory only — writes "succeed" in-process and vanish on restart (user
