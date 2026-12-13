@@ -510,6 +510,7 @@ export default {
 	'chat.compactEmpty': 'context compaction returned an empty summary',
 	'chat.compactNothingToReplace': 'context compaction had nothing to replace — the history already fits the keep budget',
 	'chat.compactNoRoom': 'context still near the limit — the history already fits the compaction keep budget; consider fewer active rules or a provider with a larger context window',
+	'chat.compactPaused': 'context compaction paused at the limit twice — the history is untouched; shorten the conversation or raise the provider context window, then send again',
 	'chat.compactStillNear': 'context still near the limit after compaction — consider a provider with a larger context window or fewer active rules',
 	'chat.contextWindow': 'Context window (tokens, optional)',
 	'chat.contextWindowHint': 'Drives auto-compaction. Empty: detected from the server, or from the model table for official endpoints.',

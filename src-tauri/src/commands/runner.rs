@@ -41,6 +41,17 @@ pub const MAX_TOOL_ROUNDS: u32 = 96;
 /// short enough that long tasks flow without user input. The sleep is an
 /// await, so a Stop click (task abort) cancels it mid-pause.
 const AUTO_CONTINUE_PAUSE_SECS: u64 = 3;
+/// Mid-turn context pause threshold, per mille of the window (850 = 0.85):
+/// deliberately ABOVE the frontend compaction trigger (~0.7,
+/// COMPACT_TRIGGER_RATIO in the chat store), so a trigger-fired compaction
+/// turn — carrying history UNDER 0.7 — is never paused. A pause-FIRED
+/// compaction is different: it carries the history that just hit 0.85, so
+/// its first summary attempt is EXPECTED to pause here; the frontend retries
+/// it once with only the replaceable (older-than-keep-budget) portion, which
+/// sits back under this threshold. The old 0.8/0.8 collision livelocked
+/// compaction: the pause killed the very turn that was supposed to free
+/// space.
+const CONTEXT_PAUSE_PER_MILLE: u64 = 850;
 /// How often one turn may be held instead of ending while its tool results
 /// are still failing: the model tries to wrap up with a summary after a
 /// crashed build (user report 2026-12-10 — the phase stopped mid-work with
@@ -731,12 +742,16 @@ pub fn start_turn(
                 // Mid-turn compaction guard (user report 2026-12-11): the
                 // trigger is only checked between turns, so a long turn
                 // balloons past the window mid-work and the model degrades
-                // over the limit. When the estimate crosses the 80% trigger
-                // before a model call, pause here so the frontend can
-                // compact and resume instead of the turn dying over the top.
+                // over the limit. When the estimate crosses the pause
+                // threshold (CONTEXT_PAUSE_PER_MILLE — above the frontend
+                // trigger, so a trigger-fired compaction turn stays under it;
+                // a pause-fired compaction may still pause and is retried
+                // with a smaller history — see the constant's doc) before a
+                // model call, pause here so the frontend can compact and
+                // resume instead of the turn dying over the top.
                 if let Some(window) = config.context_window {
                     let est = estimate_history_tokens(&history, system.as_deref());
-                    if est * 5 >= u64::from(window) * 4 {
+                    if est * 1000 >= u64::from(window) * CONTEXT_PAUSE_PER_MILLE {
                         log::warn!(
                             "turn paused: {est} estimated tokens against a {window}-token window — the frontend will compact and resume"
                         );

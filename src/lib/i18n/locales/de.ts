@@ -511,6 +511,7 @@ export default {
 	'chat.compactEmpty': 'Kontextkomprimierung lieferte eine leere Zusammenfassung',
 	'chat.compactNothingToReplace': 'Bei der Kontextkomprimierung gab es nichts zu ersetzen — der Verlauf passt bereits ins Behaltebudget',
 	'chat.compactNoRoom': 'Kontext weiterhin nahe am Limit — der Verlauf passt bereits ins Komprimierungs-Behaltebudget; weniger aktive Regeln oder ein Anbieter mit größerem Kontextfenster erwägen',
+	'chat.compactPaused': 'Kontextkomprimierung wurde zweimal am Limit pausiert — der Verlauf ist unverändert; Unterhaltung verkürzen oder das Kontextfenster des Anbieters erhöhen und erneut senden',
 	'chat.compactStillNear': 'Kontext auch nach der Komprimierung weiterhin nahe am Limit — einen Anbieter mit größerem Kontextfenster oder weniger aktive Regeln erwägen',
 	'chat.contextWindow': 'Kontextfenster (Tokens, optional)',
 	'chat.contextWindowHint': 'Steuert die Auto-Kompaktierung. Leer: vom Server erkannt bzw. Modell-Tabelle für offizielle Endpunkte.',

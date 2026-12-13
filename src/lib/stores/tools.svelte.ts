@@ -422,8 +422,9 @@ class ToolsStore {
 		}
 		// A local server exposes its context window / slot count via the
 		// probe (llama.cpp /props, Ollama /api/show); cache them onto the
-		// record right here, or the provider arrives window-unknown and
-		// auto-compaction stays inactive (the probe rules live in
+		// record right here, or the provider arrives window-unknown — compaction
+		// stays ARMED against the conservative fallback floor and the status
+		// strip warns the limit is a guess (the probe rules live in
 		// chat.cacheProbe, shared with the test path).
 		const rec = chat.providers.find((p) => p.id === id);
 		if (rec && rec.kind === 'openai_compat') {

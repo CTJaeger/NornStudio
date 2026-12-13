@@ -1,7 +1,7 @@
 //! Context awareness (Phase 1 close-out): the model's context-window size and
 //! a local-server probe, for ALL providers.
 //!
-//! The window drives the auto-compaction trigger (frontend): at ~80% of the
+//! The window drives the auto-compaction trigger (frontend): at ~70% of the
 //! window the conversation is summarized automatically, *before* the context
 //! is full and requests start failing — the local-LLM context point applies
 //! to every provider, not just local ones.
@@ -97,7 +97,7 @@ const MAX_SLOTS: u32 = 1_024;
 /// Heuristic context windows for the official endpoints (tokens).
 ///
 /// These are documented heuristics, not guarantees — the user override on the
-/// provider record always wins, and compaction fires at 80%, so a slightly
+/// provider record always wins, and compaction fires at 70%, so a slightly
 /// wrong window errs toward compacting early (safe) rather than overflowing.
 const ANTHROPIC_WINDOW: u32 = 200_000;
 const GEMINI_WINDOW: u32 = 1_000_000;
@@ -117,7 +117,7 @@ const OPENAI_GPT35_WINDOW: u32 = 16_385;
 /// their official APIs; OpenAI-compatible defaults to a local server, which
 /// is NOT official). A custom base means a proxy or self-hosted endpoint: it
 /// must not inherit the official endpoint's table knowledge: such a proxy
-/// typically serves a much smaller context, and the 80% trigger would fire
+/// typically serves a much smaller context, and the 70% trigger would fire
 /// far past the real overflow point.
 fn is_official_endpoint(kind: ProviderKind, base_url: Option<&str>) -> bool {
     let Some(base) = base_url else {
@@ -553,15 +553,37 @@ fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
     let Some(slots) = value.as_array() else {
         return SlotUsage::default();
     };
-    // The marker requires BOTH fields the parser actually reads: a build that
-    // reports only `n_prompt_tokens_processed` would pass a looser gate but
-    // yield every count as zero — a silent "recognized" measurement with no
-    // signal. Such a shape stays unrecognized (the caller falls back), which
-    // is the safe direction.
-    let marked = slots
-        .iter()
-        .any(|s| s.get("is_processing").is_some() && s.get("n_prompt_tokens").is_some());
+    // The marker requires BOTH fields the parser actually reads, AND that
+    // they PARSE: a build reporting only `n_prompt_tokens_processed`, or one
+    // carrying the keys with null values (a drifted build, a proxy, a foreign
+    // service), would pass an existence-only gate but yield every count as
+    // zero — a silent "recognized" measurement with no signal, which would
+    // lift the window as if the pool were empty. Such shapes stay
+    // unrecognized (the caller falls back), which is the safe direction.
+    let marked = slots.iter().any(|s| {
+        s.get("is_processing")
+            .and_then(serde_json::Value::as_bool)
+            .is_some()
+            && s.get("n_prompt_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .is_some()
+    });
     if !marked {
+        return SlotUsage::default();
+    }
+    // EVERY slot carrying a marker key must parse it: one drifted or proxied
+    // slot reporting a float/string/null token count would pass the
+    // one-slot gate above while its counters silently read 0 — under-counting
+    // the held pool, lifting the window and re-opening the overflow the
+    // measurement exists to prevent. An unparseable counter anywhere
+    // invalidates the whole response (the caller falls back to the static
+    // posture). A key missing entirely stays tolerated (older builds may omit
+    // a counter; the loop below reads it as 0).
+    let all_parse = slots.iter().all(|s| {
+        s.get("is_processing").is_none_or(|v| v.as_bool().is_some())
+            && s.get("n_prompt_tokens").is_none_or(|v| v.as_u64().is_some())
+    });
+    if !all_parse {
         return SlotUsage::default();
     }
     let mut busy = 0u32;
@@ -1149,9 +1171,32 @@ mod tests {
             serde_json::json!("slots"),
             serde_json::json!([]),
             serde_json::json!([ { "id": 0, "name": "web" } ]),
+            // Marker keys present but null: an existence-only gate would read
+            // this as a recognized, fully-free pool.
+            serde_json::json!([ { "id": 0, "is_processing": null, "n_prompt_tokens": null } ]),
+            serde_json::json!([ { "id": 0, "is_processing": true, "n_prompt_tokens": "10" } ]),
         ] {
             let u = llama_slots_usage(&body);
             assert!(!u.recognized);
+            assert_eq!(u.tokens_held, 0);
+        }
+    }
+
+    /// One unparseable counter invalidates the WHOLE response: a drifted or
+    /// proxied shape reporting a float/string/null token count on SOME slots
+    /// must not pass the one-slot marker gate while the bad slots silently
+    /// read 0 (under-counted pool → lifted window → overflow).
+    #[test]
+    fn unparseable_counters_on_any_slot_invalidate_the_measurement() {
+        let good = serde_json::json!({ "id": 0, "is_processing": false, "n_prompt_tokens": 100 });
+        for bad in [
+            serde_json::json!({ "id": 1, "is_processing": true, "n_prompt_tokens": 34908.5 }),
+            serde_json::json!({ "id": 1, "is_processing": true, "n_prompt_tokens": "42" }),
+            serde_json::json!({ "id": 1, "is_processing": true, "n_prompt_tokens": null }),
+            serde_json::json!({ "id": 1, "is_processing": "yes", "n_prompt_tokens": 42 }),
+        ] {
+            let u = llama_slots_usage(&serde_json::json!([good.clone(), bad]));
+            assert!(!u.recognized, "bad slot accepted: {bad}");
             assert_eq!(u.tokens_held, 0);
         }
     }

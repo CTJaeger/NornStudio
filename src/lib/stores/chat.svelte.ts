@@ -287,19 +287,30 @@ const MAX_CONVERSATIONS = 50;
 /** Rough chars-per-token estimate for the compaction hint. */
 const CHARS_PER_TOKEN = 4;
 /** Auto-compaction trigger: at this fraction of the context window the
- *  history is summarized — early enough that the next turn always fits. */
-const COMPACT_TRIGGER_RATIO = 0.8;
+ *  history is summarized — early enough that the next turn always fits.
+ *  Deliberately BELOW the backend mid-turn pause threshold (0.85,
+ *  CONTEXT_PAUSE_PER_MILLE in runner.rs): the compaction turn carries the
+ *  near-limit history, and the old 0.8/0.8 collision meant the backend
+ *  paused the very turn that was supposed to free space (livelock). */
+const COMPACT_TRIGGER_RATIO = 0.7;
 /** After compaction, this fraction of the window (in chars/4) stays as raw
  *  recent turns; everything older lives on only through the summary. */
 const COMPACT_KEEP_RATIO = 0.25;
 /** Summary size cap: summary + kept tail must stay under the trigger ratio
- *  (0.5 + 0.25 < 0.8) so one compaction always frees space; an overlong
+ *  (0.4 + 0.25 < 0.7) so one compaction always frees space; an overlong
  *  summary is cut at a paragraph boundary. */
-const COMPACT_SUMMARY_MAX_RATIO = 0.5;
+const COMPACT_SUMMARY_MAX_RATIO = 0.4;
 /** Re-fire margin: after a compaction, the estimate must exceed the
  *  post-compaction value by this fraction of the window before the next
  *  automatic compaction may fire. */
 const COMPACT_RE_FIRE_MARGIN_RATIO = 0.1;
+/** Mirrors the backend pause level (CONTEXT_PAUSE_PER_MILLE = 850 in
+ *  runner.rs): an estimate at or above this share of the window pauses the
+ *  next turn BEFORE any model call. Compaction that still leaves the estimate
+ *  here cannot free the resumed turn — the pause→compact→resume path stops
+ *  instead of cycling forever when the system/rules section alone eats the
+ *  window (Phase 3a caps that). */
+const CONTEXT_PAUSE_RATIO = 0.85;
 /** Context-window sanity bounds (tokens) — ONE source for the frontend so the
  *  form can never accept a window the loader drops. Mirrors Rust's
  *  MIN/MAX_CONTEXT_WINDOW in commands/context.rs: bound changes go in both. */
@@ -742,6 +753,15 @@ class ChatStore {
 	/** Conversations whose turn paused on the context trigger (the
 	 *  context_paused event); the done handler compacts and auto-resumes. */
 	private pausedForCompact = new Set<string>();
+	/** Conversations inside compact()'s attempt loop (between summary turns
+	 *  there is NO stream and no resolver, so stop() would find nothing to
+	 *  cancel): stop() honours this set and arms cancelIds for the retry. */
+	private compactingIds = new Set<string>();
+	/** Conversations inside autoResumeAfterCompact's pre-compaction awaits
+	 *  (window resolution + slot probe — before compact() marks compactingIds
+	 *  and before any stream exists): a Stop click there must still cancel the
+	 *  pending resume, so stop() honours this set like compactingIds. */
+	private resumePendingIds = new Set<string>();
 
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
@@ -836,8 +856,10 @@ class ChatStore {
 	contextWindow = $state<number | null>(null);
 
 	/** True when `contextWindow` is the conservative FALLBACK, not a resolved
-	 *  (probed/override/table) value. Drives the "window unknown" warning and
-	 *  lets the auto-probe know a re-probe is still worth running. */
+	 *  (probed/override/table) value. Drives the "window unknown" warning in
+	 *  the status strip ONLY — the auto-probe's re-probe decision reads the
+	 *  RECORD's probe stamps (needsProbe), not this per-active-provider flag,
+	 *  which resets on every refresh. */
 	private windowIsFallback = $state(false);
 
 	/** Model the resolved contextWindow belongs to. A model switch inside
@@ -1562,9 +1584,9 @@ class ChatStore {
 	 *  resolve rule — a window stamped for ANOTHER model does not count, so a
 	 *  model switch re-probes. Cloud kinds and the official OpenAI host resolve
 	 *  from the table or are skipped by Rust, so they never reach a probe. */
-	private needsProbe(p: Provider, model?: string): boolean {
+	private needsProbe(p: Provider): boolean {
 		if (p.kind !== 'openai_compat') return false;
-		const m = (model ?? p.model ?? '').trim().toLowerCase();
+		const m = (p.model ?? '').trim().toLowerCase();
 		const stamp = (p.context_window_model ?? '').trim().toLowerCase();
 		const stampMatches = stamp === '' || stamp === m;
 		const resolved =
@@ -1578,11 +1600,12 @@ class ChatStore {
 	 *  server's real window. Never throws and never blocks the caller: a probe
 	 *  that fails, is skipped (cloud/official host), or finds nothing is simply
 	 *  remembered so it is not retried. A probe whose target moved while it was
-	 *  in flight (base_url or model edited mid-round-trip) is DISCARDED: the
-	 *  measurement belongs to the old target, and the new one gets its own
-	 *  probe on the next save or refresh. */
-	private async autoProbe(p: Provider, model?: string): Promise<void> {
-		if (!this.needsProbe(p, model)) return;
+	 *  in flight (base_url or model edited mid-round-trip) is DISCARDED and the
+	 *  record is NOT marked probed: the measurement belongs to the old target,
+	 *  and the new one gets its own probe on the next save (or the next startup
+	 *  sweep — the refresh path does NOT auto-probe). */
+	private async autoProbe(p: Provider): Promise<void> {
+		if (!this.needsProbe(p)) return;
 		if (this.autoProbed.has(p.id)) return;
 		// The target as probed: compared against the live record after the
 		// round trip so a mid-flight edit cannot cache one server's window
@@ -1591,12 +1614,15 @@ class ChatStore {
 		const capturedModel = p.model;
 		try {
 			const probe = await probeServer(p);
-			this.autoProbed.add(p.id);
 			const live = this.providers.find((x) => x.id === p.id);
 			const targetMoved =
 				live !== undefined &&
 				((live.base_url ?? null) !== capturedBase || live.model !== capturedModel);
+			// Mark ONLY after the move check: a marked-but-discarded probe
+			// would suppress the new target's own probe until a save clears
+			// the mark.
 			if (targetMoved) return;
+			this.autoProbed.add(p.id);
 			if (probe && !probe.skipped) this.cacheProbe(p, probe);
 		} catch {
 			// Best-effort: a dead/offline endpoint must not surface as an error
@@ -2026,7 +2052,7 @@ class ChatStore {
 				conv.autoCompact !== false &&
 				this.compactDue(conv)
 			) {
-				const outcome = await this.compact(conv, provider, model);
+				const outcome = await this.compact(conv, provider, model, this.contextWindow);
 				// The conversation can be deleted while compaction runs: the captured
 				// conv is then detached and the turn would vanish — drop the send.
 				if (!this.conversations.some((c) => c.id === conv.id)) return;
@@ -2043,6 +2069,27 @@ class ChatStore {
 				// start, so a non-null error after it belongs to this compaction.
 				compactError = outcome === 'failed' || this.error !== null;
 			}
+			// Per-conversation wire window (2d): the ACTIVE chat's window
+			// belongs to the active conversation — it only rides a turn when it
+			// provably belongs to THIS turn's provider+model. Background queue
+			// flushes (and a provider/model switch landing during the status
+			// await) resolve the conversation's OWN window: the runner's
+			// mid-turn pause guard must budget against the server the history
+			// actually goes to, never against another chat's FALLBACK floor or
+			// a stamp-refused override. Resolution is pure IPC; the slot probe
+			// is TTL-cached and capped at SLOT_USAGE_WAIT_MS for this caller.
+			let turnWindow: number;
+			if (
+				this.active?.id === conv.id &&
+				this.activeProvider?.id === provider.id &&
+				this.windowModel === model &&
+				this.windowProviderId === provider.id &&
+				this.contextWindow !== null
+			) {
+				turnWindow = this.contextWindow;
+			} else {
+				turnWindow = await this.windowForConversation(conv, provider, model);
+			}
 			// Same liveness guard for the no-compaction path.
 			if (!this.conversations.some((c) => c.id === conv.id)) return;
 			// Stop may have landed while compaction was finishing (stop() then only
@@ -2050,6 +2097,20 @@ class ChatStore {
 			// cancelled turn would stream anyway.
 			if (this.cancelIds[conv.id]) {
 				this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
+				return;
+			}
+			// A compaction claimed the conversation WHILE this send was suspended
+			// (autoResumeAfterCompact compacts right after a paused turn's done,
+			// and a queue flush can race it — including the retry handoff, where
+			// no stream exists yet): installing a stream now would overwrite the
+			// compaction's and orphan its resolver, hanging the compaction loop.
+			// Queue the message instead — the resume's own done flushes it.
+			if (this.compactingIds.has(conv.id) || this.streams[conv.id]?.mode === 'compact') {
+				this.queued = [
+					...this.queued,
+					{ conversationId: conv.id, text: trimmed, attachments }
+				];
+				ui.setStatus(t('chat.queuedTitle'));
 				return;
 			}
 			conv.messages = [
@@ -2327,15 +2388,18 @@ class ChatStore {
 					!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
 				await chatStream(
 					channel,
-					// The resolved window rides the turn so the runner's
-					// mid-turn compaction guard can fire: the status line's
-					// window is resolved on the frontend, and without this the
-					// backend guard never saw it (user report 2026-12-11 — a
-					// turn ran to the provider's own "Context size exceeded").
+					// The per-conversation resolved window rides the turn so
+					// the runner's mid-turn compaction guard can fire against
+					// the RIGHT server (user report 2026-12-11 — a turn ran to
+					// the provider's own "Context size exceeded"). No record
+					// fallback here: the resolution above already folded the
+					// record's window (override/probe/table) into turnWindow,
+					// with FALLBACK for unknown — a raw `provider.context_window`
+					// could be a stamp refused for this very model.
 					{
 						...provider,
 						model,
-						context_window: this.contextWindow ?? provider.context_window ?? null
+						context_window: turnWindow
 					},
 					history,
 					allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },
@@ -2397,11 +2461,27 @@ class ChatStore {
 	async stop(conversationId?: string): Promise<void> {
 		const id = conversationId ?? this.activeId;
 		if (id === null) return;
+		// Stop ends the pause→compact→resume intent: a turn that paused but
+		// whose `done` never arrives (the stream closes here) would otherwise
+		// leave a stale marker — the NEXT completed turn's done handler would
+		// fire an unrequested auto-resume (unconditional compaction + a resume
+		// turn in a conversation the user believes they stopped).
+		this.pausedForCompact.delete(id);
 		const state = this.streams[id];
 		if (!state) {
 			// No stream yet: a send in its pre-stream phase is cancelled by
-			// request — send() checks the flag after the await.
+			// request — send() checks the flag after the await. A compaction
+			// retry handoff (no stream between two summary attempts) and a
+			// pending auto-resume (awaits before compact() marks anything) are
+			// cancelled the same way: the pending work checks the flag — and
+			// gets the same visible "compaction cancelled" note the streaming
+			// branch shows, so the user action is never silent.
 			if (this.sendingIds[id] === true) this.cancelIds = { ...this.cancelIds, [id]: true };
+			if (this.compactingIds.has(id) || this.resumePendingIds.has(id)) {
+				this.error = t('chat.compactCancelled');
+				this.errorPersistent = false;
+				this.cancelIds = { ...this.cancelIds, [id]: true };
+			}
 			return;
 		}
 		// Claim finalization synchronously *before* awaiting: a `done` event or a
@@ -2670,10 +2750,58 @@ class ChatStore {
 		}
 		// The shared request outlives the race and fills the cache for later
 		// refreshes; this caller just gets "no measurement" on timeout.
-		return Promise.race([
-			run,
-			new Promise<null>((resolve) => setTimeout(() => resolve(null), SLOT_USAGE_WAIT_MS))
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const wait = new Promise<null>((resolve) => {
+			timer = setTimeout(() => resolve(null), SLOT_USAGE_WAIT_MS);
+		});
+		// Clear the loser timer when the shared probe settles: otherwise a
+		// fast-resolving probe leaves its timeout timer (and closure) alive
+		// for the full wait — one per cache-miss refresh.
+		void run.then(
+			() => clearTimeout(timer),
+			() => clearTimeout(timer)
+		);
+		return Promise.race([run, wait]);
+	}
+
+	/** The conversation's OWN wire window (2d): resolved for the provider+model
+	 *  its history goes to, slot-adjusted, with the conversation's own estimate
+	 *  feeding the free-pool cap. send() (background flushes, or an active
+	 *  window that does not provably belong to the turn) and
+	 *  autoResumeAfterCompact BOTH go through this — duplicating the resolution
+	 *  is how the two paths would silently diverge and re-open the cross-chat
+	 *  window mismatch. Resolution is pure IPC; the slot probe is TTL-cached,
+	 *  capped for the caller and skipped when no adjustment can apply. */
+	private async windowForConversation(
+		conv: Conversation,
+		provider: Provider,
+		model: string
+	): Promise<number> {
+		// The two lookups are independent: run them together — this sits on
+		// the user-visible turn-start path (background flush, auto-resume).
+		const [resolved, usage] = await Promise.all([
+			resolveContextWindow(provider, model).catch(() => null),
+			this.slotAdjustable(provider) ? this.slotUsageFor(provider) : Promise.resolve(null)
 		]);
+		return this.effectiveContextWindow(resolved, provider, usage, this.estimateTokensOf(conv));
+	}
+
+	/** True when a provider record could carry a slot-usage adjustment at all
+	 *  (the same guards effectiveContextWindow applies, minus the
+	 *  resolved-value comparison, which needs the resolution result). Gates
+	 *  the /slots probe so records whose measurement could never apply — a
+	 *  manual override, an unprobed window or slot count — never pay for the
+	 *  round trip; a black-holing endpoint would otherwise tax every send
+	 *  inside the TTL window for nothing. */
+	private slotAdjustable(p: Provider): boolean {
+		return (
+			p.kind === 'openai_compat' &&
+			p.context_window_probed === true &&
+			p.slots_probed === true &&
+			p.context_window != null &&
+			p.slots_total != null &&
+			p.slots_total >= 1
+		);
 	}
 
 	/** Effective context window for the compaction trigger (Phases 1c/1d):
@@ -2690,11 +2818,15 @@ class ChatStore {
 	 *     more concurrent streams) and (b) the slots actually holding the
 	 *     pool (busy OR idle-retained). Assumes the pool splits evenly.
 	 *  2. FREE POOL — pool − (tokens held by OTHERS). tokens_held includes
-	 *     this conversation's OWN retained sequence (it IS the context being
-	 *     budgeted), so the estimate is added back; without this cap a few
-	 *     slots holding very large sequences beat the even share (another
-	 *     app retaining 200k of a 262k pool leaves 62k free, not the 87k an
-	 *     even split of 3 would suggest).
+	 *     the conversation's OWN retained sequence (it IS the context being
+	 *     budgeted), so its estimate (`ownEstimate`) is added back; without
+	 *     this cap a few slots holding very large sequences beat the even
+	 *     share (another app retaining 200k of a 262k pool leaves 62k free,
+	 *     not the 87k an even split of 3 would suggest). The add-back assumes
+	 *     the sequence IS retained — after a server restart or KV eviction it
+	 *     is not, and the window over-credits by the estimate (accepted
+	 *     trade-off: not checkable from /slots, and bounded by one
+	 *     conversation's own size).
 	 *  A user override is never adjusted: the adjustment applies only when
 	 *  the record's window AND slot count are probe-cached
 	 *  (context_window_probed / slots_probed) and the resolved value still
@@ -2710,26 +2842,29 @@ class ChatStore {
 	private effectiveContextWindow(
 		resolved: number | null,
 		p: Provider,
-		usage: SlotUsage | null
+		usage: SlotUsage | null,
+		ownEstimate: number = this.estimatedTokens
 	): number {
 		const base = resolved ?? FALLBACK_CONTEXT_WINDOW;
+		// Locals, not the helper alone: TS cannot narrow the record's optional
+		// fields across a function call, and the formula below needs both.
+		const recordWindow = p.context_window;
+		const recordSlots = p.slots_total;
 		if (
 			usage === null ||
-			p.kind !== 'openai_compat' ||
-			p.context_window_probed !== true ||
-			p.slots_probed !== true ||
-			p.context_window == null ||
-			p.slots_total == null ||
-			p.slots_total < 1 ||
-			resolved !== p.context_window
+			recordWindow == null ||
+			recordSlots == null ||
+			recordSlots < 1 ||
+			!this.slotAdjustable(p) ||
+			resolved !== recordWindow
 		) {
 			return base;
 		}
-		const pool = p.context_window * p.slots_total;
-		const governor = Math.max(1, Math.floor(p.slots_total * 0.75));
+		const pool = recordWindow * recordSlots;
+		const governor = Math.max(1, Math.floor(recordSlots * 0.75));
 		const effective = Math.max(governor, usage.slots_used);
 		const evenShare = Math.floor(pool / effective) - COMPACT_BUFFER_TOKENS;
-		const freePool = pool - usage.tokens_held + this.estimatedTokens - COMPACT_BUFFER_TOKENS;
+		const freePool = pool - usage.tokens_held + ownEstimate - COMPACT_BUFFER_TOKENS;
 		const budget = Math.min(evenShare, freePool);
 		return Math.max(Math.min(FALLBACK_CONTEXT_WINDOW, pool), Math.min(pool, budget));
 	}
@@ -2755,9 +2890,12 @@ class ChatStore {
 			// probe value) on the record, else the heuristic table. Pure IPC,
 			// no network — safe on every provider/model change.
 			resolveContextWindow(provider, model).catch(() => null),
-			// Live pool occupancy (Phase 1c): TTL-cached and never throwing —
-			// null = no measurement, the window keeps its static posture.
-			this.slotUsageFor(provider)
+			// Live pool occupancy (Phase 1c): ONLY probed for records whose
+			// measurement could apply (slotAdjustable) — an override or an
+			// unprobed record discards it anyway, and probing a black-holing
+			// endpoint would tax every send inside the TTL window. TTL-cached
+			// and never throwing — null = no measurement, static posture.
+			this.slotAdjustable(provider) ? this.slotUsageFor(provider) : Promise.resolve(null)
 		]);
 		if (gen !== this.statusGen) return;
 		this.status = status;
@@ -2968,18 +3106,70 @@ class ChatStore {
 	}
 
 	/** Context-paused turn: compact, then continue the task by itself. The
-	 *  pause means the history is over the trigger ratio now, so compaction
-	 *  runs unconditionally when auto-compact is on; a failed compaction or
-	 *  a Stop click leaves the turn stopped for a manual resume. */
+	 *  BACKEND pause is the authoritative signal that space is needed — the
+	 *  frontend re-fire margin (COMPACT_RE_FIRE_MARGIN_RATIO) does NOT gate
+	 *  this path: gating on compactDue() here would livelock (the margin
+	 *  still holds right after a pause, so compaction would be skipped and
+	 *  the resume would pause again). Compaction runs unconditionally when
+	 *  auto-compact is on; a failed compaction or a Stop click leaves the
+	 *  turn stopped for a manual resume. */
 	private async autoResumeAfterCompact(convId: string): Promise<void> {
 		const conv = this.conversations.find((c) => c.id === convId);
 		if (!conv || this.cancelIds[convId]) return;
-		const provider = this.activeProvider;
+		// The conversation's OWN provider, not the active chat's: a background
+		// conversation paused mid-turn must summarize under the provider its
+		// history was built for (2e — the "switching between chats" defect).
+		const provider = this.providerFor(conv);
 		if (!provider) return;
 		const model = this.modelFor(conv, provider) ?? provider.model;
-		if (conv.autoCompact !== false && this.compactDue(conv)) {
-			const outcome = await this.compact(conv, provider, model);
-			if (outcome !== 'success') return;
+		if (conv.autoCompact === false) {
+			// Auto-compact off: never touch the history without opt-in — and
+			// resuming would only re-pause at the same threshold, livelocking
+			// the turn (each cycle appends a resume message and burns a slot).
+			// The status strip already says auto-compaction is off for this
+			// chat; the turn stays stopped for a manual decision.
+			return;
+		}
+		// The conversation's OWN window (2d), not the active chat's: the active
+		// window can belong to a different provider/model, and a background
+		// conversation must budget its keep tail, summary cap and pause level
+		// against the server its history goes to. Resolution is pure IPC (no
+		// network); the slot probe is TTL-cached, capped for this caller and
+		// skipped when no adjustment can apply. The OWN-conversation estimate
+		// feeds the free-pool cap. The whole pre-compaction phase is marked
+		// resumePending: a Stop click during these awaits cancels the resume
+		// (stop() arms cancelIds; the check below honours it).
+		this.resumePendingIds.add(convId);
+		try {
+			if (this.cancelIds[convId]) return;
+			const convWindow = await this.windowForConversation(conv, provider, model);
+			if (this.cancelIds[convId]) return;
+			const outcome = await this.compact(conv, provider, model, convWindow);
+			if (outcome !== 'success') {
+				// The queue-stranding path: send() queued messages while the
+				// compaction stream was up ("the resume's done flushes them"),
+				// and a failed resume never sends. Flush now — each queued
+				// message becomes its own turn (it may pause and re-enter this
+				// path; bounded by the queue length and the cycle guard).
+				this.flushQueueFor(convId);
+				return;
+			}
+			// Cycle guard: a compaction that STILL leaves the estimate at or above
+			// the backend pause level cannot free the resumed turn — it would pause
+			// again and re-enter this path forever (the system/rules section alone
+			// can eat the window; Phase 3a caps that). Stop; applyCompact already
+			// surfaced the persistent near-limit warning.
+			if (
+				convWindow > 0 &&
+				conv.lastCompactTokens != null &&
+				conv.lastCompactTokens >= convWindow * CONTEXT_PAUSE_RATIO
+			) {
+				// Same stranding guard as the failed compaction above.
+				this.flushQueueFor(convId);
+				return;
+			}
+		} finally {
+			this.resumePendingIds.delete(convId);
 		}
 		// The conversation can be deleted and a new turn can start while the
 		// compaction runs: re-check both before resuming.
@@ -2991,17 +3181,30 @@ class ChatStore {
 	private async compact(
 		conv: Conversation,
 		provider: Provider,
-		model: string
+		model: string,
+		window: number | null
 	): Promise<'success' | 'failed' | 'cancelled'> {
-		const channel = newId();
+		// ONE compaction per conversation, and never while ANY stream runs:
+		// a queue-flush send can race autoResumeAfterCompact here (both fire
+		// off one paused turn's done), and a second compactAttempt would
+		// overwrite the running stream + resolver — the first loop's `finished`
+		// await would hang forever with its backend task orphaned. Whoever got
+		// here first owns the conversation; this caller proceeds without a
+		// compaction (a later pause re-triggers the path).
+		if (this.compactingIds.has(conv.id) || this.streams[conv.id] !== undefined) {
+			return 'failed';
+		}
 		// Rewind safety net (Phase 3e): the pre-compaction history is captured
 		// before the summary replaces it. A failed capture surfaces as an error
 		// but never blocks the compaction.
 		void this.snapshot(conv, true);
-		// The window that triggered the compaction, captured up front: a
-		// provider/conversation switch mid-stream could null it and the
-		// keep-budget must not collapse to zero.
-		const windowAtCompact = this.contextWindow ?? 0;
+		// The window this compaction budgets against, CAPTURED up front: the
+		// caller passes the conversation's own resolved window (send(): the
+		// active one its gate just verified; autoResume: the per-conversation
+		// one), so a provider/conversation switch or a status refresh landing
+		// mid-stream cannot resize the keep budget or the summary turn's pause
+		// threshold underneath a payload already composed for the old window.
+		const windowAtCompact = window ?? 0;
 		// Pre-check: when the WHOLE history already fits the keep budget,
 		// applyCompact would replace nothing — the window pressure comes from
 		// the system/rules section, which compaction cannot shrink. Skip the
@@ -3029,6 +3232,81 @@ class ChatStore {
 				return 'failed';
 			}
 		}
+
+		// One summary turn per attempt. A turn the BACKEND PAUSED mid-summary
+		// (Phase 2b) never produced a summary — its partial text must not be
+		// applied — and is retried ONCE with only the replaceable portion of
+		// the history (everything older than the keep budget): that payload
+		// sits ~keep-budget tokens under the one that just paused, so it stays
+		// under the backend pause threshold. A second pause stops here: the
+		// history is untouched and the error says what to do.
+		let smallerHistory = false;
+		this.compactingIds.add(conv.id);
+		try {
+			for (let attempt = 1; attempt <= 2; attempt++) {
+				// Stop may have landed while the previous attempt wound down
+				// (between attempts there is no stream for stop() to claim):
+				// the retry must not spawn a summary task after a Stop click.
+				if (this.cancelIds[conv.id]) return 'cancelled';
+				const outcome = await this.compactAttempt(
+					conv,
+					provider,
+					model,
+					windowAtCompact,
+					smallerHistory
+				);
+				if (outcome === 'success' || outcome === 'cancelled') return outcome;
+				if (outcome === 'paused' && attempt === 1) {
+					smallerHistory = true;
+					continue;
+				}
+				if (outcome === 'paused') this.error = t('chat.compactPaused');
+				// Anchor the re-fire guard on failed/empty/paused attempts too: a
+				// persistently failing compaction must not re-run on every turn.
+				this.anchorCompactAttempt(conv);
+				return 'failed';
+			}
+			return 'failed';
+		} finally {
+			this.compactingIds.delete(conv.id);
+		}
+	}
+
+	/** The index where the kept tail starts: walk newest-back, skip superseded
+	 *  messages (out of the model context — they count neither toward the keep
+	 *  budget nor into the tail), stop at the keep budget. Always keeps at
+	 *  least the newest message, even over budget. applyCompact marks
+	 *  everything before it superseded; the paused-retry summarizes exactly
+	 *  this portion — the two must agree on the boundary. */
+	private keepFromIndex(conv: Conversation, window: number): number {
+		const keepBudgetChars = Math.floor(window * COMPACT_KEEP_RATIO * CHARS_PER_TOKEN);
+		let kept = 0;
+		let keepFrom = conv.messages.length;
+		for (let i = conv.messages.length - 1; i >= 0; i--) {
+			const m = conv.messages[i];
+			if (m.superseded) continue;
+			const len = m.content.length;
+			if (kept + len > keepBudgetChars && i < conv.messages.length - 1) break;
+			kept += len;
+			keepFrom = i;
+		}
+		return keepFrom;
+	}
+
+	/** ONE summary turn: streams the summary, applies it on a clean `done`,
+	 *  and reports how the attempt ended. `paused` = the backend paused the
+	 *  turn mid-summary — the partial text is NOT a summary and is never
+	 *  applied; the caller decides on the smaller-history retry.
+	 *  `smallerHistory` limits the summarized payload to the replaceable
+	 *  portion (the keep boundary applyCompact would supersede). */
+	private async compactAttempt(
+		conv: Conversation,
+		provider: Provider,
+		model: string,
+		windowAtCompact: number,
+		smallerHistory: boolean
+	): Promise<'success' | 'failed' | 'cancelled' | 'paused'> {
+		const channel = newId();
 		this.streams = {
 			...this.streams,
 			[conv.id]: {
@@ -3050,6 +3328,9 @@ class ChatStore {
 		this.error = null;
 		this.errorPersistent = false;
 		let compacted = false;
+		// The summary turn was paused by the backend mid-generation: the `done`
+		// that follows carries partial text — never a summary (Phase 2b).
+		let pausedMid = false;
 		// The resolve value carries the outcome: `false` = the stream ended on its
 		// own, `true` = Stop claimed this compaction. stop() claims the resolver
 		// synchronously *before* any await, so a new compaction can never receive
@@ -3069,10 +3350,21 @@ class ChatStore {
 						state.text += event.payload.text;
 						appendProseSeg(state, event.payload.text);
 						break;
+					case 'context_paused':
+						// The backend paused the summary turn mid-generation; the
+						// `done` that follows carries partial text, not a summary.
+						pausedMid = true;
+						break;
 					case 'done': {
 						const text = state.text;
 						this.closeStream(conv.id);
 						delete this.compactResolves[conv.id];
+						if (pausedMid) {
+							// Never apply a partial summary — the caller decides
+							// on the smaller-history retry.
+							finalize(false);
+							break;
+						}
 						compacted = this.applyCompact(conv, text, windowAtCompact);
 						finalize(false);
 						break;
@@ -3099,7 +3391,6 @@ class ChatStore {
 			delete this.compactResolves[conv.id];
 			this.error = `${t('chat.compactFailed')}: ${String(err)}`;
 			finalize(false);
-			this.anchorCompactAttempt(conv);
 			return 'failed';
 		}
 		// Stop may have landed between the streaming setup and the invoke: the
@@ -3120,17 +3411,45 @@ class ChatStore {
 			// Attachments ride along only if they have a payload AND the compaction
 			// provider can accept them (wireAttachments); placeholders and stale
 			// ones cannot (Phase 1g).
-			const history: ChatMessage[] = conv.messages
+			// The paused-retry (Phase 2b) summarizes ONLY the replaceable portion:
+			// everything older than the keep boundary applyCompact would supersede.
+			// That payload sits ~keep-budget tokens under the one that just paused.
+			const summarizable =
+				smallerHistory && windowAtCompact > 0
+					? conv.messages.slice(0, this.keepFromIndex(conv, windowAtCompact))
+					: conv.messages;
+			const history: ChatMessage[] = summarizable
 				.filter((m) => !m.failed && !m.superseded)
 				.map((m) => {
 					const atts = wireAttachments(m, provider, model);
 					return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
 				});
+			if (history.length === 0) {
+				// Defensive net for the paused-retry only: the replaceable portion
+				// shrank to nothing (everything already superseded/failed). There
+				// is no summary to make — report failure instead of asking the
+				// model to summarize an empty payload.
+				this.closeStream(conv.id);
+				delete this.compactResolves[conv.id];
+				this.error = t('chat.compactNothingToReplace');
+				finalize(false);
+				return 'failed';
+			}
 			const allOff =
 				!rules.enabled.global && !rules.enabled.project && !rules.enabled.provider;
 			await chatStream(
 				channel,
-				{ ...provider, model },
+				// The CAPTURED window, not a re-read of this.contextWindow: the
+				// summary turn must be measured by the backend pause guard
+				// against the window its payload was composed for (2d — a
+				// provider switch or refresh landing mid-stream cannot resize
+				// the threshold underneath it). Zero = unknown → the record's
+				// own window; the provider here IS this conversation's.
+				{
+					...provider,
+					model,
+					context_window: windowAtCompact > 0 ? windowAtCompact : provider.context_window ?? null
+				},
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },
 				// No file tools, no skills, no web tools and no command tools in a
@@ -3176,9 +3495,7 @@ class ChatStore {
 			// send re-triggers compaction.
 			return 'cancelled';
 		}
-		// Anchor the re-fire guard on failed/empty attempts too: a persistently
-		// failing compaction must not re-run on every single turn.
-		this.anchorCompactAttempt(conv);
+		if (pausedMid) return 'paused';
 		return 'failed';
 	}
 
@@ -3208,7 +3525,7 @@ class ChatStore {
 			return false;
 		}
 		// Cap the summary so summary + kept tail stay under the trigger ratio
-		// (0.5 + 0.25 < 0.8): one compaction then always frees enough space.
+		// (0.4 + 0.25 < 0.7): one compaction then always frees enough space.
 		// Cut at a paragraph boundary, marker included.
 		const maxSummaryChars = Math.floor(window * COMPACT_SUMMARY_MAX_RATIO * CHARS_PER_TOKEN);
 		if (maxSummaryChars > 0 && trimmed.length > maxSummaryChars) {
@@ -3216,21 +3533,7 @@ class ChatStore {
 			const boundary = Math.max(cut.lastIndexOf('\n\n'), cut.lastIndexOf('\n'));
 			trimmed = (boundary > 0 ? cut.slice(0, boundary + 1) : cut) + ' […]';
 		}
-		const keepBudgetChars = Math.floor(window * COMPACT_KEEP_RATIO * CHARS_PER_TOKEN);
-		let kept = 0;
-		let keepFrom = conv.messages.length;
-		for (let i = conv.messages.length - 1; i >= 0; i--) {
-			const m = conv.messages[i];
-			// Superseded messages are already out of the model context: they
-			// must not count toward the keep budget nor join the kept tail
-			// (they stay in the array for the user, marked).
-			if (m.superseded) continue;
-			const len = m.content.length;
-			// Always keep at least the newest message, even over budget.
-			if (kept + len > keepBudgetChars && i < conv.messages.length - 1) break;
-			kept += len;
-			keepFrom = i;
-		}
+		const keepFrom = this.keepFromIndex(conv, window);
 		if (keepFrom === 0) {
 			// Defensive net, not a live path: unreachable while compactDue() and
 			// compact()'s pre-check hold. Kept so a future invariant break
