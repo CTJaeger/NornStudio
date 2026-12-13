@@ -2844,12 +2844,15 @@ class ChatStore {
 
 	/** Effective context window for the compaction trigger (Phases 1c/1d):
 	 *  the resolved window, adjusted by the server's REAL pool occupancy when
-	 *  the window came from a llama.cpp probe. The server runs with
-	 *  --kv-unified (launch flags verified live 2026-12-13): ONE pool shared
-	 *  by all sequences, so the static n_ctx/np split the probe caches is
-	 *  over-conservative — but other apps' busy or RETAINED sequences take
-	 *  pool space the current conversation cannot safely use. Two caps, the
-	 *  smaller wins:
+	 *  the window came from a llama.cpp probe. The adjustment assumes ONE
+	 *  dynamic KV pool shared by all sequences (--kv-unified; the launch
+	 *  flags were verified live 2026-12-13 AND the mode is now verified per
+	 *  measurement against the per-slot n_ctx /slots reports — plan 3e, see
+	 *  the gate below): a static n_ctx/np split would make the reconstruction
+	 *  over-budget, so such servers keep the static posture. On unified
+	 *  servers the static split the probe caches is over-conservative — but
+	 *  other apps' busy or RETAINED sequences take pool space the current
+	 *  conversation cannot safely use. Two caps, the smaller wins:
 	 *  1. EVEN SHARE — pool / effective, where effective is the more
 	 *     conservative of (a) the app's own governor baseline (mirrors
 	 *     runner.rs `governor_cap`: floor(slots × 0.75) — the app never runs
@@ -2896,6 +2899,21 @@ class ChatStore {
 			!this.slotAdjustable(p) ||
 			resolved !== recordWindow
 		) {
+			return base;
+		}
+		// Pool-mode verification (plan 3e): the formula reconstructs the
+		// server-wide n_ctx as window × slots — valid only when the server
+		// shares ONE dynamic KV pool (--kv-unified). Against a static split,
+		// every sequence is hard-capped at the per-slot window and the
+		// reconstructed pool over-budgets a single sequence by the slot
+		// count. /slots carries the mode signal: the per-slot n_ctx equals
+		// the server-wide total on unified servers and the per-slot split on
+		// static ones (the same integer division the probe used), so anything
+		// at or below the resolved per-slot window — or unverifiable on a
+		// multi-slot record — refuses the adjustment and keeps the static
+		// posture. A single-slot record needs no check: pool = window, and
+		// the formula is bounded by it either way.
+		if (recordSlots > 1 && (usage.slot_ctx === null || usage.slot_ctx <= recordWindow)) {
 			return base;
 		}
 		const pool = recordWindow * recordSlots;

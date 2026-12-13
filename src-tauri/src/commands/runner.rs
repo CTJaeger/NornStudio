@@ -203,7 +203,15 @@ fn cap_system_section(system: String, window: Option<u32>) -> String {
         .map(|(i, _)| i)
         .unwrap_or(system.len());
     let mut head = &system[..byte_cut];
-    if let Some(nl) = head.rfind('\n') {
+    // Prefer the last line end inside the budget — but only while it keeps
+    // most of it: a section whose only newline sits near the start (a short
+    // header over one long line) would otherwise gut the head to almost
+    // nothing, dropping high-priority material that DID fit and making the
+    // marker's "lower-priority dropped first" account false. A mid-line cut
+    // beats that; the line preference is cosmetic.
+    if let Some(nl) = head.rfind('\n')
+        && byte_cut - nl <= byte_cut / 10
+    {
         head = &system[..nl];
     }
     let omitted = total - head.chars().count();
@@ -2283,6 +2291,25 @@ mod tests {
         // (cap − marker reserve), on a char boundary.
         assert_eq!(head.chars().count(), 2048 - SYSTEM_MARKER_RESERVE);
         assert!(head.chars().all(|c| c == 'ä'));
+        assert!(capped.chars().count() <= 2048);
+    }
+
+    /// The line-boundary preference never guts the head: a section whose only
+    /// newline sits near the start (a short header over one long line) keeps
+    /// the budget cut — dropping material that fit would misreport which
+    /// priority was cut.
+    #[test]
+    fn system_section_cap_does_not_gut_the_head() {
+        let section = format!("x\n{}", "y".repeat(3000));
+        let capped = cap_system_section(section, Some(2048));
+        let head = capped
+            .split("\n\n[System section truncated")
+            .next()
+            .unwrap();
+        // The early newline would cut the head to 1 char; the budget cut
+        // (cap − marker reserve) wins instead.
+        assert_eq!(head.chars().count(), 2048 - SYSTEM_MARKER_RESERVE);
+        assert!(head.starts_with("x\n"), "{head}");
         assert!(capped.chars().count() <= 2048);
     }
 }

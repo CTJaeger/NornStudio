@@ -243,6 +243,13 @@ export interface SlotUsage {
 	slots_busy: number;
 	slots_used: number;
 	tokens_held: number;
+	/** The per-slot `n_ctx` every slot agrees on (plan 3e — pool-mode
+	 *  verification); `null` = unverifiable (a slot omits the key, values
+	 *  disagree, or one is out of range). The window formula compares it
+	 *  against the resolved per-slot window: at or below it means a static
+	 *  `n_ctx / slots` split — the unified-pool premise breaks — and the
+	 *  adjustment is refused. */
+	slot_ctx: number | null;
 	recognized: boolean;
 }
 

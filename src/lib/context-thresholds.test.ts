@@ -15,9 +15,15 @@ const chatStore = readFileSync('src/lib/stores/chat.svelte.ts', 'utf8');
 const runner = readFileSync('src-tauri/src/commands/runner.rs', 'utf8');
 
 /** Reads a numeric constant from a source file's `const NAME ... = VALUE;`
- *  declaration (tolerates a Rust type annotation between name and `=`). */
+ *  declaration (tolerates a Rust type annotation between name and `=`).
+ *  Anchored at line start and stopped at the line end: a doc comment that
+ *  mentions the constant (an example, a renamed-constant note) ahead of the
+ *  real declaration must never capture a stray value — two wrong values
+ *  comparing "consistent" would silently pass the ordering guard below. */
 function constNumber(source: string, name: string): number {
-	const m = source.match(new RegExp(`const ${name}[^=]*=\\s*([0-9][0-9_]*(?:\\.[0-9_]+)?)`));
+	const m = source.match(
+		new RegExp(`^[ \\t]*const ${name}[^=\\n]*=\\s*([0-9][0-9_]*(?:\\.[0-9_]+)?)`, 'm')
+	);
 	assert.ok(m, `${name} declaration not found`);
 	return Number(m[1].replace(/_/g, ''));
 }

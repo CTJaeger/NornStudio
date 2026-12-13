@@ -79,6 +79,14 @@ pub struct SlotUsage {
     pub slots_used: u32,
     /// Total tokens held across all slots (Σ `n_prompt_tokens`).
     pub tokens_held: u64,
+    /// The per-slot `n_ctx` every slot agrees on (Phase 3e — pool-mode
+    /// verification), sanity-bounded like every probed value. `None` =
+    /// unverifiable: a slot omits the key, values disagree, or one falls
+    /// outside the sane range. The frontend compares it against the resolved
+    /// per-slot window: a value at or below it means the server runs a static
+    /// `n_ctx / slots` split, the unified-pool premise of the window formula
+    /// breaks, and the adjustment is refused.
+    pub slot_ctx: Option<u64>,
     /// True when the response was a `/slots`-shaped array the parser
     /// understood. False = unreachable endpoint or schema drift: the caller
     /// must treat this as "no measurement" (never fold a guess into the
@@ -590,6 +598,13 @@ fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
     let mut busy = 0u32;
     let mut used = 0u32;
     let mut held = 0u64;
+    // Phase 3e pool-mode signal: the per-slot `n_ctx`. EVERY slot must report
+    // a parseable, sane value and they must all agree — an omitted key (older
+    // build), a disagreeing or out-of-range value (drift, proxy, hostile
+    // server) makes the mode unverifiable (`None`), and the frontend keeps
+    // the static posture for multi-slot records.
+    let mut slot_ctx: Option<u64> = None;
+    let mut ctx_unverifiable = false;
     for s in slots {
         let is_busy = s
             .get("is_processing")
@@ -609,6 +624,17 @@ fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
             used += 1;
         }
         held = held.saturating_add(tokens);
+        match s.get("n_ctx").and_then(serde_json::Value::as_u64) {
+            Some(n) => match sane_window(Some(n)) {
+                Some(bounded) => match slot_ctx {
+                    None => slot_ctx = Some(u64::from(bounded)),
+                    Some(prev) if prev != u64::from(bounded) => ctx_unverifiable = true,
+                    _ => {}
+                },
+                None => ctx_unverifiable = true,
+            },
+            None => ctx_unverifiable = true,
+        }
     }
     let total = (slots.len() as u32).min(MAX_SLOTS);
     SlotUsage {
@@ -616,6 +642,7 @@ fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
         slots_busy: busy.min(total),
         slots_used: used.min(total),
         tokens_held: held,
+        slot_ctx: if ctx_unverifiable { None } else { slot_ctx },
         recognized: true,
     }
 }
@@ -1221,5 +1248,61 @@ mod tests {
         let u = llama_slots_usage(&serde_json::Value::Array(many));
         assert_eq!(u.slots_total, MAX_SLOTS);
         assert_eq!(u.slots_used, MAX_SLOTS);
+    }
+
+    /// Phase 3e: the per-slot `n_ctx` is the pool-mode signal. Reported only
+    /// when EVERY slot carries a parseable, sane value and they all agree —
+    /// a static-split server reports the per-slot value (Some(65536) for a
+    /// `-c 262144 -np 4` split), a unified one the server-wide total; an
+    /// omitted key, a disagreement, or an out-of-range value is unverifiable
+    /// (None) and the frontend keeps the static posture.
+    #[test]
+    fn slots_usage_reports_the_agreed_per_slot_ctx() {
+        let unified: serde_json::Value = serde_json::json!([
+            { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": 262144 },
+            { "id": 1, "is_processing": true, "n_prompt_tokens": 10, "n_ctx": 262144 }
+        ]);
+        assert_eq!(llama_slots_usage(&unified).slot_ctx, Some(262_144));
+
+        // A static split: the parser still REPORTS the agreed value — the
+        // mode judgment (compare against the resolved window) is the
+        // frontend's, where the resolved window lives.
+        let split: serde_json::Value = serde_json::json!([
+            { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": 65536 },
+            { "id": 1, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": 65536 }
+        ]);
+        assert_eq!(llama_slots_usage(&split).slot_ctx, Some(65_536));
+
+        for (name, body) in [
+            (
+                "missing key",
+                serde_json::json!([
+                    { "id": 0, "is_processing": false, "n_prompt_tokens": 0 }
+                ]),
+            ),
+            (
+                "disagreeing values",
+                serde_json::json!([
+                    { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": 262144 },
+                    { "id": 1, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": 65536 }
+                ]),
+            ),
+            (
+                "unparseable value",
+                serde_json::json!([
+                    { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": "262144" }
+                ]),
+            ),
+            (
+                "out-of-range value",
+                serde_json::json!([
+                    { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_ctx": u64::MAX }
+                ]),
+            ),
+        ] {
+            let u = llama_slots_usage(&body);
+            assert!(u.recognized, "{name}: response still recognized");
+            assert_eq!(u.slot_ctx, None, "{name}");
+        }
     }
 }
