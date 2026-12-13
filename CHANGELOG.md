@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-13
+
+### Changed
+
+- **Dependency updates** (dependabot): npm — `@types/node` 26.6.12, `vite`
+  8.4.2, `@sveltejs/kit` 3.5.2, `marked` 18.4.1; cargo — `env_logger`
+  0.11.13, `tokio-tungstenite` 0.30.0, `base64` 0.23.1; GitHub Actions —
+  `upload-artifact` v7, `download-artifact` v8.
+
 ## [0.36.0] - 2026-12-13
 
 ### Fixed
