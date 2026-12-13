@@ -68,7 +68,7 @@ git2 = { version = "0.21.0", features = ["ssh", "vendored-openssl"] }
 # image), and the text-attachment decode in the Anthropic wire mapping (base64).
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-base64 = "0.22"
+base64 = "0.23"
 # Phase 3a search tool: `ignore` is the gitignore/hidden-aware recursive
 # walker (respects .gitignore, skips binaries via the caller); `regex`
 # compiles the model-supplied pattern. Both are widely audited.

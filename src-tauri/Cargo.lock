@@ -3274,7 +3274,7 @@ version = "0.36.0"
 dependencies = [
  "age",
  "arboard",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ego-tree",
  "env_logger",
  "futures-util",
