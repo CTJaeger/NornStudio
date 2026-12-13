@@ -44,7 +44,7 @@ jobs:
           cp src-tauri/target/release/bundle/rpm/*.rpm artifacts/
           cp src-tauri/target/release/bundle/appimage/*.AppImage artifacts/
           cp src-tauri/target/release/bundle/pacman/*.tar.gz artifacts/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-bundles
           path: artifacts/
@@ -72,7 +72,7 @@ jobs:
           cp src-tauri/target/release/bundle/msi/*.msi artifacts/ || true
           # The raw binary is named after the cargo package, not the product name.
           cp src-tauri/target/release/norn-studio.exe "artifacts/NornStudio-windows-standalone.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-bundles
           path: artifacts/
@@ -99,7 +99,7 @@ jobs:
         run: |
           mkdir -p artifacts
           cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg artifacts/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-bundles
           path: artifacts/
