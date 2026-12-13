@@ -1021,6 +1021,9 @@ pub fn start_turn(
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
                 emit(ChatEvent::ContextSize {
                     tokens: anchored_estimate(round_estimate, anchor),
+                    // Round 1 before any usage report is the raw wire guess —
+                    // the frontend must not take its growth reference from it.
+                    anchored: anchor.is_some(),
                 });
                 let outcome = match providers::stream_chat(
                     &config,
@@ -1092,6 +1095,7 @@ pub fn start_turn(
                     anchor = Some((input, round_estimate));
                     emit(ChatEvent::ContextSize {
                         tokens: anchored_estimate(round_estimate, anchor),
+                        anchored: true,
                     });
                 }
                 // Cut off at the output limit. A call that is whole still runs;
@@ -1164,6 +1168,10 @@ pub fn start_turn(
                         log::info!(
                             "turn held: model ended with 0 tool round(s) while tools are available — fabrication-guard nudge {zero_round_nudges}/{MAX_ZERO_ROUND_NUDGES}"
                         );
+                        // The fabricated narration must not reach the screen as
+                        // an answer: void the streamed prose so the user sees
+                        // the working process that follows, not the hallucination.
+                        emit(ChatEvent::ProseVoid);
                         history.push(ChatMessage {
                             role: "user".to_string(),
                             content: "(system note: this turn has not called a \

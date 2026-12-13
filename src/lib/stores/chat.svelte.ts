@@ -698,8 +698,9 @@ export interface ChatStream {
 	lastEventAt: number;
 	/** Context fill the backend reported last. */
 	contextTokens?: number;
-	/** The backend's FIRST ContextSize estimate of this turn — the growth
-	 *  reference for the blended strip value (see turnEstimate). */
+	/** The backend's FIRST ANCHORED ContextSize estimate of this turn — the
+	 *  growth reference for the blended strip value (see turnEstimate). The
+	 *  raw chars/4 guess of round 1 never becomes the reference. */
 	est0?: number | null;
 	/** The conversation's calibrated estimate at turn start — the base of
 	 *  the blended strip value. Unset on channels that do not blend
@@ -2215,8 +2216,8 @@ class ChatStore {
 					segments: [],
 					lastEventAt: Date.now(),
 					// The blended strip value: the calibrated estimate at turn
-					// start is the base; the backend's first ContextSize event
-					// (est0) becomes the growth reference (see turnEstimate).
+					// start is the base; the backend's first ANCHORED ContextSize
+					// event (est0) becomes the growth reference (see turnEstimate).
 					est0: null,
 					estBase: this.estimateTokensOf(conv)
 				}
@@ -2247,10 +2248,23 @@ class ChatStore {
 							break;
 						case 'context_size':
 							state.contextTokens = event.payload.tokens;
-							// The first estimate of the turn is the growth reference for
-							// the blended strip value (see turnEstimate); later events
-							// ride on top of it.
-							if (state.est0 == null) state.est0 = event.payload.tokens;
+							// The growth reference for the blended strip value (see
+							// turnEstimate) is the first ANCHORED estimate: the raw
+							// chars/4 guess of round 1 runs ~2.6x high on dense
+							// content, and a reference built on it sawed the strip
+							// up-and-down at every turn-end re-anchor (user report
+							// 2026-12-13). Until one arrives the base shows.
+							if (event.payload.anchored && state.est0 == null)
+								state.est0 = event.payload.tokens;
+							break;
+						case 'prose_void':
+							// Fabrication guard fired: the prose so far was a
+							// hallucinated narration of work that never happened.
+							// Drop it from the draft answer — text and prose blocks —
+							// and keep everything else (tool rows, mid-turn user
+							// lines): the nudged round streams on as real work.
+							state.text = '';
+							state.segments = state.segments.filter((s) => s.kind !== 'prose');
 							break;
 						case 'delta':
 							// A new block after a tool: without the gap two sentences

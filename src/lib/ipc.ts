@@ -301,8 +301,16 @@ export type ChatEvent =
 	 *  reasoning, while they are still streaming in. */
 	| { type: 'tool_draft'; index: number; name: string; text: string }
 	| { type: 'reasoning'; text: string }
-	/** How full the model's context is right now, tool results included. */
-	| { type: 'context_size'; tokens: number }
+	/** How full the model's context is right now, tool results included.
+	 *  `anchored`: calibrated against the provider's real input tokens —
+	 *  only anchored events are a valid growth reference (the first round's
+	 *  pre-usage number is the raw chars/4 wire guess). */
+	| { type: 'context_size'; tokens: number; anchored: boolean }
+	/** The prose streamed so far this turn is void: the fabrication guard
+	 *  held the turn (zero tool rounds while tools were available) and the
+	 *  draft answer was a hallucinated narration. Drop it; the work that
+	 *  follows streams as real. */
+	| { type: 'prose_void' }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string; change?: FileChange }
 	/** The model requested the tool but the tool loop ended before it ran

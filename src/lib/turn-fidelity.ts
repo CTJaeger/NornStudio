@@ -4,7 +4,7 @@
 
 /** The live context-strip value during a streaming turn: the conversation's
  *  calibrated estimate at turn start, plus whatever the backend's estimate
- *  grew beyond its FIRST event of this turn.
+ *  grew beyond its FIRST ANCHORED event of this turn.
  *
  *  The backend's raw number is a chars/4 wire guess — inflated ~1.8x on
  *  dense content — while the post-turn value is calibrated against the
@@ -15,11 +15,14 @@
  *
  *  - No calibrated base (fresh conversation): the raw streamed value —
  *    chars/4 is the only basis there is, unchanged behavior.
- *  - Before the first context_size event: the base (the strip shows the
- *    calibrated number from the turn's start).
+ *  - Before the first ANCHORED context_size event: the base (the strip
+ *    shows the calibrated number from the turn's start). Round 1's
+ *    pre-usage estimate is the raw chars/4 wire guess (~2.6x high on dense
+ *    content) and must not become the growth reference — a reference built
+ *    on it sawed the strip at every turn-end re-anchor.
  *  - With a base: base + max(0, streamed − est0), where est0 is the
- *    backend's first estimate of this turn — the growth reference the
- *    backend is consistent about.
+ *    backend's first anchored estimate of this turn — the growth reference
+ *    on a true-token basis.
  */
 export function turnEstimate(
 	estBase: number | null | undefined,

@@ -17,7 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count and tool availability), and such a turn is held ONCE with a nudge
   to do the real work or state plainly that no tools were used. A turn
   that only narrated work it never did (user report 2026-12-13) is now
-  caught in the loop AND at a glance.
+  caught in the loop AND at a glance. When the guard holds the turn, the
+  fabricated narration is voided on screen: the draft answer drops and the
+  user sees the working process that follows, never the hallucination
+  standing in for it.
 
 ### Fixed
 
@@ -29,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real input tokens in BOTH directions: dense content stays inflated no
   more (it read as lost content), sparse content no longer under-estimates
   (the 85% pause could fire late).
+- **The strip no longer saws up-and-down between turns** — the growth
+  reference is now the first ANCHORED backend estimate instead of round 1's
+  raw chars/4 guess, which ran ~2.6x high on dense conversations (the test
+  chat tokenizes at 10.4 chars/token) and dropped back at every turn-end
+  re-anchor (user report 2026-12-13). Growth now rides a true-token basis,
+  so the strip moves with the real context.
 
 ## [0.34.1] - 2026-12-13
 

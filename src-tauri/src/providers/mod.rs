@@ -297,9 +297,24 @@ pub enum ChatEvent {
         text: String,
     },
     /// How full the model's context is right now, tool results included.
+    /// `anchored`: the number is calibrated against the provider's real
+    /// input tokens (the growth term rides a true-token basis). The first
+    /// round's pre-usage estimate is NOT anchored — it is the raw chars/4
+    /// wire guess, inflated on dense content — so the frontend only takes
+    /// its growth reference from anchored events (user report 2026-12-13:
+    /// the strip sawed up-and-down every turn while the guess rode ~2.6x
+    /// too high and each turn-end re-anchor dropped it back).
     ContextSize {
         tokens: u64,
+        anchored: bool,
     },
+    /// The prose streamed so far this turn is VOID: the fabrication guard
+    /// held the turn because the model ended with zero tool rounds while
+    /// tools were available. The frontend drops the draft answer (it was
+    /// a hallucinated narration of work that never happened) and keeps the
+    /// process visible: the nudged round that follows streams as real
+    /// work. The transcript never keeps the fabricated text.
+    ProseVoid,
     /// The model requested a workspace file tool (shown live in the bubble).
     ToolCall {
         name: String,
