@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-13
+
+### Fixed
+
+- **KV pool-mode verification** — the live slot budget reconstructs the
+  server-wide context as window × slots, valid only when the server shares
+  ONE dynamic KV pool (`--kv-unified`). The per-slot `n_ctx` that `/slots`
+  reports now verifies the mode on every measurement: a static-split server
+  — or an unverifiable measurement on a multi-slot record — refuses the
+  occupancy adjustment and keeps the conservative static posture, so a
+  single conversation is never budgeted against a pool the server does not
+  share.
+
 ## [0.34.0] - 2026-12-13
 
 ### Added

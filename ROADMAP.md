@@ -893,10 +893,12 @@ paused summary turn could apply partial text or livelock.
       payloads ride the backend token estimate; local endpoints get
       `max_tokens=32768`; a base_url re-point drops the probe cache so the
       new server is re-probed.
-
-Next candidate: verify the pool MODE at probe time (per-slot `n_ctx` vs
-/props `n_ctx`) so a server WITHOUT unified KV refuses the slot adjustment
-(plan item 3e) — a pool formula over-budget on static-split servers.
+- [x] (0.34.1) Pool-mode verification: the per-slot `n_ctx` reported by
+      `/slots` verifies the unified-KV assumption on every measurement — a
+      static-split server, or an unverifiable one on a multi-slot record,
+      refuses the slot adjustment and keeps the static posture, so a single
+      conversation is never budgeted against a pool the server does not
+      share.
 
 ## Long-Term Vision (post-MVP)
 
