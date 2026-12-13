@@ -9,9 +9,9 @@
 generation) and the 0.31.0 work-surface batch (targeted file edits, change
 review with the project summary rail, terminal and web preview panels, MCP
 servers, the project session tree, programs started from chat) shipped
-through 0.31.0 (2026-12-12); the 0.32.0 settings rework and the 0.33.0
-fixed work base follow on develop. What is left of the plan lives in the
-Long-Term Vision below.
+through 0.31.0 (2026-12-12); the 0.32.0 settings rework, the 0.33.0
+fixed work base, and the 0.34.0 context guard follow on develop. What is
+left of the plan lives in the Long-Term Vision below.
 
 ---
 
@@ -865,6 +865,38 @@ automatically, existing folders elsewhere can still be added by hand.
       `<workBase>/<name>` via the `project_create` command (name
       validation, no clobbering, verified under the base); the folder
       dialog stays the path for existing folders from anywhere.
+
+## Phase 9 — Context guard (0.34.0)
+
+Long conversations overflowed the model's context window and the model
+started hallucinating: the compaction trigger could be disarmed by an
+unknown window, every turn inherited the ACTIVE chat's window, and a
+paused summary turn could apply partial text or livelock.
+
+- [x] Context-window governor: local openai_compat servers auto-probe on
+      save, at startup, and after a model change; unknown windows budget
+      against a conservative fallback floor (status-strip warning); live
+      `/slots` occupancy feeds the effective window (shared KV pool
+      formula, TTL-cached, dead-server-tolerant); manual overrides pass
+      through untouched.
+- [x] Per-conversation wire window: send() and auto-resume resolve the
+      window for the provider+model the history actually goes to; the
+      threshold coupling (trigger 0.7 < pause 0.85 = backend 850‰) is
+      enforced by a cross-language source-scanning test.
+- [x] Overflow defence: backend pause at 85% with a paused-retry summary
+      (partial text never applied, replaceable-history retry, second pause
+      leaves the history untouched), cycle guard, stranded queue flushes,
+      Stop honoured on every path, ownership guards against stream
+      overwrite.
+- [x] Hardening: the joined system section is capped at 25% of the window
+      with a visible truncation marker charged against the cap; attachment
+      payloads ride the backend token estimate; local endpoints get
+      `max_tokens=32768`; a base_url re-point drops the probe cache so the
+      new server is re-probed.
+
+Next candidate: verify the pool MODE at probe time (per-slot `n_ctx` vs
+/props `n_ctx`) so a server WITHOUT unified KV refuses the slot adjustment
+(plan item 3e) — a pool formula over-budget on static-split servers.
 
 ## Long-Term Vision (post-MVP)
 

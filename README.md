@@ -88,17 +88,20 @@ Settings → Modules.
 
 ## Status
 
-Version 0.31.1 — Phases 0 through 5 complete (skeleton, provider registry &
+Version 0.34.0 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project
 workspaces with parallel chat turns, and the Rules page over the shared
 global rules file), plus the full specialist-review follow-up batches, the
 0.30.x agent-UX batch (decision cards, mid-turn message queue, ComfyUI image
-generation, raised tool-round ceiling) and the 0.31.0 batch: targeted file
+generation, raised tool-round ceiling), the 0.31.0 batch (targeted file
 edits with change review and undo, the project summary rail, terminal and
 web preview panels, MCP server tools, and programs started straight from
-chat. See [ROADMAP.md](ROADMAP.md) for the plan and progress.
+chat), the 0.32.0 settings rework, the 0.33.0 fixed work base, and the
+0.34.0 context guard: auto-probed provider windows, a per-conversation wire
+window, and overflow defence that survives its own pauses. See
+[ROADMAP.md](ROADMAP.md) for the plan and progress.
 
 ## Development
 

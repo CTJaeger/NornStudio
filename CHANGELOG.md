@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-13
+
+### Added
+
+- **Context-window governor** — local providers auto-probe on save, at
+  startup, and after a model change (a fresh probe replaces the probe
+  cache; a manual override always wins). A provider whose window is still
+  unknown budgets against a conservative fallback floor instead of
+  silently disarming compaction — the status strip warns the limit is a
+  guess. Live `/slots` occupancy feeds the effective window: the shared KV
+  pool divided by the slots actually holding it, minus a compaction
+  buffer, capped by the truly free pool.
+- **Per-conversation wire window** — every turn is measured by the backend
+  pause guard against the window of the server its history actually goes
+  to; background queue flushes and paused-turn resumes no longer inherit
+  the active chat's window.
+- **Overflow defence** — compaction triggers at 70% of the window and the
+  backend pauses a turn at 85%; a summary turn the backend pauses never
+  applies its partial text and retries once with only the replaceable
+  history. Auto-resume stops cycling when compaction cannot free enough
+  space, flushes stranded queue messages, and Stop is honoured on every
+  path.
+- **Capped system section** — the assembled rules/system section rides
+  every turn and is capped at 25% of the resolved window; truncation is
+  visible to the model (an explicit marker with the omitted character
+  count) and low-priority material drops first.
+- **Attachments and bounded local generation** — image and file payloads
+  count toward the backend token estimate (images flat, files by payload
+  length), and local OpenAI-compatible endpoints get `max_tokens=32768`
+  so unbounded thinking-mode output cannot eat the slot.
+
 ## [0.33.0] - 2026-12-12
 
 ### Added
