@@ -1,0 +1,47 @@
+/** Turn-fidelity helpers (plan: .agent-plan-turn-fidelity.md, 2026-12-13).
+ *  Pure functions, separate from the Svelte store so node:test can cover
+ *  them without running any rune machinery. */
+
+/** The live context-strip value during a streaming turn: the conversation's
+ *  calibrated estimate at turn start, plus whatever the backend's estimate
+ *  grew beyond its FIRST event of this turn.
+ *
+ *  The backend's raw number is a chars/4 wire guess — inflated ~1.8x on
+ *  dense content — while the post-turn value is calibrated against the
+ *  server's real input_tokens. Showing the raw number mid-turn and the
+ *  calibrated one after made the strip jump DOWN at every turn end, which
+ *  read as "the content reset" (user report 2026-12-13). The blend never
+ *  dips below the calibrated base and never shows the uncalibrated spike:
+ *
+ *  - No calibrated base (fresh conversation): the raw streamed value —
+ *    chars/4 is the only basis there is, unchanged behavior.
+ *  - Before the first context_size event: the base (the strip shows the
+ *    calibrated number from the turn's start).
+ *  - With a base: base + max(0, streamed − est0), where est0 is the
+ *    backend's first estimate of this turn — the growth reference the
+ *    backend is consistent about.
+ */
+export function turnEstimate(
+	estBase: number | null | undefined,
+	est0: number | null | undefined,
+	streamed: number | undefined,
+	fallback: number
+): number {
+	if (estBase === null || estBase === undefined) return streamed ?? fallback;
+	if (streamed === undefined) return estBase;
+	if (est0 === null || est0 === undefined) return estBase;
+	return estBase + Math.max(0, streamed - est0);
+}
+
+/** Whether a finished turn gets the no-tool-use flag: the model called
+ *  nothing while tools WERE available. `toolActivity` is the number of tool
+ *  entries the frontend observed for the turn — an independent cross-check
+ *  that the backend's round count and the event stream agree before the
+ *  bubble is marked. */
+export function noToolsFlag(
+	toolRounds: number | null | undefined,
+	toolsEnabled: boolean | null | undefined,
+	toolActivity: number
+): boolean {
+	return toolActivity === 0 && toolsEnabled === true && toolRounds === 0;
+}

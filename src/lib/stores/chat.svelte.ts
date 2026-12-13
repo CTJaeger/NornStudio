@@ -60,6 +60,7 @@ import {
 	type Usage
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
+import { noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { isImageMime, visionSupported } from '../attachments';
 import { t } from '../i18n';
 import { notifyAway } from '../notify';
@@ -143,6 +144,11 @@ export interface ChatMsg {
 	/** Workspace file tool runs this turn produced (shown as a log line per
 	 *  call: name, target path, outcome). */
 	tools?: ToolActivity[];
+	/** The turn ended with ZERO tool calls while tools were available
+	 *  (fabrication guard, user report 2026-12-13): the bubble carries a
+	 *  subtle "no tool use" mark, so a narrated-but-never-run task is
+	 *  visible at a glance. Stamped at turn end; legacy messages lack it. */
+	noTools?: boolean;
 	/** Ordered transcript segments (prose blocks, tool rows, mid-turn user
 	 *  lines) for turns that had tool activity: the flat lines render outside
 	 *  the bubble, the trailing prose block becomes the bubble's final report.
@@ -692,6 +698,13 @@ export interface ChatStream {
 	lastEventAt: number;
 	/** Context fill the backend reported last. */
 	contextTokens?: number;
+	/** The backend's FIRST ContextSize estimate of this turn — the growth
+	 *  reference for the blended strip value (see turnEstimate). */
+	est0?: number | null;
+	/** The conversation's calibrated estimate at turn start — the base of
+	 *  the blended strip value. Unset on channels that do not blend
+	 *  (compaction summary turns): the raw streamed value then shows. */
+	estBase?: number | null;
 	/** Round-limit auto-continue notice: seconds until the loop resumes by
 	 *  itself. Cleared when the first tool result of the new segment lands. */
 	autoContinueSecs?: number;
@@ -2200,7 +2213,12 @@ class ChatStore {
 					historyChars,
 					tools: [],
 					segments: [],
-					lastEventAt: Date.now()
+					lastEventAt: Date.now(),
+					// The blended strip value: the calibrated estimate at turn
+					// start is the base; the backend's first ContextSize event
+					// (est0) becomes the growth reference (see turnEstimate).
+					est0: null,
+					estBase: this.estimateTokensOf(conv)
 				}
 			};
 			// Name the operation in the status bar for the whole stream;
@@ -2229,6 +2247,10 @@ class ChatStore {
 							break;
 						case 'context_size':
 							state.contextTokens = event.payload.tokens;
+							// The first estimate of the turn is the growth reference for
+							// the blended strip value (see turnEstimate); later events
+							// ride on top of it.
+							if (state.est0 == null) state.est0 = event.payload.tokens;
 							break;
 						case 'delta':
 							// A new block after a tool: without the gap two sentences
@@ -2354,8 +2376,16 @@ class ChatStore {
 							const chars = state.historyChars;
 							const tools = state.tools;
 							const segments = state.segments;
+							// Fabrication-guard flag (2026-12-13): zero tool rounds while
+							// tools were available — the backend's round count and the
+							// observed tool activity must agree (see noToolsFlag).
+							const noTools = noToolsFlag(
+								event.payload.tool_rounds,
+								event.payload.tools_enabled,
+								tools.length
+							);
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments);
+							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools);
 							if (tools.some((tool) => tool.change)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
@@ -2602,6 +2632,9 @@ class ChatStore {
 	/** Writes the final assistant message; single writer per turn.
 	 *  `historyChars` (the chars sent this turn) plus a reported
 	 *  `input_tokens` re-anchor the token estimate for the next turn.
+	 *  `noTools` marks a turn that ended with zero tool calls while
+	 *  tools were available (fabrication guard): the bubble carries
+	 *  the "no tool use" mark.
 	 *  Async: the final persist is awaited so the error precedence below
 	 *  knows whether the write landed; callers fire and forget. */
 	private async writeFinal(
@@ -2612,7 +2645,8 @@ class ChatStore {
 		failure?: string,
 		historyChars?: number,
 		tools?: ToolActivity[],
-		segments?: StreamSeg[]
+		segments?: StreamSeg[],
+		noTools?: boolean
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
 		const suggestion = failure ? null : findSuggestion(text);
@@ -2625,6 +2659,7 @@ class ChatStore {
 						failed: failure,
 						...(suggestion ? { suggestion } : {}),
 						...(tools?.length ? { tools } : {}),
+						...(noTools ? { noTools: true } : {}),
 						...(segs ? { segs } : {})
 					}
 				: m
@@ -2968,10 +3003,15 @@ class ChatStore {
 		this.windowProviderId = provider.id;
 	}
 
-	/** Context fill for display: what the running turn reports, else the
-	 *  estimate of the history. */
+	/** Context fill for display: the running turn shows the BLENDED
+	 *  estimate (calibrated base + the backend's growth since its first
+	 *  event, see turnEstimate), else the history estimate. The raw
+	 *  backend number alone jumped DOWN at turn end (uncalibrated chars/4
+	 *  guess -> calibrated anchor) and read as lost content. */
 	get contextTokens(): number {
-		return this.activeStream?.contextTokens ?? this.estimatedTokens;
+		const stream = this.activeStream;
+		if (!stream) return this.estimatedTokens;
+		return turnEstimate(stream.estBase, stream.est0, stream.contextTokens, this.estimatedTokens);
 	}
 
 	/** Estimated context tokens of the active conversation: the backend's

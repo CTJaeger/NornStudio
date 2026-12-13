@@ -58,6 +58,12 @@ const CONTEXT_PAUSE_PER_MILLE: u64 = 850;
 /// failing commands), so a failing tail gets a retry nudge instead of a
 /// silent stop. Bounded: beyond that the model's word stands.
 const MAX_END_NUDGES: u32 = 2;
+/// How often one turn may be held when the model tries to end with ZERO tool
+/// rounds while tools ARE available: a fabricated turn (user report
+/// 2026-12-13 — "Let me inspect… Found it…" with no tool call at all) gets
+/// one nudge to do the real thing or state plainly that it used no tools.
+/// Bounded at 1: a genuine Q&A turn must not pay for a retry loop.
+const MAX_ZERO_ROUND_NUDGES: u32 = 1;
 /// Identical consecutive tool rounds that mean "stuck": a degraded model
 /// repeats the same action instead of progressing (user report 2026-12-11 —
 /// an endless loop of the same command). Counts repeats after the first
@@ -169,6 +175,23 @@ fn estimate_history_tokens(history: &[ChatMessage], system: Option<&str>) -> u64
         }
     }
     chars / 4 + image_tokens
+}
+
+/// The estimate to enforce and stream once the provider has reported real
+/// usage: its input-token count, plus the chars/4 growth (tool results,
+/// assistant messages) since the anchored round. `anchor` is
+/// (real input tokens, the raw estimate of the round that reported them).
+/// The raw chars/4 guess alone inflates dense content ~1.8x (the strip read
+/// as "content reset" when the turn-end calibration dropped it — user report
+/// 2026-12-13) and under-estimates sparse content (a late pause); the real
+/// count corrects both directions, and the growth term stays chars/4 —
+/// over-estimating growth is the safe direction for the pause guard.
+/// Without an anchor (before the first usage report) the raw estimate stands.
+fn anchored_estimate(estimate: u64, anchor: Option<(u64, u64)>) -> u64 {
+    match anchor {
+        Some((real, est_at)) => real.saturating_add(estimate.saturating_sub(est_at)),
+        None => estimate,
+    }
 }
 
 /// The truncation marker rides WITH the head, so head + marker must fit the
@@ -797,13 +820,18 @@ pub fn start_turn(
             // Assigned on every loop iteration; the context-pause break
             // exits before the first assignment, hence the explicit None.
             let mut usage = None;
-            let mut uncounted = 0u64;
+            // (real input tokens, the raw estimate of the round that reported
+            // them) — the estimate's calibration anchor; see
+            // anchored_estimate. Re-anchored on every round that reports
+            // usage, so the newest real count is the base.
+            let mut anchor: Option<(u64, u64)> = None;
             let mut rounds = 0u32;
             let mut parse_retries = 0u32;
             // Failing tool results since the last success, and the retry
-            // nudges already spent (MAX_END_NUDGES).
+            // nudges already spent (MAX_END_NUDGES / MAX_ZERO_ROUND_NUDGES).
             let mut tool_failures = 0u32;
             let mut end_nudges = 0u32;
+            let mut zero_round_nudges = 0u32;
             // Stuck detection: the previous round's call signature, the
             // identical-repeat streak, the all-fail round streak, whether the
             // last round's failures were pre-execution rejections, and the
@@ -838,7 +866,13 @@ pub fn start_turn(
                 // model call, pause here so the frontend can compact and
                 // resume instead of the turn dying over the top.
                 if let Some(window) = config.context_window {
-                    let est = estimate_history_tokens(&history, system.as_deref());
+                    // The anchored estimate once usage has been reported:
+                    // dense content used to pause early (inflated guess) and
+                    // sparse content late (under-estimate) — both wrong.
+                    let est = anchored_estimate(
+                        estimate_history_tokens(&history, system.as_deref()),
+                        anchor,
+                    );
                     if est * 1000 >= u64::from(window) * CONTEXT_PAUSE_PER_MILLE {
                         log::warn!(
                             "turn paused: {est} estimated tokens against a {window}-token window — the frontend will compact and resume"
@@ -986,7 +1020,7 @@ pub fn start_turn(
                 let specs = (!specs.is_empty()).then_some(specs);
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
                 emit(ChatEvent::ContextSize {
-                    tokens: round_estimate + uncounted,
+                    tokens: anchored_estimate(round_estimate, anchor),
                 });
                 let outcome = match providers::stream_chat(
                     &config,
@@ -1044,15 +1078,20 @@ pub fn start_turn(
                     }
                 };
                 usage = outcome.usage;
-                // The provider's own count also covers what the estimate
-                // cannot see (tool specs, templates): carry the difference.
+                // The provider's own count anchors the estimate: it covers
+                // what the chars/4 guess cannot see (tool specs, templates)
+                // AND corrects the guess in both directions — the old one-way
+                // correction only lifted the estimate, leaving dense content
+                // inflated all turn (the strip "reset" at turn end, user
+                // report 2026-12-13). Input tokens only: the output rides the
+                // next round's history, and the growth term already counts
+                // it — adding it here would double-count.
                 if let Some(u) = &usage
                     && let Some(input) = u.input_tokens
                 {
-                    let real = input + u.output_tokens.unwrap_or(0);
-                    uncounted = real.saturating_sub(round_estimate);
+                    anchor = Some((input, round_estimate));
                     emit(ChatEvent::ContextSize {
-                        tokens: round_estimate + uncounted,
+                        tokens: anchored_estimate(round_estimate, anchor),
                     });
                 }
                 // Cut off at the output limit. A call that is whole still runs;
@@ -1109,6 +1148,37 @@ pub fn start_turn(
                             attachments: None,
                         });
                         rounds += 1;
+                        continue;
+                    } else if rounds == 0 && tools_enabled && zero_round_nudges < MAX_ZERO_ROUND_NUDGES {
+                        // Fabrication guard (user report 2026-12-13): a turn
+                        // that never called a tool while tools ARE available
+                        // ends in plain text — often a hallucinated narration
+                        // of work it never did ("Let me inspect… Found it…"
+                        // with zero tool calls). Hold ONCE and demand the
+                        // real thing or an explicit no-tool statement.
+                        // Deliberately NOT counted as a tool round (unlike
+                        // the failing-tail nudge above): the turn still
+                        // reports 0 rounds, so the frontend's no-tool-use
+                        // flag stays truthful.
+                        zero_round_nudges += 1;
+                        log::info!(
+                            "turn held: model ended with 0 tool round(s) while tools are available — fabrication-guard nudge {zero_round_nudges}/{MAX_ZERO_ROUND_NUDGES}"
+                        );
+                        history.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: "(system note: this turn has not called a \
+                                      single tool, yet tools are available. If \
+                                      the user asked for a change or a \
+                                      verification, do it for real with tools \
+                                      now — never describe work you have not \
+                                      done. If this is genuinely a question, \
+                                      answer it directly and state plainly \
+                                      that you used no tools.)"
+                                .to_string(),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            attachments: None,
+                        });
                         continue;
                     }
                     // The model answered in plain text: the turn ends here.
@@ -1497,7 +1567,11 @@ pub fn start_turn(
             });
             log::info!("turn done after {rounds} tool round(s)");
             midturn_clear(&channel_for_approval);
-            emit(ChatEvent::Done { usage });
+            emit(ChatEvent::Done {
+                usage,
+                tool_rounds: rounds,
+                tools_enabled,
+            });
             Ok(())
         }
         .await;
@@ -2165,7 +2239,8 @@ async fn write_file_approved(
 #[cfg(test)]
 mod tests {
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, cap_system_section, estimate_history_tokens,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, anchored_estimate, cap_system_section,
+        estimate_history_tokens,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2231,6 +2306,23 @@ mod tests {
             estimate_history_tokens(&[both], None),
             IMAGE_TOKEN_ESTIMATE + 100
         );
+    }
+
+    /// Turn fidelity (2026-12-13): the real input-token count anchors the
+    /// estimate and the chars/4 growth rides on top — in BOTH directions.
+    #[test]
+    fn anchored_estimate_tracks_real_usage_plus_growth() {
+        // No usage yet: the raw chars/4 guess stands.
+        assert_eq!(anchored_estimate(500, None), 500);
+        // Dense content: the guess (500) over-counted the real (400); the
+        // anchor pulls it DOWN and only the growth since adds back.
+        assert_eq!(anchored_estimate(700, Some((400, 500))), 600);
+        // Growth never goes negative: the current guess below the anchored
+        // round's estimate saturates to the real count alone.
+        assert_eq!(anchored_estimate(300, Some((400, 500))), 400);
+        // Sparse content: the guess (500) under-counted the real (600); the
+        // anchor lifts it up (the old one-way correction could only lift).
+        assert_eq!(anchored_estimate(500, Some((600, 500))), 600);
     }
 
     /// Phase 3a: the system section is capped at a quarter of the resolved

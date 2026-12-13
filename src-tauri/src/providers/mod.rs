@@ -378,6 +378,14 @@ pub enum ChatEvent {
     },
     Done {
         usage: Option<Usage>,
+        /// Tool rounds the turn actually ran. A fabrication-guard nudge does
+        /// NOT count: a held 0-tool turn must still report 0 so the
+        /// frontend's no-tool-use flag stays truthful.
+        tool_rounds: u32,
+        /// Whether any tool surface was enabled for this turn (file/web/
+        /// command/image/MCP tools) — the frontend flags 0-round turns only
+        /// when the model COULD have acted.
+        tools_enabled: bool,
     },
     Failed {
         message: String,

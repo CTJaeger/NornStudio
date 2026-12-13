@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **No-tool-use flag & fabrication guard** — a turn that ends with zero
+  tool calls while tools ARE available now carries a subtle "no tool use"
+  mark on the reply bubble (the completion event reports the turn's round
+  count and tool availability), and such a turn is held ONCE with a nudge
+  to do the real work or state plainly that no tools were used. A turn
+  that only narrated work it never did (user report 2026-12-13) is now
+  caught in the loop AND at a glance.
+
+### Fixed
+
+- **The context strip no longer looks "reset" at turn end** — during a
+  turn the live estimate blends the conversation's calibrated base with
+  the backend's wire-estimate growth instead of showing the raw chars/4
+  guess that jumped down when the turn-end calibration re-anchored (user
+  report 2026-12-13). The backend estimate now anchors on the provider's
+  real input tokens in BOTH directions: dense content stays inflated no
+  more (it read as lost content), sparse content no longer under-estimates
+  (the 85% pause could fire late).
+
 ## [0.34.1] - 2026-12-13
 
 ### Fixed

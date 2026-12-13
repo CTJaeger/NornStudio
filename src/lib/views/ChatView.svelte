@@ -1416,7 +1416,7 @@ function newChat(): void {
 						class:superseded={msg.superseded}
 						title={msg.role === 'assistant' && msg.model ? msg.model : undefined}
 					>
-						{#if msg.compacted || msg.superseded}
+						{#if msg.compacted || msg.superseded || msg.noTools}
 							<div class="role">
 								{#if msg.compacted}
 									<span class="who" title={t('chat.compactedHint')}>{t('chat.compactedLabel')}</span>
@@ -1424,6 +1424,11 @@ function newChat(): void {
 								<!-- Readable, but out of the model context. -->
 								{#if msg.superseded}
 									<span class="who" title={t('chat.supersededHint')}>{t('chat.supersededLabel')}</span>
+								{/if}
+								<!-- Fabrication guard (2026-12-13): the turn ended with zero
+								     tool calls while tools were available. -->
+								{#if msg.noTools}
+									<span class="no-tools" title={t('chat.noToolsHint')}>{t('chat.noToolsLabel')}</span>
 								{/if}
 							</div>
 						{/if}
@@ -2374,6 +2379,10 @@ function newChat(): void {
 	.msg .role .who {
 		font-size: 11px;
 		color: var(--fg-muted);
+	}
+	.msg .role .no-tools {
+		font-size: 11px;
+		color: var(--fg-warning, #b26a00);
 	}
 	.msg .body {
 		font-size: calc(15px * var(--chat-scale, 1));

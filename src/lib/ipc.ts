@@ -347,7 +347,11 @@ export type ChatEvent =
 			question: string;
 			options: QuestionOption[];
 	  }
-	| { type: 'done'; usage: Usage | null }
+	/** The turn finished. `tool_rounds` counts the tool rounds actually run
+	 *  (a fabrication-guard nudge does NOT count); `tools_enabled` says
+	 *  whether any tool surface was available — together they drive the
+	 *  no-tool-use flag on the bubble. */
+	| { type: 'done'; usage: Usage | null; tool_rounds: number; tools_enabled: boolean }
 	| { type: 'failed'; message: string };
 
 /** Which secret store is active (mirrors Rust `KeyStatus`; serde lowercase). */

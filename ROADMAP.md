@@ -900,6 +900,23 @@ paused summary turn could apply partial text or livelock.
       conversation is never budgeted against a pool the server does not
       share.
 
+## Phase 10 — Turn fidelity (0.35.0)
+
+Incident 2026-12-13: the model answered an actionable task with a
+hallucinated tool narration and ZERO tool calls, and the context strip
+appeared to "reset" at turn end — two estimation bases (in-turn chars/4
+wire guess vs post-turn server calibration) oscillating around every turn.
+
+- [x] Calibrated live estimate: the backend anchors its streamed estimate
+      on the provider's real input tokens (both directions — dense content
+      no longer pauses early on an inflated guess, sparse content no longer
+      pauses late); the frontend strip blends the calibrated base with the
+      backend's growth, so it can never jump DOWN at turn end.
+- [x] No-tool-use flag: a turn that ends with zero tool rounds while tools
+      were available is stamped and marked in the bubble ("no tool use");
+      a bounded fabrication-guard nudge (cap 1) holds such a turn once and
+      demands the real work or an explicit no-tool statement.
+
 ## Long-Term Vision (post-MVP)
 
 - [x] MCP (Model Context Protocol) client support (0.31.0: program and HTTP

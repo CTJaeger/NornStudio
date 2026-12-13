@@ -585,6 +585,8 @@ export default {
 	'chat.toolLogHide': 'Hide the full tool log',
 	'chat.stoppedNote': 'The tool loop stopped before the model finished:',
 	'chat.stoppedHint': 'Send "continue" to resume where it stopped.',
+	'chat.noToolsLabel': 'no tool use',
+	'chat.noToolsHint': 'The model answered without calling any tool — if you asked for a change, verify that it actually happened.',
 	'chat.autoContinueNote': 'Tool-loop round limit reached — the loop continues by itself after a short pause; Stop cancels.',
 	'chat.questionOther': 'Other…',
 	'chat.questionOtherPlaceholder': 'Type your answer…',

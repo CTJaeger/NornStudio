@@ -586,6 +586,8 @@ export default {
 	'chat.toolLogHide': 'Das vollständige Tool-Protokoll ausblenden',
 	'chat.stoppedNote': 'Die Tool-Schleife wurde beendet, bevor das Modell fertig war:',
 	'chat.stoppedHint': 'Sende „continue“, um an der Stelle weiterzumachen.',
+	'chat.noToolsLabel': 'keine Tool-Nutzung',
+	'chat.noToolsHint': 'Das Modell hat geantwortet, ohne ein Tool aufzurufen — wenn du eine Änderung verlangt hast, prüfe, ob sie wirklich stattgefunden hat.',
 	'chat.autoContinueNote': 'Rundenlimit der Tool-Schleife erreicht — die Schleife setzt nach kurzer Pause von selbst fort; Stopp bricht ab.',
 	'chat.questionOther': 'Sonstiges…',
 	'chat.questionOtherPlaceholder': 'Antwort eintippen…',
