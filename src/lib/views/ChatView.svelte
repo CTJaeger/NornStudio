@@ -2395,6 +2395,29 @@ function newChat(): void {
 		padding: 10px 16px;
 		background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel));
 	}
+	/* The settled final report sits in its own bubble again (user ask
+	   2026-12-13: the flat full-width answer lost the container that made
+	   "this is the report" visible at a glance). Streaming narration stays
+	   flat outside; only the settled report bubbles. */
+	.msg.assistant .body {
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: 16px;
+		padding: 12px 16px;
+	}
+	/* The Strato pilcrow in front of headings without the model's own
+	   emoji; the span is inserted by the markdown renderer. Masked so the
+	   mark takes the accent color and scales with the heading. */
+	:global(.hd-mark) {
+		display: inline-block;
+		width: 0.8em;
+		height: 0.8em;
+		margin-right: 0.45em;
+		vertical-align: -0.05em;
+		background: var(--accent);
+		mask: url('../../../assets/icons/strato/heading.svg') center / contain no-repeat;
+		-webkit-mask: url('../../../assets/icons/strato/heading.svg') center / contain no-repeat;
+	}
 	.plain {
 		white-space: pre-wrap;
 	}

@@ -63,10 +63,21 @@ function codeBlock(code: string, lang: string): string {
 }
 
 marked.setOptions({ gfm: true, breaks: true });
+/** Headings whose text starts with a symbol/emoji (the model's own icon)
+ *  keep it; plain headings get the Strato pilcrow mark in front, so sections
+ *  scan at a glance in a long answer (user ask 2026-12-13). */
+const HEADING_OWN_ICON = /^[\p{Extended_Pictographic}\p{So}]/u;
 marked.use({
 	renderer: {
 		code({ text, lang }) {
 			return codeBlock(text, (lang ?? '').trim().split(/\s/)[0]);
+		},
+		heading({ tokens, depth }) {
+			const inline = this.parser.parseInline(tokens);
+			const mark = HEADING_OWN_ICON.test(inline.replace(/<[^>]*>/g, ''))
+				? ''
+				: '<span class="hd-mark" aria-hidden="true"></span>';
+			return `<h${depth}>${mark}${inline}</h${depth}>`;
 		}
 	}
 });

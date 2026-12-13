@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-anchor (user report 2026-12-13). Growth now rides a true-token basis,
   so the strip moves with the real context.
 
+### Changed
+
+- **The chat's final report sits in a bubble again** — the settled final
+  summary message renders inside a bordered panel bubble; the streaming
+  narration stays flat outside it (user ask 2026-12-13).
+- **Headings carry an icon** — a Strato pilcrow mark precedes headings
+  without the model's own emoji, so sections scan at a glance in long
+  answers; headings that already start with an emoji keep it.
+
 ## [0.34.1] - 2026-12-13
 
 ### Fixed
