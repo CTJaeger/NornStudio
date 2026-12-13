@@ -73,6 +73,12 @@ const GLOBAL = 'global';
 function buildGroups(): PanelGroup[] {
 	const groups = new Map<string, PanelGroup>();
 	const convs = [...chat.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
+	// One dedup map per GROUP, not per conversation: a file written in two
+	// conversations of the same workspace is a single rail row carrying the
+	// sums of all its writes. A per-conversation map pushed the same
+	// fullPath twice into one group, and the keyed each threw the whole
+	// page to the error page (user report 2026-12-13).
+	const seen = new Map<string, PanelFile>();
 	for (const conv of convs) {
 		const key = conv.workspace ?? GLOBAL;
 		let group = groups.get(key);
@@ -92,7 +98,6 @@ function buildGroups(): PanelGroup[] {
 			groups.set(key, group);
 		}
 		if (chat.streams[conv.id]) group.live = true;
-		const seen = new Map<string, PanelFile>();
 		for (let i = conv.messages.length - 1; i >= 0; i--) {
 			const msg = conv.messages[i];
 			for (const { change } of msg.tools ?? []) {

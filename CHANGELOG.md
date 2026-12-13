@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Projects page no longer dies on a file written in two chats** — the
+  project rail deduplicates changed files per workspace group, not per
+  conversation: the same file written in two conversations of one workspace
+  produced a duplicate key in the rail's file list, which Svelte refused to
+  render and dropped the whole page onto the error page (user report
+  2026-12-13).
+
 ### Added
 
 - **The commit graph tells the GitHub story too** — remote-tracking heads
