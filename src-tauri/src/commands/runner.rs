@@ -2157,7 +2157,7 @@ async fn write_file_approved(
 #[cfg(test)]
 mod tests {
     use super::{
-        cap_system_section, estimate_history_tokens, IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, cap_system_section, estimate_history_tokens,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2188,8 +2188,15 @@ mod tests {
         let plain = msg("user", &"a".repeat(400), None);
         assert_eq!(estimate_history_tokens(&[plain], None), 100);
 
-        let image = msg("user", "", Some(vec![att("image", "image/jpeg", Some("Zm9v"))]));
-        assert_eq!(estimate_history_tokens(&[image], None), IMAGE_TOKEN_ESTIMATE);
+        let image = msg(
+            "user",
+            "",
+            Some(vec![att("image", "image/jpeg", Some("Zm9v"))]),
+        );
+        assert_eq!(
+            estimate_history_tokens(&[image], None),
+            IMAGE_TOKEN_ESTIMATE
+        );
 
         // A payload-less chip is not on the wire: it must not count.
         let chip = msg("user", "", Some(vec![att("image", "image/jpeg", None)]));
@@ -2199,7 +2206,7 @@ mod tests {
         let file = msg(
             "user",
             &"a".repeat(400),
-            Some(vec![att("file", "text/plain", Some(&"Y".repeat(400)))])
+            Some(vec![att("file", "text/plain", Some(&"Y".repeat(400)))]),
         );
         assert_eq!(estimate_history_tokens(&[file], None), 200);
 
@@ -2209,8 +2216,8 @@ mod tests {
             "",
             Some(vec![
                 att("image", "image/png", Some("Zm9v")),
-                att("file", "application/pdf", Some(&"Y".repeat(400)))
-            ])
+                att("file", "application/pdf", Some(&"Y".repeat(400))),
+            ]),
         );
         assert_eq!(
             estimate_history_tokens(&[both], None),
@@ -2249,7 +2256,10 @@ mod tests {
             .split("\n\n[System section truncated")
             .next()
             .unwrap();
-        assert!(section.starts_with(head), "head is not a prefix of the section");
+        assert!(
+            section.starts_with(head),
+            "head is not a prefix of the section"
+        );
         let omitted = section.chars().count() - head.chars().count();
         assert!(
             capped.contains(&format!("truncated: {omitted} characters omitted")),

@@ -581,7 +581,8 @@ fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
     // a counter; the loop below reads it as 0).
     let all_parse = slots.iter().all(|s| {
         s.get("is_processing").is_none_or(|v| v.as_bool().is_some())
-            && s.get("n_prompt_tokens").is_none_or(|v| v.as_u64().is_some())
+            && s.get("n_prompt_tokens")
+                .is_none_or(|v| v.as_u64().is_some())
     });
     if !all_parse {
         return SlotUsage::default();
@@ -1215,9 +1216,7 @@ mod tests {
         assert_eq!(u.slots_used, 2);
         // Slot counts beyond the cap: counted, but the totals stay sane.
         let many: Vec<serde_json::Value> = (0..(MAX_SLOTS + 5))
-            .map(|i| {
-                serde_json::json!({ "id": i, "is_processing": false, "n_prompt_tokens": 1 })
-            })
+            .map(|i| serde_json::json!({ "id": i, "is_processing": false, "n_prompt_tokens": 1 }))
             .collect();
         let u = llama_slots_usage(&serde_json::Value::Array(many));
         assert_eq!(u.slots_total, MAX_SLOTS);
