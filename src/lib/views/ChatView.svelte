@@ -2407,7 +2407,11 @@ function newChat(): void {
 	}
 	/* The Strato pilcrow in front of headings without the model's own
 	   emoji; the span is inserted by the markdown renderer. Masked so the
-	   mark takes the accent color and scales with the heading. */
+	   mark takes the accent color and scales with the heading. The mask is
+	   an inline copy of heading.svg with an explicit black stroke: inside a
+	   mask context `currentColor` resolves to nothing in some engines (the
+	   mark vanished there entirely), and the fatter stroke keeps the glyph
+	   readable at 0.8em instead of a hairline. */
 	:global(.hd-mark) {
 		display: inline-block;
 		width: 0.8em;
@@ -2415,8 +2419,8 @@ function newChat(): void {
 		margin-right: 0.45em;
 		vertical-align: -0.05em;
 		background: var(--accent);
-		mask: url('../../../assets/icons/strato/heading.svg') center / contain no-repeat;
-		-webkit-mask: url('../../../assets/icons/strato/heading.svg') center / contain no-repeat;
+		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15.5 20V4H13a3.75 3.75 0 0 0 0 7.5h2.5'/%3E%3C/svg%3E") center / contain no-repeat;
+		-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15.5 20V4H13a3.75 3.75 0 0 0 0 7.5h2.5'/%3E%3C/svg%3E") center / contain no-repeat;
 	}
 	.plain {
 		white-space: pre-wrap;

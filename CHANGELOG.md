@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-13
+
+### Changed
+
+- **Answer headings carry their topic icon again** — the system section now
+  asks the model for one fitting emoji in front of every section heading
+  (the chat renders it as the heading's icon, the way older answers read),
+  and the studio's pilcrow fallback for plain headings is drawn from an
+  inline mask copy that survives every engine instead of vanishing or
+  thinning to a hairline (user report 2026-12-13).
+
 ## [0.36.1] - 2026-12-13
 
 ### Changed

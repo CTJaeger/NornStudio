@@ -85,6 +85,12 @@ const STUCK_ANALYSIS_NOTE: &str = "(system note: you have repeated the same acti
 /// pre-execution rejections: the fix is a different *form* of call (write
 /// the code to a file), not a different strategy.
 const MALFORMED_ANALYSIS_NOTE: &str = "(system note: your recent tool calls were rejected before execution — the arguments were malformed, e.g. raw newlines or invisible characters inside an argv entry. Do not embed multi-line code in argv: write the code to a file with write_file first, then run that file (e.g. `bash script.sh` or `python3 script.py`).)";
+/// The heading-icon style (user report 2026-12-13): older answers carried a
+/// topic emoji in front of every section heading and read as icons; plain
+/// headings fall back to the studio's pilcrow mark, which reads as a broken
+/// glyph beside them. The note asks the model for its own icon per heading —
+/// the chat keeps whatever starts a heading (HEADING_OWN_ICON in markdown.ts).
+const ANSWER_HEADING_NOTE: &str = "Answer style: every section heading in your answers starts with a single emoji that fits its topic (for example 🔍 for findings, 🛠 for fixes, ✅ for checks, 📦 for packages) — the emoji in front of a heading is the icon the chat shows for it, so one per heading is enough and the heading text itself stays clean.";
 /// The decision-card option that ends a stuck turn.
 const STUCK_STOP_LABEL: &str = "Stop the task";
 
@@ -685,6 +691,7 @@ pub fn start_turn(
                     )),
                     _ => system_parts.push(base.to_string()),
                 }
+                system_parts.push(ANSWER_HEADING_NOTE.to_string());
             }
             // The app takes this line out and offers it as a draft reply
             // (src/lib/suggestion.ts).
