@@ -398,7 +398,7 @@ export default {
 	'chat.skillNoMatch': 'No skill matches',
 	'chat.status.testing': 'Testing {name}…',
 	'chat.status.windowUnknown': 'window unknown',
-	'chat.status.windowUnknownHint': 'No context window is known for this provider/model — auto-compaction is inactive. Set an override on the provider record (it applies to every model, per-conversation picks included), or test the connection to detect the server\'s window for the provider\'s model.',
+	'chat.status.windowUnknownHint': 'No context window is known for this provider/model — auto-compaction is running against a conservative limit. Set an override on the provider record (it applies to every model, per-conversation picks included), or test the connection to detect the server\'s window for the provider\'s model.',
 	'chat.status.autoCompact': 'Auto-compact',
 	'chat.status.autoCompactHint': 'Older messages are replaced by a model-written summary when the context approaches the window size (per conversation).',
 	'chat.webTools': 'Web',

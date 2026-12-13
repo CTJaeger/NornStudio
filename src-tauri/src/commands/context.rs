@@ -16,9 +16,11 @@
 //! [`probe_server`] asks the backend itself: llama.cpp's `GET /props`
 //! (`default_generation_settings.n_ctx`, `total_slots` — the live response
 //! shape) and Ollama's `POST /api/show` (context
-//! length). Both are unauthenticated local endpoints; probes are
-//! short-timeouted, size-capped and sanity-bounded, and never carry the API
-//! key.
+//! length). [`probe_slot_usage`] additionally measures the live `GET /slots`
+//! occupancy — how much of the server's shared KV pool is already taken by
+//! busy or retained sequences (shape verified under load 2026-12-13). All
+//! are unauthenticated local endpoints; probes are short-timeouted,
+//! size-capped and sanity-bounded, and never carry the API key.
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +53,37 @@ pub struct ProbeInfo {
     /// official OpenAI host): the UI must not report "probe found nothing"
     /// for a probe it never made.
     pub skipped: bool,
+}
+
+/// Live slot-usage measurement from a llama.cpp server's `GET /slots`
+/// (Phase 1c): how much of the server's shared KV pool is currently taken —
+/// by actively generating sequences AND by idle RETAINED sequences, which
+/// keep holding their tokens until the server evicts them (verified under
+/// load 2026-12-13: a finished task's `n_prompt_tokens` persists across
+/// polls, and another app's session was observed retaining 34,908 tokens
+/// between turns).
+///
+/// The server runs with `--kv-unified` (launch flags confirmed live), so the
+/// pool is shared dynamically — this measurement is what tells the frontend
+/// how much room other apps have already taken, instead of assuming a static
+/// `n_ctx / slots` split.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlotUsage {
+    /// Slots reported in the response (sanity-capped; 0 when unrecognized).
+    pub slots_total: u32,
+    /// Slots actively generating (`is_processing`).
+    pub slots_busy: u32,
+    /// Slots holding pool space: busy, OR `n_prompt_tokens > 0` (a retained
+    /// idle sequence still occupies KV). This is the "effective concurrent
+    /// sequences" the window formula divides by.
+    pub slots_used: u32,
+    /// Total tokens held across all slots (Σ `n_prompt_tokens`).
+    pub tokens_held: u64,
+    /// True when the response was a `/slots`-shaped array the parser
+    /// understood. False = unreachable endpoint or schema drift: the caller
+    /// must treat this as "no measurement" (never fold a guess into the
+    /// window).
+    pub recognized: bool,
 }
 
 /// Sanity bounds for probed values: a broken or hostile server must not be
@@ -379,6 +412,40 @@ pub async fn probe_server(config: ProviderConfig) -> Result<ProbeInfo, String> {
     })
 }
 
+/// Measures the live slot occupancy of a local llama.cpp server
+/// (`GET /slots`) — Phase 1c's real-time "how much of the shared KV pool is
+/// already taken" signal. Same posture as [`probe_server`]: no API key, short
+/// timeout, 64 KiB body cap, sanity-bounded values. Best-effort: any failure
+/// (offline server, non-success status, oversized body, unrecognized shape)
+/// is a `recognized: false` zero — never an error the caller must handle, and
+/// never a number the window formula may trust.
+#[tauri::command]
+pub async fn probe_slot_usage(config: ProviderConfig) -> Result<SlotUsage, String> {
+    if probe_skipped(&config) {
+        return Ok(SlotUsage::default());
+    }
+    let root = server_root(&config);
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))?;
+    let url = format!("{root}/slots");
+    let Ok(resp) = client.get(&url).send().await else {
+        return Ok(SlotUsage::default());
+    };
+    if !resp.status().is_success() {
+        return Ok(SlotUsage::default());
+    }
+    let Ok(text) = read_capped(resp).await else {
+        return Ok(SlotUsage::default());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(SlotUsage::default());
+    };
+    Ok(llama_slots_usage(&value))
+}
+
 /// Server root for native-API probes: the OpenAI base with a trailing
 /// `/v1` (and slashes) removed — llama.cpp serves `/props` at the root,
 /// Ollama `/api/show` likewise. The unset-base default comes from
@@ -468,6 +535,66 @@ fn llama_props_window(value: &serde_json::Value) -> (Option<u32>, Option<u32>) {
         .and_then(serde_json::Value::as_u64);
     let slots_total = sane_slots(n_parallel);
     (llama_ctx_window(n_ctx, slots_total), slots_total)
+}
+
+/// Extracts the live pool occupancy from a `GET /slots` response body. The
+/// live shape (verified under load 2026-12-13) is an array of slot objects
+/// carrying `is_processing` plus the prompt-token counters; `n_prompt_tokens`
+/// is the slot's FULL held sequence (prompt + decoded tokens, and it persists
+/// after the task ends — a retained idle sequence still occupies the unified
+/// KV pool). This build has NO `size` field; an earlier probe note claiming
+/// one was wrong for it, so the marker gate keys on the fields that are
+/// actually there. A non-array body, or one where no object carries the slot
+/// marker, is "unrecognized" — a foreign endpoint on this port must not be
+/// read as slot data. Per-slot token counts are clamped to the sanity ceiling
+/// (a broken/hostile server cannot install an absurd held total) and the
+/// counts are capped at MAX_SLOTS.
+fn llama_slots_usage(value: &serde_json::Value) -> SlotUsage {
+    let Some(slots) = value.as_array() else {
+        return SlotUsage::default();
+    };
+    // The marker requires BOTH fields the parser actually reads: a build that
+    // reports only `n_prompt_tokens_processed` would pass a looser gate but
+    // yield every count as zero — a silent "recognized" measurement with no
+    // signal. Such a shape stays unrecognized (the caller falls back), which
+    // is the safe direction.
+    let marked = slots
+        .iter()
+        .any(|s| s.get("is_processing").is_some() && s.get("n_prompt_tokens").is_some());
+    if !marked {
+        return SlotUsage::default();
+    }
+    let mut busy = 0u32;
+    let mut used = 0u32;
+    let mut held = 0u64;
+    for s in slots {
+        let is_busy = s
+            .get("is_processing")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        // Missing counters read as 0 (an older build may omit them); a busy
+        // slot still counts as used even with no token field.
+        let tokens = s
+            .get("n_prompt_tokens")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .min(MAX_CONTEXT_WINDOW as u64);
+        if is_busy {
+            busy += 1;
+        }
+        if is_busy || tokens > 0 {
+            used += 1;
+        }
+        held = held.saturating_add(tokens);
+    }
+    let total = (slots.len() as u32).min(MAX_SLOTS);
+    SlotUsage {
+        slots_total: total,
+        slots_busy: busy.min(total),
+        slots_used: used.min(total),
+        tokens_held: held,
+        recognized: true,
+    }
 }
 
 /// Extracts the context length from an Ollama `/api/show` response, in
@@ -940,5 +1067,115 @@ mod tests {
         )));
         // No base_url = the localhost default: a local server, probe it.
         assert!(!probe_skipped(&base(ProviderKind::OpenAiCompat, None)));
+    }
+
+    /// Fixture from the live idle capture (2026-12-13): four slots, one
+    /// holding 34,908 tokens from a previous task (another app's session
+    /// between turns) — idle-retained sequences occupy the pool and MUST
+    /// count as used.
+    #[test]
+    fn slots_usage_counts_idle_retained_sequences() {
+        let live: serde_json::Value = serde_json::json!([
+            { "id": 0, "n_ctx": 262144, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 },
+            { "id": 1, "n_ctx": 262144, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 },
+            { "id": 2, "n_ctx": 262144, "is_processing": false, "n_prompt_tokens": 34908, "n_prompt_tokens_processed": 0 },
+            { "id": 3, "n_ctx": 262144, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 }
+        ]);
+        let u = llama_slots_usage(&live);
+        assert!(u.recognized);
+        assert_eq!(u.slots_total, 4);
+        assert_eq!(u.slots_busy, 0);
+        assert_eq!(u.slots_used, 1);
+        assert_eq!(u.tokens_held, 34_908);
+    }
+
+    /// Fixture from the live mid-generation capture: a 1024-token prompt is
+    /// being decoded on slot 2 — `n_prompt_tokens` tracks prompt+decoded
+    /// (1068 at 45 decoded) and `is_processing` marks the busy slot.
+    #[test]
+    fn slots_usage_counts_busy_slot_under_load() {
+        let live: serde_json::Value = serde_json::json!([
+            { "id": 0, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 },
+            { "id": 1, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 },
+            { "id": 2, "is_processing": true, "n_prompt_tokens": 1068, "n_prompt_tokens_processed": 1024 },
+            { "id": 3, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 }
+        ]);
+        let u = llama_slots_usage(&live);
+        assert!(u.recognized);
+        assert_eq!(u.slots_busy, 1);
+        assert_eq!(u.slots_used, 1);
+        assert_eq!(u.tokens_held, 1_068);
+    }
+
+    /// Semantics verified under load: after the task completes the sequence
+    /// is RETAINED (`is_processing` false, `n_prompt_tokens` stays at
+    /// prompt+completion = 1151) — retained KV still occupies the pool, so
+    /// the slot keeps counting as used.
+    #[test]
+    fn retained_sequence_after_completion_still_counts_as_used() {
+        let live: serde_json::Value = serde_json::json!([
+            { "id": 2, "is_processing": false, "n_prompt_tokens": 1151, "n_prompt_tokens_processed": 0 }
+        ]);
+        let u = llama_slots_usage(&live);
+        assert!(u.recognized);
+        assert_eq!(u.slots_busy, 0);
+        assert_eq!(u.slots_used, 1);
+        assert_eq!(u.tokens_held, 1_151);
+    }
+
+    /// Busy and retained slots combine: `slots_used` counts both,
+    /// `slots_busy` only the generating one.
+    #[test]
+    fn slots_usage_mixes_busy_and_retained_slots() {
+        let live: serde_json::Value = serde_json::json!([
+            { "id": 0, "is_processing": true, "n_prompt_tokens": 2048, "n_prompt_tokens_processed": 2048 },
+            { "id": 1, "is_processing": false, "n_prompt_tokens": 5000, "n_prompt_tokens_processed": 0 },
+            { "id": 2, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 },
+            { "id": 3, "is_processing": false, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0 }
+        ]);
+        let u = llama_slots_usage(&live);
+        assert_eq!(u.slots_busy, 1);
+        assert_eq!(u.slots_used, 2);
+        assert_eq!(u.tokens_held, 7_048);
+    }
+
+    /// A foreign body on the /slots path (non-array, empty array, or an
+    /// array whose objects lack the slot marker) is "unrecognized" — a
+    /// different service on this port must not be read as slot data.
+    #[test]
+    fn foreign_or_markerless_shapes_are_unrecognized() {
+        for body in [
+            serde_json::json!({ "models": [] }),
+            serde_json::json!("slots"),
+            serde_json::json!([]),
+            serde_json::json!([ { "id": 0, "name": "web" } ]),
+        ] {
+            let u = llama_slots_usage(&body);
+            assert!(!u.recognized);
+            assert_eq!(u.tokens_held, 0);
+        }
+    }
+
+    /// Hostile values are clamped, not trusted: an absurd per-slot token
+    /// count is capped at the window ceiling, and a slot list longer than
+    /// MAX_SLOTS is capped too (global rule §5C).
+    #[test]
+    fn absurd_slot_values_are_clamped() {
+        let huge: serde_json::Value = serde_json::json!([
+            { "id": 0, "is_processing": false, "n_prompt_tokens": u64::MAX },
+            { "id": 1, "is_processing": true, "n_prompt_tokens": 10 }
+        ]);
+        let u = llama_slots_usage(&huge);
+        assert_eq!(u.tokens_held, MAX_CONTEXT_WINDOW as u64 + 10);
+        assert_eq!(u.slots_used, 2);
+        // Slot counts beyond the cap: counted, but the totals stay sane.
+        let many: Vec<serde_json::Value> = (0..(MAX_SLOTS + 5))
+            .map(|i| {
+                serde_json::json!({ "id": i, "is_processing": false, "n_prompt_tokens": 1 })
+            })
+            .collect();
+        let u = llama_slots_usage(&serde_json::Value::Array(many));
+        assert_eq!(u.slots_total, MAX_SLOTS);
+        assert_eq!(u.slots_used, MAX_SLOTS);
     }
 }

@@ -232,6 +232,20 @@ export interface ProbeInfo {
 	skipped: boolean;
 }
 
+/** Live slot-usage measurement from a llama.cpp server's `/slots` (mirrors
+ *  Rust `SlotUsage`). `recognized: false` = no measurement (unreachable or
+ *  schema drift) — the window formula must fall back, never guess. Field
+ *  semantics verified under load 2026-12-13: `slots_used` counts busy AND
+ *  idle-retained sequences (a finished task's tokens stay in the shared KV
+ *  pool until evicted); `tokens_held` is their sum. */
+export interface SlotUsage {
+	slots_total: number;
+	slots_busy: number;
+	slots_used: number;
+	tokens_held: number;
+	recognized: boolean;
+}
+
 /** One attachment riding with a chat turn (Phase 1g): an image, a PDF, or a
  *  text file. The payload travels as base64 end to end — every provider wire
  *  shape accepts base64 directly — so no decode/encode round trips happen in
@@ -785,6 +799,14 @@ export function resolveContextWindow(
  *  mean the endpoint did not expose them. Carries no API key. */
 export function probeServer(config: ProviderConfig): Promise<ProbeInfo> {
 	return invoke<ProbeInfo>('probe_server', { config });
+}
+
+/** Measures the live slot occupancy of a local llama.cpp server (`/slots`):
+ *  how much of the shared KV pool busy or retained sequences already hold.
+ *  Best-effort like the other probes: carries no API key, and a failure
+ *  arrives as `recognized: false` rather than a rejection. */
+export function probeSlotUsage(config: ProviderConfig): Promise<SlotUsage> {
+	return invoke<SlotUsage>('probe_slot_usage', { config });
 }
 
 // ---------------------------------------------------------------------------

@@ -37,6 +37,8 @@ import {
 	keySave,
 	keyStatus,
 	memoryDocExists,
+	probeServer,
+	probeSlotUsage,
 	providerModels,
 	resolveContextWindow,
 	vaultLock,
@@ -54,6 +56,7 @@ import {
 	type QuestionOption,
 	type ProviderKind,
 	type SkillsReport,
+	type SlotUsage,
 	type Usage
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
@@ -302,6 +305,33 @@ const COMPACT_RE_FIRE_MARGIN_RATIO = 0.1;
  *  MIN/MAX_CONTEXT_WINDOW in commands/context.rs: bound changes go in both. */
 export const MIN_CONTEXT_WINDOW = 1024;
 export const MAX_CONTEXT_WINDOW = 100_000_000;
+/** Conservative fallback window (tokens) for a provider whose real window
+ *  cannot be resolved (self-hosted server the probe never reached). A null
+ *  window disarms BOTH overflow guards and lets the history grow past the
+ *  server's real limit — the context-overflow hallucination. A floor keeps
+ *  compaction active instead; conservative on purpose (firing early is safe,
+ *  firing past the real limit is not). Replaced as soon as a probe lands. */
+export const FALLBACK_CONTEXT_WINDOW = 32_768;
+/** Real-time `/slots` probe cache TTL (Phase 1c): pool occupancy moves on
+ *  the order of seconds and other apps share the server, so the measurement
+ *  must be fresh around send time — but refreshStatus fires on every
+ *  provider/model/conversation switch and record edit (send() awaits the
+ *  in-flight one), so repeated calls inside the TTL reuse the cached
+ *  measurement instead of hammering the server. Failures cache too (a dead
+ *  endpoint is not retried on every refresh). */
+const SLOT_USAGE_TTL_MS = 10_000;
+/** Bound on how long a status refresh waits for the live /slots probe
+ *  (Phase 1c): send() awaits the in-flight refresh, so a server that
+ *  black-holes connections must not hold a send for the probe's full
+ *  request timeout. A timed-out probe keeps running in the background and
+ *  fills the cache for the next refresh; this refresh just gets "no
+ *  measurement" (the window keeps its static posture). */
+const SLOT_USAGE_WAIT_MS = 1_500;
+/** Compaction buffer (tokens) subtracted from the pool share in the
+ *  slot-aware window formula (Phase 1d): headroom for the compaction turn
+ *  itself and generation overshoot, so the trigger never sits exactly at the
+ *  real limit. */
+const COMPACT_BUFFER_TOKENS = 8_192;
 /** Manual slot-count ceiling — mirrors Rust's MAX_SLOTS (commands/context.rs):
  *  above u32::MAX or fractional, serde's Option<u32> fails on every command
  *  carrying the record. Out-of-range becomes "unset" at save and at load. */
@@ -800,8 +830,15 @@ class ChatStore {
 	}
 
 	/** Resolved context window (tokens) of the active provider+model, or null
-	 *  when unknown (no auto-compaction trigger). Refreshed with the status. */
+	 *  when there is no provider at all. When a provider exists but its real
+	 *  window is unknown, this carries FALLBACK_CONTEXT_WINDOW (never null) so
+	 *  the compaction trigger stays armed; `windowIsFallback` says so. */
 	contextWindow = $state<number | null>(null);
+
+	/** True when `contextWindow` is the conservative FALLBACK, not a resolved
+	 *  (probed/override/table) value. Drives the "window unknown" warning and
+	 *  lets the auto-probe know a re-probe is still worth running. */
+	private windowIsFallback = $state(false);
 
 	/** Model the resolved contextWindow belongs to. A model switch inside
 	 *  send()'s status await could land a window for the NEW model while the
@@ -814,6 +851,16 @@ class ChatStore {
 	 *  model name would compact against the wrong one. The guard requires both
 	 *  model and provider to match. */
 	private windowProviderId: string | null = null;
+
+	/** TTL cache for the slot-usage probe (Phase 1c), keyed by provider id AND
+	 *  base_url: refreshStatus fires on every switch and record edit (send()
+	 *  awaits the in-flight one), so without this the server would be queried
+	 *  on every turn; the base_url in the key means a repointed provider never
+	 *  serves the old server's measurement. Overlapping refreshes share ONE
+	 *  in-flight request per key. Failures cache as null for the same TTL — a
+	 *  dead endpoint is not retried on every refresh. */
+	private slotUsageCache = new Map<string, { at: number; usage: SlotUsage | null }>();
+	private slotUsageInflight = new Map<string, Promise<SlotUsage | null>>();
 
 	/** Resolves the deferred a running compaction waits on, per conversation;
 	 *  the resolve value carries the outcome (`true` = cancelled by Stop).
@@ -895,6 +942,11 @@ class ChatStore {
 		this.newChatPrefs = loadNewChatPrefs();
 		void this.refreshKeys();
 		void this.refreshStatus();
+		// Background auto-probe (Phase 1a): resolve the window of every local
+		// provider that has none, so the strip leaves the conservative fallback
+		// without a manual Test. Fire-and-forget; each probe caches independently
+		// and refreshStatus re-runs when a value lands.
+		this.autoProbeAll();
 	}
 
 	/** The history is on disk now, so the list arrives one IPC later: the
@@ -1467,11 +1519,18 @@ class ChatStore {
 	 *  MANUAL value stays (the user's override outranks the probe), and
 	 *  declared-only windows (no runtime value) are never cached. */
 	cacheProbe(p: Provider, probe: ProbeInfo): void {
+		// Validate against the LIVE record, not the passed reference: a probe
+		// can land seconds after the caller captured `p` (autoProbe awaits the
+		// round trip), and the user may have typed a manual override in
+		// between. The guard rules below must see that override, or the fresh
+		// probe would silently clobber it — patchProvider resolves the id
+		// against the live list anyway, so only the check could go stale.
+		const live = this.providers.find((x) => x.id === p.id) ?? p;
 		const patch: Partial<Provider> = {};
 		if (
 			probe.context_window != null &&
 			probe.context_window_runtime &&
-			(p.context_window == null || p.context_window_probed === true)
+			(live.context_window == null || live.context_window_probed === true)
 		) {
 			patch.context_window = probe.context_window;
 			patch.context_window_probed = true;
@@ -1480,12 +1539,92 @@ class ChatStore {
 			// a model switch would budget against the wrong model's window.
 			patch.context_window_model = probe.context_window_model ?? null;
 		}
-		if (probe.slots_total != null && (p.slots_total == null || p.slots_probed === true)) {
+		if (probe.slots_total != null && (live.slots_total == null || live.slots_probed === true)) {
 			patch.slots_total = probe.slots_total;
 			patch.slots_probed = true;
 		}
 		// In-place patch: a passive probe must not reorder the list.
-		if (Object.keys(patch).length) this.patchProvider(p.id, patch);
+		if (Object.keys(patch).length) this.patchProvider(live.id, patch);
+	}
+
+	// -- auto-probe (Phase 1a) ------------------------------------------------
+
+	/** Providers a background auto-probe already touched this session (success,
+	 *  failure, or skip). Keeps startup + save from re-probing a server that
+	 *  cannot answer or was just tried, so a dead endpoint is not retried on
+	 *  every refresh. A save with a CHANGED model clears the entry (see
+	 *  addProvider) so the new model still gets one probe. */
+	private autoProbed = new Set<string>();
+
+	/** True when a local probe could still teach this provider something: an
+	 *  openai_compat record whose context window is NOT already resolved on the
+	 *  record (no override, no usable probe cache). Mirrors the backend's
+	 *  resolve rule — a window stamped for ANOTHER model does not count, so a
+	 *  model switch re-probes. Cloud kinds and the official OpenAI host resolve
+	 *  from the table or are skipped by Rust, so they never reach a probe. */
+	private needsProbe(p: Provider, model?: string): boolean {
+		if (p.kind !== 'openai_compat') return false;
+		const m = (model ?? p.model ?? '').trim().toLowerCase();
+		const stamp = (p.context_window_model ?? '').trim().toLowerCase();
+		const stampMatches = stamp === '' || stamp === m;
+		const resolved =
+			p.context_window != null && p.context_window >= MIN_CONTEXT_WINDOW && stampMatches;
+		return !resolved;
+	}
+
+	/** Probes a local openai_compat server in the background and caches the
+	 *  window/slots it reports, so the status strip stops showing the
+	 *  conservative fallback and the compaction trigger budgets against the
+	 *  server's real window. Never throws and never blocks the caller: a probe
+	 *  that fails, is skipped (cloud/official host), or finds nothing is simply
+	 *  remembered so it is not retried. A probe whose target moved while it was
+	 *  in flight (base_url or model edited mid-round-trip) is DISCARDED: the
+	 *  measurement belongs to the old target, and the new one gets its own
+	 *  probe on the next save or refresh. */
+	private async autoProbe(p: Provider, model?: string): Promise<void> {
+		if (!this.needsProbe(p, model)) return;
+		if (this.autoProbed.has(p.id)) return;
+		// The target as probed: compared against the live record after the
+		// round trip so a mid-flight edit cannot cache one server's window
+		// onto another server's record.
+		const capturedBase = p.base_url ?? null;
+		const capturedModel = p.model;
+		try {
+			const probe = await probeServer(p);
+			this.autoProbed.add(p.id);
+			const live = this.providers.find((x) => x.id === p.id);
+			const targetMoved =
+				live !== undefined &&
+				((live.base_url ?? null) !== capturedBase || live.model !== capturedModel);
+			if (targetMoved) return;
+			if (probe && !probe.skipped) this.cacheProbe(p, probe);
+		} catch {
+			// Best-effort: a dead/offline endpoint must not surface as an error
+			// or retry on every refresh. Remembered so it stays quiet.
+			this.autoProbed.add(p.id);
+		}
+	}
+
+	/** Saves a provider record and, when it is a local server whose window is
+	 *  still unknown, kicks off a background auto-probe so the user does not
+	 *  have to click Test to arm the real window. Replaces addProvider in the
+	 *  save flow; the record is persisted first, the probe runs after. */
+	saveProvider(p: Provider): void {
+		this.addProvider(p);
+		// Every save clears the dedupe mark so a record still awaiting a probe
+		// (e.g. a model change dropped the cache via ProviderManager's
+		// dropWindow) is probed again; records whose window is already resolved
+		// are skipped by needsProbe, and a failed probe re-marks itself.
+		this.autoProbed.delete(p.id);
+		void this.autoProbe(p);
+	}
+
+	/** Startup sweep: probe every local provider whose window is still unknown
+	 *  (and not yet probed this session), so a provider saved before auto-probe
+	 *  existed — or one whose cache was cleared — resolves without a manual
+	 *  Test. Fire-and-forget; each probe caches independently. */
+	private autoProbeAll(): void {
+		for (const p of this.providers) void this.autoProbe(p);
 	}
 
 	// -- conversations -------------------------------------------------------
@@ -2497,30 +2636,140 @@ class ChatStore {
 		return this.statusInflight;
 	}
 
+	/** Live /slots pool occupancy for a provider (Phase 1c), cached for
+	 *  SLOT_USAGE_TTL_MS so a provider switch followed by a send does not
+	 *  query the server twice; overlapping refreshes share ONE in-flight
+	 *  request per provider+base_url. Only local openai_compat records can
+	 *  carry a measurement (Rust skips cloud kinds without a network call).
+	 *  Never throws: a failed probe is "no measurement" (null), and the null
+	 *  is cached for the TTL so a dead endpoint is not retried on every
+	 *  refresh. A caller waits at most SLOT_USAGE_WAIT_MS for the probe (the
+	 *  status refresh runs inside send()'s await path); a timed-out probe
+	 *  keeps running in the background and fills the cache for the next
+	 *  refresh. */
+	private slotUsageFor(p: Provider): Promise<SlotUsage | null> {
+		if (p.kind !== 'openai_compat') return Promise.resolve(null);
+		const key = `${p.id}\u0000${p.base_url ?? ''}`;
+		const hit = this.slotUsageCache.get(key);
+		if (hit && Date.now() - hit.at < SLOT_USAGE_TTL_MS) return Promise.resolve(hit.usage);
+		let run = this.slotUsageInflight.get(key);
+		if (!run) {
+			run = (async (): Promise<SlotUsage | null> => {
+				let usage: SlotUsage | null = null;
+				try {
+					const measured = await probeSlotUsage(p);
+					if (measured?.recognized) usage = measured;
+				} catch {
+					usage = null;
+				}
+				this.slotUsageCache.set(key, { at: Date.now(), usage });
+				this.slotUsageInflight.delete(key);
+				return usage;
+			})();
+			this.slotUsageInflight.set(key, run);
+		}
+		// The shared request outlives the race and fills the cache for later
+		// refreshes; this caller just gets "no measurement" on timeout.
+		return Promise.race([
+			run,
+			new Promise<null>((resolve) => setTimeout(() => resolve(null), SLOT_USAGE_WAIT_MS))
+		]);
+	}
+
+	/** Effective context window for the compaction trigger (Phases 1c/1d):
+	 *  the resolved window, adjusted by the server's REAL pool occupancy when
+	 *  the window came from a llama.cpp probe. The server runs with
+	 *  --kv-unified (launch flags verified live 2026-12-13): ONE pool shared
+	 *  by all sequences, so the static n_ctx/np split the probe caches is
+	 *  over-conservative — but other apps' busy or RETAINED sequences take
+	 *  pool space the current conversation cannot safely use. Two caps, the
+	 *  smaller wins:
+	 *  1. EVEN SHARE — pool / effective, where effective is the more
+	 *     conservative of (a) the app's own governor baseline (mirrors
+	 *     runner.rs `governor_cap`: floor(slots × 0.75) — the app never runs
+	 *     more concurrent streams) and (b) the slots actually holding the
+	 *     pool (busy OR idle-retained). Assumes the pool splits evenly.
+	 *  2. FREE POOL — pool − (tokens held by OTHERS). tokens_held includes
+	 *     this conversation's OWN retained sequence (it IS the context being
+	 *     budgeted), so the estimate is added back; without this cap a few
+	 *     slots holding very large sequences beat the even share (another
+	 *     app retaining 200k of a 262k pool leaves 62k free, not the 87k an
+	 *     even split of 3 would suggest).
+	 *  A user override is never adjusted: the adjustment applies only when
+	 *  the record's window AND slot count are probe-cached
+	 *  (context_window_probed / slots_probed) and the resolved value still
+	 *  equals the record's (a stamp-refused window does not). The result
+	 *  stays inside [min(FALLBACK floor, pool), pool] — the floor may never
+	 *  RAISE a window above a small server's real pool — and pool = the
+	 *  cached per-slot window × slots_total reconstructs the server-wide
+	 *  n_ctx. Under total saturation (other apps hold nearly the whole pool)
+	 *  the floor CAN exceed the truly free space: an accepted posture —
+	 *  compaction cannot free other apps' retained tokens, so a window near
+	 *  zero would only livelock compaction every turn, while the floor keeps
+	 *  the trigger armed and a visible overflow error beats silent eviction. */
+	private effectiveContextWindow(
+		resolved: number | null,
+		p: Provider,
+		usage: SlotUsage | null
+	): number {
+		const base = resolved ?? FALLBACK_CONTEXT_WINDOW;
+		if (
+			usage === null ||
+			p.kind !== 'openai_compat' ||
+			p.context_window_probed !== true ||
+			p.slots_probed !== true ||
+			p.context_window == null ||
+			p.slots_total == null ||
+			p.slots_total < 1 ||
+			resolved !== p.context_window
+		) {
+			return base;
+		}
+		const pool = p.context_window * p.slots_total;
+		const governor = Math.max(1, Math.floor(p.slots_total * 0.75));
+		const effective = Math.max(governor, usage.slots_used);
+		const evenShare = Math.floor(pool / effective) - COMPACT_BUFFER_TOKENS;
+		const freePool = pool - usage.tokens_held + this.estimatedTokens - COMPACT_BUFFER_TOKENS;
+		const budget = Math.min(evenShare, freePool);
+		return Math.max(Math.min(FALLBACK_CONTEXT_WINDOW, pool), Math.min(pool, budget));
+	}
+
 	private async refreshStatusInner(): Promise<void> {
 		const gen = ++this.statusGen;
 		const provider = this.activeProvider;
 		if (!provider) {
 			this.status = null;
 			this.contextWindow = null;
+			this.windowIsFallback = false;
 			this.windowModel = null;
 			this.windowProviderId = null;
 			return;
 		}
-		// The two IPC calls are independent: run them together instead of two
-		// sequential awaits. The model is captured here and stamped with the
-		// window it was resolved for, so send() can verify the match.
+		// The three IPC calls are independent: run them together instead of
+		// three sequential awaits. The model is captured here and stamped with
+		// the window it was resolved for, so send() can verify the match.
 		const model = this.activeModel ?? provider.model;
-		const [status, window] = await Promise.all([
+		const [status, window, usage] = await Promise.all([
 			chatStatus(provider).catch(() => null),
 			// Context window for the compaction trigger: override (or cached
 			// probe value) on the record, else the heuristic table. Pure IPC,
 			// no network — safe on every provider/model change.
-			resolveContextWindow(provider, model).catch(() => null)
+			resolveContextWindow(provider, model).catch(() => null),
+			// Live pool occupancy (Phase 1c): TTL-cached and never throwing —
+			// null = no measurement, the window keeps its static posture.
+			this.slotUsageFor(provider)
 		]);
 		if (gen !== this.statusGen) return;
 		this.status = status;
-		this.contextWindow = window;
+		// A null resolved window means "unknown" (self-hosted server the probe
+		// never reached). Fall back to the conservative floor so the compaction
+		// trigger stays armed instead of silently disarming — the disarmed path is
+		// the context-overflow hallucination. The flag drives the warning and the
+		// auto-probe's "still worth probing" check. The slot-usage adjustment
+		// (Phases 1c/1d) only ever narrows or lifts a PROBE-derived window;
+		// overrides and unknowns pass through untouched.
+		this.contextWindow = this.effectiveContextWindow(window, provider, usage);
+		this.windowIsFallback = window === null;
 		this.windowModel = model;
 		this.windowProviderId = provider.id;
 	}
@@ -2577,6 +2826,14 @@ class ChatStore {
 				: Math.round(chars / CHARS_PER_TOKEN);
 		this.estMemo = { msgs, base, tailLen, value };
 		return value;
+	}
+
+	/** True when the resolved window is the conservative FALLBACK, not a real
+	 *  probe/override/table value: the provider exists but its true window is
+	 *  unknown. Compaction is still armed (the floor keeps the trigger live), but
+	 *  the strip must warn that the limit is a guess and point at Test/override. */
+	get contextWindowIsFallback(): boolean {
+		return this.windowIsFallback;
 	}
 
 	/** True when the estimate crosses the auto-compaction trigger (needs a

@@ -399,7 +399,7 @@ export default {
 	'chat.skillNoMatch': 'Kein Skill gefunden',
 	'chat.status.testing': 'Teste {name}…',
 	'chat.status.windowUnknown': 'Fenster unbekannt',
-	'chat.status.windowUnknownHint': 'Für diesen Anbieter/dieses Modell ist kein Kontextfenster bekannt — Auto-Kompaktierung ist inaktiv. Hinterlege eine manuelle Größe beim Anbieter (gilt für alle Modelle, auch pro Chat gewählt) oder prüfe die Verbindung, um das Serverfenster für das Modell des Anbieters zu erkennen.',
+	'chat.status.windowUnknownHint': 'Für diesen Anbieter/dieses Modell ist kein Kontextfenster bekannt — Auto-Kompaktierung läuft gegen eine konservative Grenze. Hinterlege eine manuelle Größe beim Anbieter (gilt für alle Modelle, auch pro Chat gewählt) oder prüfe die Verbindung, um das Serverfenster für das Modell des Anbieters zu erkennen.',
 	'chat.status.autoCompact': 'Auto-Kompakt',
 	'chat.status.autoCompactHint': 'Ältere Nachrichten werden durch eine Modell-Zusammenfassung ersetzt, wenn der Kontext die Fenstergrenze näherkommt (pro Chat).',
 	'chat.webTools': 'Web',

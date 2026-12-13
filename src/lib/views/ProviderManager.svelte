@@ -117,7 +117,11 @@ function saveForm(): void {
 	// consistent with the Rust `sane_slots` bound (>= 1), so a typed 0.5 maps
 	// to "unset" instead of a stored 0.
 	const slots = Math.floor(draft.slots_total ?? 0);
-	chat.addProvider({
+	// saveProvider (not addProvider): persists the record and, when this is a
+	// local server whose window is still unknown (a model edit just dropped the
+	// probe cache), kicks off a background auto-probe so the real window lands
+	// without a manual Test.
+	chat.saveProvider({
 		...draft,
 		name,
 		model,

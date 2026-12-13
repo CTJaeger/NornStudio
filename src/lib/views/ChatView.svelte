@@ -493,7 +493,14 @@ const contextPercent = $derived(
 );
 /** Why the context readout is marked; null while all is well. */
 const contextWarning = $derived.by(() => {
-	if (chat.contextWindow === null) return t('chat.status.windowUnknownHint');
+	// NOTE: no branch for `contextWindow === null` — that state means "no
+	// provider at all" (or the first refresh hasn't landed), where a hint to
+	// override/test the provider record would name a provider that does not
+	// exist. The fallback branch below is the real "window unknown" case.
+	// Window resolved but only to the conservative floor: compaction is armed, so
+	// this is a "limit is a guess" notice, not a blocker. Surfaced before the
+	// near-limit notices so it is not masked once the history grows.
+	if (chat.contextWindowIsFallback) return t('chat.status.windowUnknownHint');
 	if (!chat.active || !chat.compactThresholdReached) return null;
 	if (chat.active.autoCompact === false) return t('chat.status.compact');
 	return chat.compactPending ? t('chat.status.compactAuto') : null;
