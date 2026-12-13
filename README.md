@@ -88,7 +88,7 @@ Settings → Modules.
 
 ## Status
 
-Version 0.34.1 — Phases 0 through 5 complete (skeleton, provider registry &
+Version 0.35.0 — Phases 0 through 5 complete (skeleton, provider registry &
 chat, local tools discovery, skills, web access, rules, command tooling,
 source control, GitHub integration, commit graph, the agent follow view with
 its audit pipeline, conversation checkpoints and memory docs, project
@@ -98,9 +98,12 @@ global rules file), plus the full specialist-review follow-up batches, the
 generation, raised tool-round ceiling), the 0.31.0 batch (targeted file
 edits with change review and undo, the project summary rail, terminal and
 web preview panels, MCP server tools, and programs started straight from
-chat), the 0.32.0 settings rework, the 0.33.0 fixed work base, and the
-0.34.0 context guard: auto-probed provider windows, a per-conversation wire
-window, and overflow defence that survives its own pauses. See
+chat), the 0.32.0 settings rework, the 0.33.0 fixed work base, the
+0.34.0 context guard (auto-probed provider windows, a per-conversation wire
+window, and overflow defence that survives its own pauses), and the
+0.35.0 turn-fidelity batch (a calibrated live context estimate that anchors
+on the provider's real token counts, and a no-tool-use flag with a
+bounded fabrication-guard nudge). See
 [ROADMAP.md](ROADMAP.md) for the plan and progress.
 
 ## Development
