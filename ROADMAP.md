@@ -900,7 +900,7 @@ paused summary turn could apply partial text or livelock.
       conversation is never budgeted against a pool the server does not
       share.
 
-## Phase 10 — Turn fidelity (0.35.0)
+## Phase 10 — Turn fidelity (0.35.0–0.35.1)
 
 Incident 2026-12-13: the model answered an actionable task with a
 hallucinated tool narration and ZERO tool calls, and the context strip
