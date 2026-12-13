@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The commit graph tells the GitHub story too** — remote-tracking heads
+  now decorate their commits alongside local branches and tags, so the
+  Repositories page shows where the remote actually stands per commit
+  (chips refresh after a fetch), and an open-pull-requests strip sits above
+  the graph listing the repo's live PRs; clicking one hands over to the
+  Pull requests tab (user ask 2026-12-13).
+
 ## [0.35.1] - 2026-12-13
 
 ### Added

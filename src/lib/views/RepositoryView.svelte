@@ -72,7 +72,7 @@
 
 	<div class="body">
 		{#if tab === 'graph'}
-			<GitGraphView {origin} {connected} {baseUrl} />
+			<GitGraphView {origin} {connected} {baseUrl} onOpenPulls={() => (tab = 'prs')} />
 		{:else if repoPath === null}
 			<p class="hint">{t('git.graphNoRepo')}</p>
 		{:else if !connected}

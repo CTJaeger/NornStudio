@@ -17,12 +17,14 @@ import {
 	gitTagList,
 	githubCommitComments,
 	githubCommitComment,
+	githubPrList,
 	asGithubFailure,
 	type GitCommitInfo,
 	type GitCommitFile,
 	type GitTagInfo,
 	type GithubComment,
-	type GithubApiFailure
+	type GithubApiFailure,
+	type GithubPull
 } from '../ipc';
 import { git } from '../stores/git.svelte';
 import { ui } from '../stores/ui.svelte';
@@ -36,11 +38,15 @@ import Icon from '../components/Icon.svelte';
 let {
 	origin = null,
 	connected = false,
-	baseUrl = 'https://github.com'
+	baseUrl = 'https://github.com',
+	onOpenPulls = undefined
 }: {
 	origin: string | null;
 	connected: boolean;
 	baseUrl: string;
+	/** A PR row click hands over to the Pull requests tab, where the full
+	 *  list, comments and states live. */
+	onOpenPulls?: () => void;
 } = $props();
 // Derived, not captured: the origin prop changes with the open repository.
 const ghParts = $derived((origin ?? '').split('/'));
@@ -79,6 +85,11 @@ let scrollTop = $state(0);
 let viewHeight = $state(600);
 /** Guards against a slow file fetch landing after a newer selection. */
 let filesToken = 0;
+/** The origin's OPEN pull requests — GitHub's side standing next to the
+ *  local graph (user ask 2026-12-13). Null means "not loaded, or a failure
+ *  the strip must not duplicate": the Pull requests tab carries the states
+ *  (auth, rate limit) for those. */
+let pulls = $state<GithubPull[] | null>(null);
 
 /** GitHub review comments per commit sha — fetched lazily on selection and
  *  kept for the session, so re-selecting a commit costs no request and a row
@@ -188,6 +199,29 @@ async function refresh(keepSelection = false): Promise<void> {
 	}
 }
 
+/** The open-PR strip: one list call per origin/connection/base change.
+ *  Failures stay silent here — the Pull requests tab explains them. */
+async function loadPulls(): Promise<void> {
+	const owner = ghOwner;
+	const repo = ghRepo;
+	if (!origin || !connected || !owner || !repo) {
+		pulls = null;
+		return;
+	}
+	try {
+		const result = await githubPrList(baseUrl, owner, repo);
+		// A workspace switch mid-fetch must not repaint the strip with the
+		// repository that was open when the request started.
+		if (ghOwner === owner && ghRepo === repo) {
+			pulls = result;
+		}
+	} catch {
+		if (ghOwner === owner && ghRepo === repo) {
+			pulls = null;
+		}
+	}
+}
+
 async function loadMore(): Promise<void> {
 	const path = repoPath;
 	if (!path || loading || !hasMore) return;
@@ -285,6 +319,17 @@ $effect(() => {
 	};
 });
 
+// The strip follows the repository's GitHub side: a workspace switch, a
+// reconnect or a base change refetches the open-PR list.
+$effect(() => {
+	void origin;
+	void connected;
+	void baseUrl;
+	void ghOwner;
+	void ghRepo;
+	void loadPulls();
+});
+
 // …and follows the history inside it: commits, checkouts and pulls change the
 // head the git store reports, so the list reloads in place instead of showing
 // a graph that is missing the commits just made.
@@ -310,6 +355,39 @@ $effect(() => {
 				<Icon name="refresh" size={13} />
 			</button>
 		</header>
+
+		{#if pulls !== null}
+			<div class="pr-strip">
+				<span class="pr-strip-title">{t('git.prsTitle')}</span>
+				{#if pulls.length === 0}
+					<span class="pr-strip-empty">{t('git.prsEmpty')}</span>
+				{:else}
+					<div class="pr-rows">
+						{#each pulls as pr (pr.number)}
+							<!-- role=button div, not <button>: WebKitGTK collapses an
+							     overflow-hidden child inside a flex <button> to zero height. -->
+							<div
+								class="pr-row"
+								role="button"
+								tabindex="0"
+								title={`${pr.head} → ${pr.base}`}
+								onclick={() => onOpenPulls?.()}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										onOpenPulls?.();
+									}
+								}}
+							>
+								<span class="pr-num">#{pr.number}</span>
+								<span class="pr-title">{pr.title}</span>
+								<span class="pr-author">{pr.author}</span>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
 
 		{#if error}
 			<p class="error">{error}</p>
@@ -355,7 +433,7 @@ $effect(() => {
 							{#if commit.refs.length > 0}
 								<span class="refs">
 									{#each commit.refs as ref (ref)}
-										<span class="chip">{ref}</span>
+										<span class="chip" title={ref}>{ref}</span>
 									{/each}
 								</span>
 							{/if}
@@ -400,7 +478,7 @@ $effect(() => {
 			{#if selectedCommit.refs.length > 0}
 				<div class="refs">
 					{#each selectedCommit.refs as ref (ref)}
-						<span class="chip">{ref}</span>
+						<span class="chip" title={ref}>{ref}</span>
 					{/each}
 				</div>
 			{/if}
@@ -578,6 +656,64 @@ $effect(() => {
 		font-size: 10px;
 		color: var(--fg-muted);
 		white-space: nowrap;
+		/* Remote-tracking names run long (dependabot branch heads); the
+		   title carries the full name when the chip ellipsizes. */
+		max-width: 240px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	/* Open-PR strip: GitHub's open side above the local graph. */
+	.pr-strip {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 6px 10px;
+		border-bottom: 1px solid var(--border);
+		max-height: 180px;
+		overflow-y: auto;
+	}
+	.pr-strip-title {
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.pr-strip-empty {
+		font-size: 12px;
+		color: var(--fg-muted);
+	}
+	.pr-rows {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.pr-row {
+		display: flex;
+		gap: 6px;
+		align-items: baseline;
+		background: none;
+		border: none;
+		padding: 2px 4px;
+		border-radius: 6px;
+		text-align: left;
+		font-size: 12px;
+		color: var(--fg);
+		cursor: pointer;
+	}
+	.pr-row:hover {
+		background: var(--bg-hover);
+	}
+	.pr-num {
+		color: var(--fg-muted);
+		flex: none;
+	}
+	.pr-title {
+		flex: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.pr-author {
+		color: var(--fg-muted);
+		flex: none;
 	}
 	.meta {
 		flex: none;

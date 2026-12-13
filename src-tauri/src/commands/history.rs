@@ -80,9 +80,10 @@ fn open_repo(raw: &str) -> Result<Repository, String> {
 }
 
 /// oid → the refs sitting on it. One pass per log call, shared by every row:
-/// HEAD first, then local branches, then tags peeled to their commit. A tag
-/// that does not resolve to a commit (a blob tag, a broken ref) is skipped —
-/// the graph decorates history, not arbitrary objects.
+/// HEAD first, then local branches, then remote-tracking heads, then tags
+/// peeled to their commit. A ref that does not resolve to a commit (a blob
+/// tag, a broken ref) is skipped — the graph decorates history, not
+/// arbitrary objects.
 fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     let mut map: HashMap<git2::Oid, Vec<String>> = HashMap::new();
     if let Ok(head) = repo.head()
@@ -90,9 +91,6 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     {
         map.entry(commit.id()).or_default().push("HEAD".to_string());
     }
-    // Local branches only: remote-tracking names are not decoration (the
-    // docs above promise it, and a pushed branch would otherwise repaint
-    // every row's chips after a fetch).
     if let Ok(branches) = repo.branches(Some(BranchType::Local)) {
         for entry in branches {
             let Ok((branch, _kind)) = entry else { continue };
@@ -102,6 +100,27 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
             if let Ok(commit) = branch.get().peel_to_commit() {
                 map.entry(commit.id()).or_default().push(name.to_string());
             }
+        }
+    }
+    // Remote-tracking heads decorate too: the Repositories page tells the
+    // GitHub story as well as the local one (user ask 2026-12-13) — where
+    // the remote actually stands, per commit. The old local-only posture
+    // hid that; chips refresh after a fetch, which is the point. origin/HEAD
+    // is a symref alias of the default branch and would duplicate its chip.
+    if let Ok(remotes) = repo.references_glob("refs/remotes/*") {
+        for entry in remotes {
+            let Ok(reference) = entry else { continue };
+            let Ok(full) = reference.name() else {
+                continue;
+            };
+            if full.ends_with("/HEAD") {
+                continue;
+            }
+            let Ok(commit) = reference.peel_to_commit() else {
+                continue;
+            };
+            let short = full.trim_start_matches("refs/remotes/").to_string();
+            map.entry(commit.id()).or_default().push(short);
         }
     }
     if let Ok(names) = repo.tag_names(None) {
