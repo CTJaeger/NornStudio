@@ -1885,9 +1885,22 @@ class ChatStore {
 			void chatCancel(st.channel).catch(() => undefined);
 		}
 		this.setSending(id, false);
-		const rest = { ...this.cancelIds };
-		delete rest[id];
-		this.cancelIds = rest;
+		// ARM the cancel flag — but only while something is actually in flight
+		// keyed by this id: the paused-retry compaction loop checks cancelIds
+		// before every attempt, and a pending auto-resume checks it after every
+		// await (window resolution runs without a stream, so the cancel above
+		// has nothing to close there). With nothing in flight the flag would
+		// only leak a permanent entry nobody reads, so the id is cleared as
+		// before — a normal turn is dropped by send()'s liveness guard once the
+		// record is gone.
+		if (this.compactingIds.has(id) || this.resumePendingIds.has(id)) {
+			this.cancelIds = { ...this.cancelIds, [id]: true };
+		} else {
+			const rest = { ...this.cancelIds };
+			delete rest[id];
+			this.cancelIds = rest;
+		}
+		this.pausedForCompact.delete(id);
 		this.conversations = this.conversations.filter((c) => c.id !== id);
 		// The deleted conversation's tab goes with it: a tab pointing at a
 		// missing record renders as a dead chip. Same for its queued
@@ -1903,6 +1916,20 @@ class ChatStore {
 			void this.refreshStatus();
 		}
 		void this.persistConversations();
+	}
+
+	/** Drops a cancel flag once nothing keyed by the id can read it: a
+	 *  conversation deleted mid-compaction/resume had its flag armed to halt
+	 *  that work, and deleteConversation only arms while work is in flight — it
+	 *  never cleans up after it. With the work finished and the record gone the
+	 *  entry would otherwise stay for the session (send()'s clear never runs for
+	 *  a deleted conversation). An EXISTING conversation keeps its flag: stop()
+	 *  arms it and the waiting send() still reads it. */
+	private releaseCancelFlag(id: string): void {
+		if (this.conversations.some((c) => c.id === id)) return;
+		const rest = { ...this.cancelIds };
+		delete rest[id];
+		this.cancelIds = rest;
 	}
 
 	/** Assigns a legacy/global chat to a project (Projects page; the view
@@ -2041,13 +2068,7 @@ class ChatStore {
 			// ACTIVE conversation, so those turns skip compaction — the safe
 			// direction; the next active send re-checks.
 			if (
-				this.active?.id === conv.id &&
-				this.activeProvider?.id === provider.id &&
-				// The landed window must belong to the model this turn was
-				// composed for, and from THIS provider: the same model name can
-				// be served from two servers with different real windows.
-				this.windowModel === model &&
-				this.windowProviderId === provider.id &&
+				this.windowMatchesTurn(conv, provider, model) &&
 				conv.messages.length > 0 &&
 				conv.autoCompact !== false &&
 				this.compactDue(conv)
@@ -2079,13 +2100,7 @@ class ChatStore {
 			// a stamp-refused override. Resolution is pure IPC; the slot probe
 			// is TTL-cached and capped at SLOT_USAGE_WAIT_MS for this caller.
 			let turnWindow: number;
-			if (
-				this.active?.id === conv.id &&
-				this.activeProvider?.id === provider.id &&
-				this.windowModel === model &&
-				this.windowProviderId === provider.id &&
-				this.contextWindow !== null
-			) {
+			if (this.contextWindow !== null && this.windowMatchesTurn(conv, provider, model)) {
 				turnWindow = this.contextWindow;
 			} else {
 				turnWindow = await this.windowForConversation(conv, provider, model);
@@ -2104,8 +2119,15 @@ class ChatStore {
 			// and a queue flush can race it — including the retry handoff, where
 			// no stream exists yet): installing a stream now would overwrite the
 			// compaction's and orphan its resolver, hanging the compaction loop.
-			// Queue the message instead — the resume's own done flushes it.
-			if (this.compactingIds.has(conv.id) || this.streams[conv.id]?.mode === 'compact') {
+			// A PENDING resume counts the same way even before its stream exists
+			// (resumePendingIds): its compact() would find this turn's stream live
+			// and bail, skipping the compaction+resume for the whole cycle. Queue
+			// the message instead — the resume's own done flushes it.
+			if (
+				this.compactingIds.has(conv.id) ||
+				this.resumePendingIds.has(conv.id) ||
+				this.streams[conv.id]?.mode === 'compact'
+			) {
 				this.queued = [
 					...this.queued,
 					{ conversationId: conv.id, text: trimmed, attachments }
@@ -2786,6 +2808,22 @@ class ChatStore {
 		return this.effectiveContextWindow(resolved, provider, usage, this.estimateTokensOf(conv));
 	}
 
+	/** True when the resolved ACTIVE window provably belongs to this turn's
+	 *  provider+model. The same model name can be served from two servers
+	 *  with different real windows, and a provider/model switch landing
+	 *  during send()'s status await stamps the window for the NEW pair. Both
+	 *  gates that read this.contextWindow (the pre-turn compaction gate and
+	 *  the turn-window gate) go through this — two hand-copied guards are
+	 *  how the cross-chat window mismatch re-opens. */
+	private windowMatchesTurn(conv: Conversation, provider: Provider, model: string): boolean {
+		return (
+			this.active?.id === conv.id &&
+			this.activeProvider?.id === provider.id &&
+			this.windowModel === model &&
+			this.windowProviderId === provider.id
+		);
+	}
+
 	/** True when a provider record could carry a slot-usage adjustment at all
 	 *  (the same guards effectiveContextWindow applies, minus the
 	 *  resolved-value comparison, which needs the resolution result). Gates
@@ -3170,6 +3208,7 @@ class ChatStore {
 			}
 		} finally {
 			this.resumePendingIds.delete(convId);
+			this.releaseCancelFlag(convId);
 		}
 		// The conversation can be deleted and a new turn can start while the
 		// compaction runs: re-check both before resuming.
@@ -3269,6 +3308,7 @@ class ChatStore {
 			return 'failed';
 		} finally {
 			this.compactingIds.delete(conv.id);
+			this.releaseCancelFlag(conv.id);
 		}
 	}
 
@@ -3443,12 +3483,14 @@ class ChatStore {
 				// summary turn must be measured by the backend pause guard
 				// against the window its payload was composed for (2d — a
 				// provider switch or refresh landing mid-stream cannot resize
-				// the threshold underneath it). Zero = unknown → the record's
-				// own window; the provider here IS this conversation's.
+				// the threshold underneath it). Zero = unknown → null, the
+				// honest "no window" value the backend covers with its own
+				// posture; re-reading the provider record here would re-open
+				// exactly the stale-window budgeting send()'s gate refuses.
 				{
 					...provider,
 					model,
-					context_window: windowAtCompact > 0 ? windowAtCompact : provider.context_window ?? null
+					context_window: windowAtCompact > 0 ? windowAtCompact : null
 				},
 				[...history, { role: 'user', content: COMPACTION_INSTRUCTION }],
 				allOff ? null : { project_root: this.workspaceFor(conv), enabled: rules.enabled },

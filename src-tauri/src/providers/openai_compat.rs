@@ -123,6 +123,20 @@ fn wire_message(m: &ChatMessage) -> serde_json::Value {
     value
 }
 
+/// Output ceiling sent to SELF-HOSTED OpenAI-compatible servers (Phase 3c):
+/// llama.cpp, Ollama and LM Studio default to effectively unlimited
+/// generation, so a thinking-mode model can run until the slot is full and
+/// starve the server's other slots. 32k mirrors the Anthropic cap for the
+/// reasoning-generation class; servers with a smaller window clamp
+/// generation to the remaining context themselves. A turn that reaches the
+/// ceiling ends with finish_reason "length", which the stream already maps
+/// to the cut-off state — the user continues like anywhere else.
+///
+/// OFFICIAL OpenAI endpoints deliberately get NO max_tokens: their reasoning
+/// generations reject the field (they want `max_completion_tokens`), and the
+/// cloud caps output server-side — the unbounded-slot problem is a local one.
+const MAX_LOCAL_OUTPUT_TOKENS: u32 = 32_768;
+
 fn base(config: &ProviderConfig) -> String {
     config
         .base_url
@@ -247,6 +261,10 @@ pub async fn stream(
         // Ask for token usage in the final chunk where the backend supports it.
         "stream_options": { "include_usage": true },
     });
+    if !is_official_openai(&base(config)) {
+        // Phase 3c: bound unbounded local generation (see the constant).
+        body["max_tokens"] = serde_json::json!(MAX_LOCAL_OUTPUT_TOKENS);
+    }
     if let Some(specs) = tools.filter(|t| !t.is_empty()) {
         body["tools"] = serde_json::Value::Array(
             specs

@@ -120,12 +120,32 @@ pub fn midturn_take(channel: &str) -> Vec<String> {
     }
 }
 
-/// Drops whatever is left for `channel` when the turn ends.
+/// Flat token estimate per IMAGE attachment (Phase 3b): the server counts
+/// real image tokens from the pixel dimensions, which are not available here
+/// without decoding the payload. Typical screenshots land around 1–2.5k
+/// tokens on Qwen-VL-class vision stacks (the llama.cpp mmproj resizes large
+/// images), so 2048 sits above the common case — the safe direction for the
+/// pause guard. After the first turn the frontend's calibrated estimate
+/// (input_tokens anchor) carries the server's real count.
+const IMAGE_TOKEN_ESTIMATE: u64 = 2_048;
+
+/// System-section cap, in percent of the resolved context window (Phase 3a):
+/// the section rides EVERY turn and every tool round, and with several
+/// sources active it can alone eat the window (rules.rs caps each source at
+/// 128 KiB — still ~32k tokens each, and a handful exceeds most local
+/// windows). A quarter leaves room for history, summaries and generation.
+const SYSTEM_SECTION_MAX_RATIO: u32 = 25;
+
 /// Rough token count of what the next model call will carry: chars/4 over
 /// the history and the system section — the same roughness as the frontend's
 /// compaction estimator, so both triggers fire on the same scale.
+/// Attachments ride the wire too (Phase 3b): images get a flat estimate,
+/// file payloads count their base64 length (≈1.33× the decoded text — the
+/// safe direction). Ignoring them let image-heavy and PDF-heavy turns pass
+/// the pause guard while the server counted real tokens it never saw.
 fn estimate_history_tokens(history: &[ChatMessage], system: Option<&str>) -> u64 {
     let mut chars: u64 = system.map_or(0, |s| s.chars().count() as u64);
+    let mut image_tokens: u64 = 0;
     for m in history {
         chars += m.content.chars().count() as u64;
         if let Some(calls) = &m.tool_calls {
@@ -133,10 +153,69 @@ fn estimate_history_tokens(history: &[ChatMessage], system: Option<&str>) -> u64
                 chars += c.name.chars().count() as u64 + c.arguments.chars().count() as u64;
             }
         }
+        if let Some(atts) = &m.attachments {
+            for a in atts {
+                // A payload-less attachment is a placeholder chip: never on
+                // the wire, never counted.
+                let Some(data) = a.data.as_deref() else {
+                    continue;
+                };
+                if a.kind == "image" {
+                    image_tokens = image_tokens.saturating_add(IMAGE_TOKEN_ESTIMATE);
+                } else {
+                    chars += data.chars().count() as u64;
+                }
+            }
+        }
     }
-    chars / 4
+    chars / 4 + image_tokens
 }
 
+/// The truncation marker rides WITH the head, so head + marker must fit the
+/// cap — the marker is charged against the same budget. The reserve covers
+/// the marker template plus the digit counts of the omitted/window numbers
+/// (~140 chars in the worst case) with margin.
+const SYSTEM_MARKER_RESERVE: usize = 200;
+
+/// Caps the assembled system section at SYSTEM_SECTION_MAX_RATIO percent of
+/// the resolved context window (Phase 3a). The parts are ordered by priority
+/// (rules first, transient notes last), so cutting the joined section drops
+/// the lowest-priority material first. Truncation is VISIBLE: the model gets
+/// an explicit marker with the omitted character count, so a section is
+/// never silently shortened under a turn. Unknown window → untouched (the
+/// frontend's FALLBACK posture covers the guard; a guess here could only
+/// misjudge). Cuts at a char boundary, preferring the last line end. A
+/// window too small to fit a head under the marker reserve is left
+/// untouched for the same reason.
+fn cap_system_section(system: String, window: Option<u32>) -> String {
+    let Some(window) = window else {
+        return system;
+    };
+    let max_chars = (u64::from(window) * u64::from(SYSTEM_SECTION_MAX_RATIO) / 100 * 4) as usize;
+    let head_budget = max_chars.saturating_sub(SYSTEM_MARKER_RESERVE);
+    let total = system.chars().count();
+    if head_budget == 0 || total <= max_chars {
+        return system;
+    }
+    let byte_cut = system
+        .char_indices()
+        .nth(head_budget)
+        .map(|(i, _)| i)
+        .unwrap_or(system.len());
+    let mut head = &system[..byte_cut];
+    if let Some(nl) = head.rfind('\n') {
+        head = &system[..nl];
+    }
+    let omitted = total - head.chars().count();
+    log::warn!(
+        "system section capped to {SYSTEM_SECTION_MAX_RATIO}% of the {window}-token window: {omitted} characters omitted"
+    );
+    format!(
+        "{head}\n\n[System section truncated: {omitted} characters omitted to fit the {window}-token context window. Lower-priority instructions were dropped first.]"
+    )
+}
+
+/// Drops whatever is left for `channel` when the turn ends.
 pub fn midturn_clear(channel: &str) {
     injects_lock().remove(channel);
 }
@@ -642,7 +721,8 @@ pub fn start_turn(
             let system = if system_parts.is_empty() {
                 None
             } else {
-                Some(system_parts.join("\n\n"))
+                // Phase 3a: the section can never alone consume the window.
+                Some(cap_system_section(system_parts.join("\n\n"), config.context_window))
             };
             // Tool loop: the model may request workspace file tools (an open
             // workspace) and/or web tools (the conversation's web flag); each
@@ -2072,4 +2152,127 @@ async fn write_file_approved(
         backup,
     });
     Ok((text, change))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        cap_system_section, estimate_history_tokens, IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE,
+    };
+    use crate::providers::{Attachment, ChatMessage};
+
+    fn msg(role: &str, content: &str, attachments: Option<Vec<Attachment>>) -> ChatMessage {
+        ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments,
+        }
+    }
+
+    fn att(kind: &str, mime: &str, data: Option<&str>) -> Attachment {
+        Attachment {
+            kind: kind.to_string(),
+            name: "f".to_string(),
+            mime: mime.to_string(),
+            data: data.map(|s| s.to_string()),
+        }
+    }
+
+    /// Phase 3b: attachments ride the wire, so they ride the estimate —
+    /// images flat, file payloads by their base64 length, placeholder chips
+    /// (no payload) never counted.
+    #[test]
+    fn estimate_counts_attachment_payloads() {
+        let plain = msg("user", &"a".repeat(400), None);
+        assert_eq!(estimate_history_tokens(&[plain], None), 100);
+
+        let image = msg("user", "", Some(vec![att("image", "image/jpeg", Some("Zm9v"))]));
+        assert_eq!(estimate_history_tokens(&[image], None), IMAGE_TOKEN_ESTIMATE);
+
+        // A payload-less chip is not on the wire: it must not count.
+        let chip = msg("user", "", Some(vec![att("image", "image/jpeg", None)]));
+        assert_eq!(estimate_history_tokens(&[chip], None), 0);
+
+        // 400 base64 chars ≈ 100 tokens, on top of the text.
+        let file = msg(
+            "user",
+            &"a".repeat(400),
+            Some(vec![att("file", "text/plain", Some(&"Y".repeat(400)))])
+        );
+        assert_eq!(estimate_history_tokens(&[file], None), 200);
+
+        // Images and files add up across messages.
+        let both = msg(
+            "user",
+            "",
+            Some(vec![
+                att("image", "image/png", Some("Zm9v")),
+                att("file", "application/pdf", Some(&"Y".repeat(400)))
+            ])
+        );
+        assert_eq!(
+            estimate_history_tokens(&[both], None),
+            IMAGE_TOKEN_ESTIMATE + 100
+        );
+    }
+
+    /// Phase 3a: the system section is capped at a quarter of the resolved
+    /// window, cutting at a line boundary, and the truncation is VISIBLE to
+    /// the model (an explicit marker with the omitted character count). The
+    /// marker is charged against the cap: head + marker stay inside the
+    /// budget.
+    #[test]
+    fn system_section_cap_truncates_visibly() {
+        // Unknown window: untouched.
+        let s = "x".repeat(1000);
+        assert_eq!(cap_system_section(s.clone(), None), s);
+
+        // Fits the cap exactly: untouched (1000 tokens → 1000 chars, 25% × 4).
+        let big = cap_system_section("y".repeat(1000), Some(1000));
+        assert_eq!(big.chars().count(), 1000);
+
+        // Realistic small window: 2048 tokens → 2048 chars. A 3080-char
+        // section overflows; cut at the last line end within the head
+        // budget (cap − marker reserve), tail dropped, marker visible.
+        let section: String = (0..220).map(|i| format!("rule line {i:03}\n")).collect();
+        assert_eq!(section.chars().count(), 3080);
+        let capped = cap_system_section(section.clone(), Some(2048));
+        assert!(
+            capped.chars().count() <= 2048,
+            "cap overshoot: {}",
+            capped.chars().count()
+        );
+        assert!(!capped.contains("rule line 219"), "{capped}");
+        let head = capped
+            .split("\n\n[System section truncated")
+            .next()
+            .unwrap();
+        assert!(section.starts_with(head), "head is not a prefix of the section");
+        let omitted = section.chars().count() - head.chars().count();
+        assert!(
+            capped.contains(&format!("truncated: {omitted} characters omitted")),
+            "{capped}"
+        );
+        assert!(capped.contains("2048-token context window"), "{capped}");
+    }
+
+    /// The cap never fabricates a cut inside the allowed budget, and a section
+    /// with no line breaks still cuts at a char boundary (no panic on a
+    /// multi-byte char at the cut).
+    #[test]
+    fn system_section_cap_handles_char_boundaries() {
+        let section = "ä".repeat(3000); // multi-byte chars, no line breaks
+        let capped = cap_system_section(section, Some(2048));
+        let head = capped
+            .split("\n\n[System section truncated")
+            .next()
+            .unwrap();
+        // No line end to prefer: the cut lands exactly on the head budget
+        // (cap − marker reserve), on a char boundary.
+        assert_eq!(head.chars().count(), 2048 - SYSTEM_MARKER_RESERVE);
+        assert!(head.chars().all(|c| c == 'ä'));
+        assert!(capped.chars().count() <= 2048);
+    }
 }

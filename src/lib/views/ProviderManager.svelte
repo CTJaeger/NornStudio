@@ -100,27 +100,36 @@ function saveForm(): void {
 	const model = draft.model.trim();
 	if (!name || !model) return;
 	const extra = parseModels(extraModelsText).filter((m) => m !== model);
-	// A probe-cached window belongs to the model it was probed for: changing
-	// the provider's model drops it together with its stamp and provenance —
-	// kept stamped it would be refused for the new model (window unknown under
-	// a contradictory badge), kept unstamped it would overshoot the new model's
-	// real window. A MANUAL override is the user's decision
-	// across models and stays — so the drop only fires while the value is STILL
-	// the cached one; a freshly typed window is a manual decision even though
-	// the snapshot's provenance flag still reads true.
+	// A probe-cached window belongs to the target it was probed for: changing
+	// the provider's model OR base_url drops it together with its stamp and
+	// provenance — kept stamped it would be refused for the new target (window
+	// unknown under a contradictory badge), kept unstamped it would overshoot
+	// the new target's real window. A base_url re-point is the sharper case:
+	// the SAME model can be served from two servers with different real
+	// windows, and a kept stamp suppresses the re-probe that would find the
+	// new one — the slot formula would then mix the OLD server's window×slots
+	// with the NEW server's live /slots measurement. A MANUAL override is the
+	// user's decision across targets and stays — so the drop only fires while
+	// the value is STILL the cached one; a freshly typed window is a manual
+	// decision even though the snapshot's provenance flag still reads true.
+	const baseUnchanged =
+		(draft.base_url?.trim() || null) === (editOriginal?.base_url ?? null);
 	const windowUnchanged = draft.context_window === editOriginal?.context_window;
 	const dropWindow =
-		model !== editOriginal?.model && draft.context_window_probed === true && windowUnchanged;
+		(model !== editOriginal?.model || !baseUnchanged) &&
+		draft.context_window_probed === true &&
+		windowUnchanged;
 	// Floor BEFORE the range check: a fractional value like 0.5 passes a raw
 	// `> 0` test but floors to 0, which is outside the valid 1..MAX slot bound
 	//. Flooring first keeps the check and the stored value
 	// consistent with the Rust `sane_slots` bound (>= 1), so a typed 0.5 maps
 	// to "unset" instead of a stored 0.
 	const slots = Math.floor(draft.slots_total ?? 0);
+	const slotsValid = slots >= 1 && slots <= MAX_SLOTS_TOTAL ? slots : null;
 	// saveProvider (not addProvider): persists the record and, when this is a
-	// local server whose window is still unknown (a model edit just dropped the
-	// probe cache), kicks off a background auto-probe so the real window lands
-	// without a manual Test.
+	// local server whose window is still unknown (a model or base_url edit just
+	// dropped the probe cache), kicks off a background auto-probe so the real
+	// window lands without a manual Test.
 	chat.saveProvider({
 		...draft,
 		name,
@@ -131,12 +140,26 @@ function saveForm(): void {
 		// fractional would fail serde's Option<u32> on every command carrying
 		// the record; `slots` above is already floored and range-checked (0.5 →
 		// 0 → unset, never a stored 0).
-		slots_total: slots >= 1 && slots <= MAX_SLOTS_TOTAL ? slots : null,
+		// A PROBED slot count belongs to the OLD server when base_url moved:
+		// dropping the VALUE (not just the stamp) lets the new server's own
+		// probe re-cache it — cacheProbe only overwrites null or probe-stamped
+		// values. Only while the value is STILL the cached one, same as the
+		// window path: a count typed in the SAME save is a manual decision even
+		// though the snapshot's provenance flag still reads true.
+		slots_total:
+			slotsValid != null &&
+			draft.slots_probed &&
+			!baseUnchanged &&
+			draft.slots_total === editOriginal?.slots_total
+				? null
+				: slotsValid,
 		// Provenance follows the value: a TYPED slots value is a manual
 		// decision (the re-test cache must not overwrite it), an unchanged one
-		// keeps its probe flag.
+		// on an unchanged server keeps its probe flag.
 		slots_probed:
-			draft.slots_total === editOriginal?.slots_total ? draft.slots_probed : false,
+			draft.slots_total === editOriginal?.slots_total && baseUnchanged
+				? draft.slots_probed
+				: false,
 		// Context-window override (Phase 1 close-out): drives the auto-
 		// compaction trigger. The shared MIN/MAX_CONTEXT_WINDOW bounds (which
 		// mirror the Rust sanity bounds): anything outside falls back to
