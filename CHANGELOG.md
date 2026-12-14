@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The side column has tabs** — the project overview, changed files, the
+  web preview and the terminal share one column with a tab strip on top and
+  one width. Preview and Terminal keep their places, toned down while empty;
+  a dot on a tab tells a loading page, a running command or a fault. The
+  column folds to a narrow rail of the same pages; a column the user folded
+  stays folded. Each project comes back with the tab it showed last. The
+  bottom terminal panel and the Terminal/Preview toggles in the status bar
+  are gone.
+- **A changed file opens as a tab** — a click on a file under Changes shows
+  its diff at full height, with undo and the way into the editor.
+- **The preview's bar is one row of the column's height**; Desktop/Phone is
+  one switch. The address offers the page the project showed last.
+
+### Added
+
+- **Run a command of the chat** — a block of commands in an answer has a Run
+  button: it runs in the terminal, in the project's folder, and the result
+  comes back to the message box.
+- **The terminal takes commands** — a line to type one, run again, copy,
+  search the output, and hand the marked output (or its last lines) to the
+  message box. It lists the commands of the open project; a long row scrolls.
+- **Show the model what you mean** — the preview hands a picture of the page
+  to the message box, or an element picked with a click (framed while the
+  mouse moves; selector, tag, text).
+- **Faults of the page** — console errors and failed requests of the
+  previewed page show behind a `!` in the preview's bar. A fault the user
+  runs into goes straight to the model: a turn starts that carries the
+  faults as a file, once per fault; the switch behind the `!` turns it off.
+
+### Fixed
+
+- **Quotes inside a `cmd /c` line reach cmd as written** — a command like
+  `cmd /c "dotnet build \"My App.sln\""` no longer fails on Windows.
+- **An absolute path into the workspace is accepted** by the file tools as
+  the relative path it names; any other absolute path gets an answer that
+  says how to name the file.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed

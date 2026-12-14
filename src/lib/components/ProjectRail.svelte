@@ -17,16 +17,14 @@ import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
 import {
 	commandAccessGet,
-	fileChangeDiff,
 	listDir,
 	memoryDocExists,
 	rulesReport,
 	writeAccessGet,
 	type DirEntry,
-	type FileDiff,
 	type RuleScopeReport
 } from '../ipc';
-import DiffText from './DiffText.svelte';
+import { sideFile } from '../stores/sidefile.svelte';
 
 interface PanelFile {
 	path: string;
@@ -197,34 +195,8 @@ async function loadMems(sessions: Conversation[]): Promise<{ id: string; title: 
 	return head.filter((_, i) => flags[i]).map((c) => ({ id: c.id, title: c.title || t('chat.newChat') }));
 }
 
-/** The difference shown in full: its row, and the diff or why there is none. */
-let openChange = $state<{ key: string; diff: FileDiff | null; error: string | null } | null>(null);
-
-// The row key is the file path: a diff opened in one chat must not stay
-// open under the same path when the rail switches to another chat.
-$effect(() => {
-	activeConv;
-	openChange = null;
-});
-
-async function toggleChange(key: string, file: PanelFile): Promise<void> {
-	if (openChange?.key === key) {
-		openChange = null;
-		return;
-	}
-	openChange = { key, diff: null, error: null };
-	let diff: FileDiff | null = null;
-	let error: string | null = null;
-	try {
-		diff = await fileChangeDiff(file.fullPath, file.backup);
-	} catch (err) {
-		error = String(err);
-	}
-	if (openChange?.key === key) openChange = { key, diff, error };
-}
-
 async function undo(file: PanelFile): Promise<void> {
-	openChange = null;
+	sideFile.close(file.fullPath);
 	await chat.undoChange(file.msg, file.fullPath);
 }
 
@@ -267,14 +239,14 @@ async function undo(file: PanelFile): Promise<void> {
 				<span class="bar-add" style:width="{share(files)}%"></span>
 			</div>
 			{#each files as file (file.fullPath)}
-				{@const opened = openChange?.key === file.fullPath}
+				{@const opened = sideFile.files.some((f) => f.fullPath === file.fullPath)}
 				<div class="change" class:undone={file.undone}>
 					<button
 						class="change-file"
 						title={file.fullPath}
-						aria-expanded={opened}
+						class:opened
 						disabled={file.undone}
-						onclick={() => void toggleChange(file.fullPath, file)}
+						onclick={() => void sideFile.open(file.path, file.fullPath, file.backup, file.msg)}
 					>
 						<span class="change-name">{file.path}</span>
 						<span class="change-added">+{file.added}</span>
@@ -290,11 +262,6 @@ async function undo(file: PanelFile): Promise<void> {
 						>
 					{/if}
 				</div>
-				{#if opened && openChange?.diff}
-					<DiffText diff={openChange.diff} />
-				{:else if opened && openChange?.error}
-					<p class="change-error">{openChange.error}</p>
-				{/if}
 			{/each}
 		{/if}
 	{/if}
@@ -602,10 +569,5 @@ async function undo(file: PanelFile): Promise<void> {
 	}
 	.change-undo:hover {
 		color: var(--fg);
-	}
-	.change-error {
-		margin: 0 6px;
-		font-size: 12px;
-		color: var(--fg-error);
 	}
 </style>

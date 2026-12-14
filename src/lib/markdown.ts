@@ -48,13 +48,28 @@ function colored(code: string, name: string): string {
  *  and over. */
 const blocks = new Map<string, string>();
 
+/** The languages of a block that holds commands to run. */
+const SHELLS = new Set([
+	'bash', 'sh', 'shell', 'zsh', 'console', 'cmd', 'bat', 'batch', 'powershell', 'pwsh', 'ps1', 'ps'
+]);
+
+/** Marks the run buttons this renderer made. A message is untrusted HTML and
+ *  could carry a button of its own that looks like any other; without this
+ *  mark, which no message can know, a click on it runs nothing. */
+export const RUN_MARK = crypto.randomUUID();
+
 function codeBlock(code: string, lang: string): string {
 	const label = escapeHtml(t('chat.copyCode'));
-	const key = `${label}\n${lang}\n${code}`;
+	const shell = SHELLS.has(lang.toLowerCase()) ? lang.toLowerCase() : null;
+	const run = shell
+		? `<button type="button" class="code-run" data-run="${RUN_MARK}" data-shell="${shell}">` +
+			`${escapeHtml(t('chat.runCode'))}</button>`
+		: '';
+	const key = `${label}\n${run}\n${lang}\n${code}`;
 	let html = blocks.get(key);
 	if (html === undefined) {
 		html =
-			`<div class="code-block"><button type="button" class="code-copy">${label}</button>` +
+			`<div class="code-block">${run}<button type="button" class="code-copy">${label}</button>` +
 			`<pre><code>${colored(code, lang)}</code></pre></div>`;
 		if (blocks.size > 200) blocks.clear();
 		blocks.set(key, html);

@@ -106,8 +106,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 /// gate, so a search root can never leave the opened folder either.
 pub(crate) fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let given = Path::new(rel);
-    if given.is_absolute() {
-        return Err("path must be relative to the workspace root".to_string());
+    // An absolute path into the workspace is taken as the relative one it
+    // names; it passes every check below like any other.
+    let given = given.strip_prefix(root).unwrap_or(given);
+    if given.is_absolute() || given.has_root() {
+        return Err(format!(
+            "path must be relative to the workspace root: `{rel}` is absolute. \
+             Name the file from the root, like `src/app.js`"
+        ));
     }
     let mut out = PathBuf::from(root);
     for component in given.components() {
@@ -444,6 +450,13 @@ mod tests {
         assert!(resolve_in_root(root, "../etc/passwd").is_err());
         assert!(resolve_in_root(root, "/etc/passwd").is_err());
         assert!(resolve_in_root(root, "a/../../b").is_err());
+        assert!(resolve_in_root(root, "/workspace/src/app.js").is_err());
+        // An absolute path into the workspace names the same file.
+        let inside = root.join("src").join("app.js");
+        assert_eq!(
+            resolve_in_root(root, inside.to_str().unwrap()).unwrap(),
+            inside
+        );
         assert_eq!(
             resolve_in_root(root, "src/app.js").unwrap(),
             root.join("src/app.js")

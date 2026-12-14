@@ -16,11 +16,8 @@
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-// The live-program registry is Unix-only: Windows ends background programs
-// through the job object that owns them.
-#[cfg(not(windows))]
 use std::sync::LazyLock;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -304,6 +301,41 @@ fn steps_of(argv: &[String]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The line behind `cmd /c`, as cmd reads it, and where `/c` stands. cmd does
+/// not know the `\"` the standard argument quoting writes for a quote inside
+/// an argument, so `cmd /c "dotnet build \"My App.sln\""` reached it broken.
+/// The words go to it as given; a word with a blank and no quotes of its own
+/// gets plain quotes.
+#[cfg(any(windows, test))]
+fn cmd_line(argv: &[String]) -> Option<(usize, String)> {
+    if stem(argv) != "cmd" {
+        return None;
+    }
+    let at = argv
+        .iter()
+        .skip(1)
+        .take_while(|a| a.starts_with('/'))
+        .position(|a| a.eq_ignore_ascii_case("/c"))?
+        + 1;
+    let words = &argv[at + 1..];
+    let line = match words {
+        [] => return None,
+        [line] => line.clone(),
+        _ => words
+            .iter()
+            .map(|w| {
+                if w.contains([' ', '\t']) && !w.contains('"') {
+                    format!("\"{w}\"")
+                } else {
+                    w.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    Some((at, line))
+}
+
 /// The program's name without folder and extension.
 fn stem(argv: &[String]) -> String {
     let name = argv.first().map_or("", String::as_str);
@@ -406,6 +438,88 @@ pub async fn run_shown(argv: &[String], cwd: &Path, background: bool) -> Result<
     run_inner(argv, cwd, true, background).await
 }
 
+/// A shown command as it ran, so the user can run it again from the panel.
+type Ran = (Vec<String>, std::path::PathBuf, bool);
+static RAN: LazyLock<Mutex<std::collections::HashMap<u64, Ran>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn remember(id: u64, argv: &[String], cwd: &Path, background: bool) {
+    if let Ok(mut ran) = RAN.lock() {
+        // The panel drops old commands; what it no longer lists goes too.
+        let listed: std::collections::HashSet<u64> =
+            terminal::list().iter().map(|info| info.id).collect();
+        ran.retain(|known, _| listed.contains(known));
+        ran.insert(id, (argv.to_vec(), cwd.to_path_buf(), background));
+    }
+}
+
+/// Runs a command of the panel again, as the model ran it. The user asks
+/// for it; the output shows in the panel as a new command.
+#[tauri::command]
+pub fn terminal_rerun(id: u64) -> Result<(), String> {
+    let (argv, cwd, background) = RAN
+        .lock()
+        .ok()
+        .and_then(|ran| ran.get(&id).cloned())
+        .ok_or_else(|| "this command is no longer known".to_string())?;
+    tauri::async_runtime::spawn(async move {
+        let _ = run_shown(&argv, &cwd, background).await;
+    });
+    Ok(())
+}
+
+/// The argv for a command line the user wants run: through the shell its
+/// code block names, else the system's own.
+fn user_argv(line: &str, shell: &str) -> Vec<String> {
+    let powershell = matches!(shell, "powershell" | "pwsh" | "ps1" | "ps");
+    let words: &[&str] = if powershell {
+        &["powershell", "-NoProfile", "-Command"]
+    } else if cfg!(windows) {
+        &["cmd", "/c"]
+    } else {
+        &["sh", "-c"]
+    };
+    // A block of several commands: one after the other, the notes left out.
+    let steps: Vec<&str> = line
+        .lines()
+        .map(|l| l.trim().trim_start_matches("$ "))
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let joined = steps.join(if powershell {
+        "; "
+    } else if cfg!(windows) {
+        " && "
+    } else {
+        "\n"
+    });
+    let mut argv: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+    argv.push(joined);
+    argv
+}
+
+/// Runs a command line of the user: one typed into the terminal, or a
+/// command of the chat the user chose to run. Shown in the panel like the
+/// model's commands; it runs in the project's folder.
+#[tauri::command]
+pub fn terminal_run(line: String, shell: Option<String>, root: String) -> Result<(), String> {
+    let line = line.trim().to_string();
+    if line.is_empty() || line.chars().any(|c| c == '\0') {
+        return Err("no command".to_string());
+    }
+    let cwd = std::path::PathBuf::from(root);
+    if !cwd.is_dir() {
+        return Err("no project folder is open".to_string());
+    }
+    let argv = user_argv(&line, shell.as_deref().unwrap_or_default());
+    if argv.last().is_none_or(String::is_empty) {
+        return Err("no command".to_string());
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = run_shown(&argv, &cwd, false).await;
+    });
+    Ok(())
+}
+
 /// How long a background command is watched before the call returns.
 const BACKGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -439,8 +553,23 @@ async fn run_inner(
         ));
     }
     let mut command = tokio::process::Command::new(&argv[0]);
+    #[cfg(windows)]
+    match cmd_line(argv) {
+        // `/s` makes cmd drop exactly the outer quotes and read the rest as
+        // written.
+        Some((at, line)) => {
+            command
+                .args(&argv[1..at])
+                .args(["/s", "/c"])
+                .raw_arg(format!("\"{line}\""));
+        }
+        None => {
+            command.args(&argv[1..]);
+        }
+    }
+    #[cfg(not(windows))]
+    command.args(&argv[1..]);
     command
-        .args(&argv[1..])
         .current_dir(cwd)
         .env_clear()
         // vars_os: one variable that is not Unicode must not end the turn.
@@ -470,6 +599,7 @@ async fn run_inner(
     let mut tree = KillTree::of(&child);
     let (term, mut stop_rx) = if shown {
         let (handle, rx) = terminal::open(shown_line(argv), cwd.display().to_string());
+        remember(handle.id(), argv, cwd, background);
         (Some(handle), Some(rx))
     } else {
         (None, None)
@@ -1086,6 +1216,52 @@ mod tests {
         ] {
             assert!(!may_stay_open(&argv(done)), "{done:?}");
         }
+    }
+
+    #[test]
+    fn a_block_of_the_user_runs_step_by_step() {
+        let argv = user_argv("# build\n$ npm ci\n\nnpm test\n", "bash");
+        let line = argv.last().unwrap();
+        assert!(
+            line == "npm ci && npm test" || line == "npm ci\nnpm test",
+            "{line}"
+        );
+        assert_eq!(
+            user_argv("dotnet build", "powershell"),
+            ["powershell", "-NoProfile", "-Command", "dotnet build"]
+        );
+    }
+
+    #[test]
+    fn a_cmd_line_reaches_cmd_as_written() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            cmd_line(&argv(&["cmd", "/c", "dotnet build \"My App.sln\""])),
+            Some((1, "dotnet build \"My App.sln\"".to_string()))
+        );
+        assert_eq!(
+            cmd_line(&argv(&[
+                "cmd.exe",
+                "/d",
+                "/C",
+                "type",
+                "my file.txt",
+                "2>&1"
+            ])),
+            Some((2, "type \"my file.txt\" 2>&1".to_string()))
+        );
+        assert_eq!(cmd_line(&argv(&["cmd", "/k", "dir"])), None);
+        assert_eq!(cmd_line(&argv(&["git", "/c", "status"])), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn quotes_inside_a_cmd_line_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("my file.txt"), "found").unwrap();
+        let argv = ["cmd", "/c", "type \"my file.txt\""].map(String::from);
+        let out = run(&argv, dir.path()).await.unwrap();
+        assert!(out.contains("found"), "{out}");
     }
 
     #[cfg(windows)]

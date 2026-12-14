@@ -325,6 +325,14 @@ impl Session {
         }
     }
 
+    /// A line that says the page has a fault: the model reads it like any
+    /// other, the panel shows it to the user right away.
+    fn problem(&self, line: String) {
+        let line: String = line.chars().take(500).collect();
+        (self.emit)("preview://problem", json!(line));
+        self.log(line);
+    }
+
     fn viewport(&self) -> Viewport {
         let inner = self.inner();
         if inner.phone {
@@ -445,20 +453,28 @@ impl Session {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.log(format!("console.{kind}: {}", args.join(" ")));
+                let line = format!("console.{kind}: {}", args.join(" "));
+                if kind == "error" {
+                    self.problem(line);
+                } else {
+                    self.log(line);
+                }
             }
             "Runtime.exceptionThrown" => {
                 let d = &params["exceptionDetails"];
                 let what = d["exception"]["description"]
                     .as_str()
                     .map_or_else(|| text(&d["text"]), str::to_string);
-                self.log(format!("uncaught error: {what}"));
+                self.problem(format!("uncaught error: {what}"));
             }
             "Log.entryAdded" => {
                 let e = &params["entry"];
                 let level = text(&e["level"]);
-                if level == "error" || level == "warning" {
-                    self.log(format!("{level}: {} {}", text(&e["text"]), text(&e["url"])));
+                let line = format!("{level}: {} {}", text(&e["text"]), text(&e["url"]));
+                if level == "error" {
+                    self.problem(line);
+                } else if level == "warning" {
+                    self.log(line);
                 }
             }
             "Network.requestWillBeSent" => {
@@ -473,7 +489,7 @@ impl Session {
             "Network.responseReceived" => {
                 let status = params["response"]["status"].as_u64().unwrap_or(0);
                 if status >= 400 {
-                    self.log(format!(
+                    self.problem(format!(
                         "HTTP {status} {}",
                         text(&params["response"]["url"])
                     ));
@@ -487,7 +503,7 @@ impl Session {
                         .get(&text(&params["requestId"]))
                         .cloned()
                         .unwrap_or_default();
-                    self.log(format!(
+                    self.problem(format!(
                         "failed to load {url}: {}",
                         text(&params["errorText"])
                     ));
@@ -1679,6 +1695,46 @@ pub async fn preview_input(event: Value) -> Result<(), String> {
         _ => return Err("unknown input".to_string()),
     };
     session.conn.call(method, params).await.map(|_| ())
+}
+
+/// What lies at a point of the page, for the user to show it to the model:
+/// a selector that finds it again, its tag and the start of its text.
+const PICK: &str = r#"((x, y) => {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return null;
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
+  const step = (e) => {
+    if (e.id) return '#' + esc(e.id);
+    let s = e.tagName.toLowerCase();
+    const same = e.parentElement
+      ? [...e.parentElement.children].filter((c) => c.tagName === e.tagName)
+      : [];
+    if (same.length > 1) s += ':nth-of-type(' + (same.indexOf(e) + 1) + ')';
+    return s;
+  };
+  const path = [];
+  for (let e = el; e && e.nodeType === 1 && e !== document.documentElement; e = e.parentElement) {
+    path.unshift(step(e));
+    if (e.id) break;
+  }
+  const r = el.getBoundingClientRect();
+  const open = el.cloneNode(false).outerHTML.replace(/<\/[^>]+>$/, '');
+  return {
+    selector: path.join(' > '),
+    html: open.slice(0, 300),
+    text: (el.innerText || el.value || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+    x: r.left, y: r.top, width: r.width, height: r.height
+  };
+})"#;
+
+/// The element at a point of the page; null where there is none.
+#[tauri::command]
+pub async fn preview_pick(x: f64, y: f64) -> Result<Value, String> {
+    let session = current().ok_or_else(|| CLOSED.to_string())?;
+    if !x.is_finite() || !y.is_finite() {
+        return Err("no such point".to_string());
+    }
+    session.eval(&format!("{PICK}({x}, {y})")).await
 }
 
 #[tauri::command]
