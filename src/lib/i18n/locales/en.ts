@@ -23,6 +23,7 @@ export default {
 	'changes.filesChanged': '{n} files changed',
 	'changes.openHint': 'Open the Changes panel on the projects page',
 	'changes.empty': 'No file changes recorded yet.',
+	'changes.noChat': 'No chat is open — the changes rail follows the open chat.',
 	'rail.outputs': 'Outputs',
 	'rail.workspace': 'Workspace',
 	'rail.rulesMemory': 'Instructions & memory',

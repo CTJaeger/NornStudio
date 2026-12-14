@@ -23,6 +23,7 @@ export default {
 	'changes.filesChanged': '{n} Dateien geändert',
 	'changes.openHint': 'Änderungs-Panel der Projektseite öffnen',
 	'changes.empty': 'Noch keine Dateiänderungen erfasst.',
+	'changes.noChat': 'Kein Chat geöffnet — die Änderungsleiste folgt dem offenen Chat.',
 	'rail.outputs': 'Ausgaben',
 	'rail.workspace': 'Arbeitsbereich',
 	'rail.rulesMemory': 'Anweisungen & Gedächtnis',

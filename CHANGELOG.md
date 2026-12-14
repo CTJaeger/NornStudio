@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The project rail follows the open chat** — the changes list and the
+  created-files list now describe the conversation that is open instead of
+  every project's cumulative history: switching to a new project no longer
+  shows the previous project's changes (which survived restarts because the
+  recorded changes are persisted), and the sums/undo match what the open
+  session actually did (user report 2026-12-14).
+
 ## [0.36.2] - 2026-12-13
 
 ### Changed

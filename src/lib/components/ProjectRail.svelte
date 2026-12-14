@@ -1,12 +1,13 @@
 <script lang="ts">
 /**
- * The projects page's summary rail: everything the model wrote in a project
- * (with the diffs and the undo), everything it created, the workspace's
+ * The projects page's summary rail: the open chat's recorded changes (with
+ * the diffs and the undo) and the files it created, beside the workspace's
  * folders, the rules and memory docs that steer it and the access state that
- * guards it. The changes list moved here out of the chat card because a turn
- * with hundreds of changed files pushed the answer's summary out of sight
- * (user report 2026-12-12); the further sections complete the overview
- * (user ask 2026-12-12). Every section collapses on its own, remembered.
+ * guards it. The changes side follows the chat that is open: an all-projects
+ * cumulative list kept showing the previous project's work after a switch and
+ * never matched what the undo buttons take back (user report 2026-12-14);
+ * the further sections complete the overview (user ask 2026-12-12). Every
+ * section collapses on its own, remembered.
  */
 import { untrack, type Snippet } from 'svelte';
 import { t } from '../i18n';
@@ -14,7 +15,6 @@ import { chat, type ChatMsg, type Conversation } from '../stores/chat.svelte';
 import { workspaces } from '../stores/workspaces.svelte';
 import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
-import { baseName } from '../paths';
 import {
 	commandAccessGet,
 	fileChangeDiff,
@@ -41,17 +41,6 @@ interface PanelFile {
 	msg: ChatMsg;
 }
 
-interface PanelGroup {
-	key: string;
-	label: string;
-	/** The path of a project group; empty for the global chats. */
-	title: string;
-	live: boolean;
-	added: number;
-	removed: number;
-	files: PanelFile[];
-}
-
 /** The read-only facts about the open project: folders, rule sources,
  *  memory docs and the access state. Loaded together, one seq guard. */
 interface RailDetail {
@@ -66,85 +55,59 @@ interface RailDetail {
 	sessionCount: number;
 }
 
-const GLOBAL = 'global';
-
-/** All recorded changes, newest conversation first: the rail lists the
- *  newest work at the top, a file once with the sums of all its writes. */
-function buildGroups(): PanelGroup[] {
-	const groups = new Map<string, PanelGroup>();
-	const convs = [...chat.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-	// One dedup map per GROUP, not per conversation: a file written in two
-	// conversations of the same workspace is a single rail row carrying the
-	// sums of all its writes. A per-conversation map pushed the same
-	// fullPath twice into one group, and the keyed each threw the whole
-	// page to the error page (user report 2026-12-13).
+/** One chat's recorded changes, newest write first: a file appears once
+ *  carrying the sums of all its writes in this chat (a per-conversation dedup
+ *  map: the same fullPath twice in the list threw the page to the error page,
+ *  user report 2026-12-13). */
+function buildFiles(conv: Conversation): PanelFile[] {
+	const files: PanelFile[] = [];
 	const seen = new Map<string, PanelFile>();
-	for (const conv of convs) {
-		const key = conv.workspace ?? GLOBAL;
-		let group = groups.get(key);
-		if (group === undefined) {
-			group = {
-				key,
-				label:
-					conv.workspace === undefined
-						? t('projects.globalTitle')
-						: (workspaces.project(conv.workspace)?.label ?? baseName(conv.workspace)),
-				title: conv.workspace ?? '',
-				live: false,
-				added: 0,
-				removed: 0,
-				files: []
-			};
-			groups.set(key, group);
-		}
-		if (chat.streams[conv.id]) group.live = true;
-		for (let i = conv.messages.length - 1; i >= 0; i--) {
-			const msg = conv.messages[i];
-			for (const { change } of msg.tools ?? []) {
-				if (!change) continue;
-				let file = seen.get(change.full_path);
-				if (file === undefined) {
-					file = {
-						path: change.path,
-						fullPath: change.full_path,
-						backup: change.backup,
-						created: change.backup === null,
-						added: 0,
-						removed: 0,
-						undone: change.undone === true,
-						msg
-					};
-					seen.set(change.full_path, file);
-					group.files.push(file);
-				}
-				// A file written twice: the newer write carries the backup the
-				// undo restores, the older one still counts as its creation.
-				file.created ||= change.backup === null;
-				file.added += change.added;
-				file.removed += change.removed;
-				group.added += change.added;
-				group.removed += change.removed;
+	for (let i = conv.messages.length - 1; i >= 0; i--) {
+		const msg = conv.messages[i];
+		for (const { change } of msg.tools ?? []) {
+			if (!change) continue;
+			let file = seen.get(change.full_path);
+			if (file === undefined) {
+				file = {
+					path: change.path,
+					fullPath: change.full_path,
+					backup: change.backup,
+					created: change.backup === null,
+					added: 0,
+					removed: 0,
+					undone: change.undone === true,
+					msg
+				};
+				seen.set(change.full_path, file);
+				files.push(file);
 			}
+			// A file written twice: the newer write carries the backup the
+			// undo restores, the older one still counts as its creation.
+			file.created ||= change.backup === null;
+			file.added += change.added;
+			file.removed += change.removed;
 		}
 	}
-	return [...groups.values()].filter((g) => g.files.length > 0);
+	return files;
 }
 
-const groups = $derived(buildGroups());
-const totalAdded = $derived(groups.reduce((sum, g) => sum + g.added, 0));
-const totalRemoved = $derived(groups.reduce((sum, g) => sum + g.removed, 0));
-const anyLive = $derived(groups.some((g) => g.live));
+/** The chat the rail follows: the open conversation, null when none is open
+ *  (welcome screen). The changes side is scoped to it, never to a project's
+ *  whole history. */
+const activeConv = $derived(chat.conversations.find((c) => c.id === chat.activeId) ?? null);
+const files = $derived(activeConv === null ? [] : buildFiles(activeConv));
+const totalAdded = $derived(files.reduce((sum, f) => sum + f.added, 0));
+const totalRemoved = $derived(files.reduce((sum, f) => sum + f.removed, 0));
+const anyLive = $derived(activeConv !== null && chat.streams[activeConv.id] !== undefined);
 const project = $derived(workspaces.project(ui.workspacePath));
-/** The open project's created files: the outputs section. */
-const outputs = $derived.by(() => {
-	const group = groups.find((g) => g.key === ui.workspacePath);
-	return group === undefined ? [] : group.files.filter((f) => f.created);
-});
+/** The open chat's created files: the outputs section. */
+const outputs = $derived(files.filter((f) => f.created));
 
-/** The share of a group's changes that are additions, for the two-colour bar. */
-function share(g: PanelGroup): number {
-	const sum = g.added + g.removed;
-	return sum === 0 ? 0 : Math.round((100 * g.added) / sum);
+/** The share of the list's changes that are additions, for the two-colour bar. */
+function share(list: PanelFile[]): number {
+	const added = list.reduce((sum, f) => sum + f.added, 0);
+	const sum = added + list.reduce((s, f) => s + f.removed, 0);
+	return sum === 0 ? 0 : Math.round((100 * added) / sum);
 }
 
 const SECTIONS_KEY = 'norn.rail.collapsed';
@@ -237,6 +200,13 @@ async function loadMems(sessions: Conversation[]): Promise<{ id: string; title: 
 /** The difference shown in full: its row, and the diff or why there is none. */
 let openChange = $state<{ key: string; diff: FileDiff | null; error: string | null } | null>(null);
 
+// The row key is the file path: a diff opened in one chat must not stay
+// open under the same path when the rail switches to another chat.
+$effect(() => {
+	activeConv;
+	openChange = null;
+});
+
 async function toggleChange(key: string, file: PanelFile): Promise<void> {
 	if (openChange?.key === key) {
 		openChange = null;
@@ -284,65 +254,49 @@ async function undo(file: PanelFile): Promise<void> {
 {/snippet}
 
 {#snippet changesBody()}
-	{#if groups.length === 0}
-		<p class="empty">{t('changes.empty')}</p>
+	{#if activeConv === null}
+		<p class="empty">{t('changes.noChat')}</p>
 	{:else}
-		{#each groups as g (g.key)}
-			{@const gOpen = !collapsed.has(`grp:${g.key}`)}
-			<div class="group">
-				<button
-					class="group-head"
-					aria-expanded={gOpen}
-					onclick={() => toggleSection(`grp:${g.key}`, gOpen)}
-				>
-					<span class="chevron" class:open={gOpen} aria-hidden="true">›</span>
-					<span class="group-label" title={g.title || undefined}>{g.label}</span>
-					{#if g.live}
-						<span class="live">{t('changes.live')}</span>
-					{/if}
-					<span class="group-total">
-						<span class="plus">+{g.added}</span>
-						<span class="minus">−{g.removed}</span>
-					</span>
-				</button>
-				{#if gOpen}
-					<div class="bar" aria-hidden="true">
-						<span class="bar-add" style:width="{share(g)}%"></span>
-					</div>
-					{#each g.files as file (file.fullPath)}
-						{@const row = `${g.key}:${file.fullPath}`}
-						{@const opened = openChange?.key === row}
-						<div class="change" class:undone={file.undone}>
-							<button
-								class="change-file"
-								title={file.fullPath}
-								aria-expanded={opened}
-								disabled={file.undone}
-								onclick={() => void toggleChange(row, file)}
-							>
-								<span class="change-name">{file.path}</span>
-								<span class="change-added">+{file.added}</span>
-								<span class="change-removed">−{file.removed}</span>
-							</button>
-							{#if file.undone}
-								<span class="change-undo">{t('chat.undone')}</span>
-							{:else}
-								<button
-									class="change-undo"
-									disabled={chat.busy}
-									onclick={() => void undo(file)}>{t('chat.undo')}</button
-								>
-							{/if}
-						</div>
-						{#if opened && openChange?.diff}
-							<DiffText diff={openChange.diff} />
-						{:else if opened && openChange?.error}
-							<p class="change-error">{openChange.error}</p>
-						{/if}
-					{/each}
-				{/if}
+		<p class="chat-line" title={activeConv.title || t('chat.newChat')}>
+			{activeConv.title || t('chat.newChat')}
+		</p>
+		{#if files.length === 0}
+			<p class="empty">{t('changes.empty')}</p>
+		{:else}
+			<div class="bar" aria-hidden="true">
+				<span class="bar-add" style:width="{share(files)}%"></span>
 			</div>
-		{/each}
+			{#each files as file (file.fullPath)}
+				{@const opened = openChange?.key === file.fullPath}
+				<div class="change" class:undone={file.undone}>
+					<button
+						class="change-file"
+						title={file.fullPath}
+						aria-expanded={opened}
+						disabled={file.undone}
+						onclick={() => void toggleChange(file.fullPath, file)}
+					>
+						<span class="change-name">{file.path}</span>
+						<span class="change-added">+{file.added}</span>
+						<span class="change-removed">−{file.removed}</span>
+					</button>
+					{#if file.undone}
+						<span class="change-undo">{t('chat.undone')}</span>
+					{:else}
+						<button
+							class="change-undo"
+							disabled={chat.busy}
+							onclick={() => void undo(file)}>{t('chat.undo')}</button
+						>
+					{/if}
+				</div>
+				{#if opened && openChange?.diff}
+					<DiffText diff={openChange.diff} />
+				{:else if opened && openChange?.error}
+					<p class="change-error">{openChange.error}</p>
+				{/if}
+			{/each}
+		{/if}
 	{/if}
 {/snippet}
 
@@ -511,8 +465,7 @@ async function undo(file: PanelFile): Promise<void> {
 		text-align: left;
 		cursor: pointer;
 	}
-	.head:hover,
-	.group-head:hover {
+	.head:hover {
 		background: var(--bg-hover);
 	}
 	.head-title {
@@ -563,44 +516,14 @@ async function undo(file: PanelFile): Promise<void> {
 		letter-spacing: 0.04em;
 		color: var(--fg-muted);
 	}
-	.group {
-		margin-top: 4px;
-	}
-	.group-head {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		width: 100%;
-		min-width: 0;
-		height: 26px;
-		padding: 0 6px;
-		border: none;
-		border-radius: 8px;
-		background: transparent;
-		color: var(--fg);
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-	.group-label {
-		flex: 1;
-		min-width: 0;
+	.chat-line {
+		margin: 2px 6px 4px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-weight: 600;
-	}
-	.group-total {
-		flex: none;
-		display: flex;
-		gap: 6px;
 		font-size: 12px;
-	}
-	.plus {
-		color: var(--fg-success);
-	}
-	.minus {
-		color: var(--fg-error);
+		font-weight: 600;
+		color: var(--fg-muted);
 	}
 	.bar {
 		height: 3px;
