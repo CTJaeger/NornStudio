@@ -57,6 +57,14 @@ import Toggle from './Toggle.svelte';
 				</select>
 			</span>
 		</SettingRow>
+
+		<SettingRow label={t('settings.answerByParagraph')} hint={t('settings.answerByParagraphHint')}>
+			<Toggle
+				checked={settings.answerByParagraph}
+				onchange={(v) => settings.setAnswerByParagraph(v)}
+				label={t('settings.answerByParagraph')}
+			/>
+		</SettingRow>
 	</SettingGroup>
 
 	<SettingGroup label={t('settings.notificationsGroup')}>

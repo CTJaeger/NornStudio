@@ -26,6 +26,7 @@ import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
 import { draftBody, draftPath, draftSize } from '../draft';
+import { settledProse } from '../paragraphs';
 import { stripSuggestion } from '../suggestion';
 import { baseName } from '../paths';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
@@ -127,6 +128,14 @@ function transcriptItems(
 		}
 	}
 	return items;
+}
+
+/** The segments of a running turn as they show: with the setting on, the
+ *  prose still being written holds back its unfinished paragraph. */
+function liveSegs(segs: StreamSeg[]): StreamSeg[] {
+	const last = segs[segs.length - 1];
+	if (!settings.answerByParagraph || last?.kind !== 'prose') return segs;
+	return [...segs.slice(0, -1), { ...last, text: settledProse(last.text) }];
 }
 
 /** A settled turn: the trailing prose is the bubble's report, the rest is
@@ -1574,7 +1583,7 @@ function newChat(): void {
 								     they appear; the bubble is only the settled final
 								     report of the finished turn. -->
 								{@render transcript(
-									transcriptItems(stream.segments, stream.tools),
+									transcriptItems(liveSegs(stream.segments), stream.tools),
 									`${stream.conversationId}:${stream.assistantIndex}`
 								)}
 								<!-- The live line lives in a slot that keeps its room

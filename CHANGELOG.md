@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Show the answer by paragraph** — a setting under General: a running
+  answer shows a paragraph, a list or a code block when it is whole, not
+  word by word. Off by default.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed
