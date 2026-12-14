@@ -78,7 +78,31 @@ fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
     if !shots.is_empty() {
         out.push(json!({ "role": "user", "content": shots }));
     }
+    for message in &mut out {
+        defuse_media_markers(message);
+    }
     out
+}
+
+/// llama.cpp with a vision model takes its media marker (`<__media__>`, in
+/// newer builds `<__media_<random>__>`) for an attached image wherever it
+/// stands in a text, and refuses the whole request with "Failed to tokenize
+/// prompt" when no image belongs to it. The marker gets into a conversation
+/// as soon as the model reads the server's own `/props`. Images travel as
+/// `image_url` parts, never as this text, so a marker in a text is always
+/// just text: it is spelled apart before it goes out.
+fn defuse_media_markers(value: &mut serde_json::Value) {
+    static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new("<__media((?:_[A-Za-z0-9]+)?__>)").expect("a fixed pattern")
+    });
+    match value {
+        serde_json::Value::String(text) if text.contains("<__media") => {
+            *text = MARKER.replace_all(text, "<_ _media$1").into_owned();
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(defuse_media_markers),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(defuse_media_markers),
+        _ => {}
+    }
 }
 
 fn wire_message(m: &ChatMessage) -> serde_json::Value {
@@ -463,7 +487,7 @@ pub async fn list_models(
 mod tests {
     use super::{
         Attachment, ChatMessage, is_o_series_model, is_official_openai,
-        is_reasoning_generation_model, wire_message,
+        is_reasoning_generation_model, wire_message, wire_messages,
     };
 
     fn att(kind: &str, name: &str, mime: &str, data: Option<&str>) -> Attachment {
@@ -516,6 +540,41 @@ mod tests {
         };
         let value = wire_message(&m);
         assert_eq!(value["content"], serde_json::json!("hello"));
+    }
+
+    /// A media marker in a text would be taken for an image by llama.cpp and
+    /// fail the request: it goes out spelled apart, wherever it stands.
+    #[test]
+    fn a_media_marker_in_a_text_goes_out_spelled_apart() {
+        let msg = |role: &str, content: &str| ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: (role == "tool").then(|| "c1".to_string()),
+            attachments: None,
+        };
+        let wire = wire_messages(&[
+            msg("user", "see <__media__> and <__media_XMhPh9Gq__> here"),
+            msg("tool", "{\"media_marker\":\"<__media_XMhPh9Gq__>\"}"),
+            msg("assistant", "a <__mediaplayer> tag and <__media_ x__> stay"),
+        ]);
+        assert_eq!(
+            wire[0]["content"],
+            "see <_ _media__> and <_ _media_XMhPh9Gq__> here"
+        );
+        assert_eq!(
+            wire[1]["content"],
+            "{\"media_marker\":\"<_ _media_XMhPh9Gq__>\"}"
+        );
+        assert_eq!(
+            wire[2]["content"],
+            "a <__mediaplayer> tag and <__media_ x__> stay"
+        );
+        assert!(
+            !serde_json::to_string(&wire)
+                .unwrap()
+                .contains("<__media_XMhPh9Gq__>")
+        );
     }
 
     /// Regression: the developer-vs-system role decision

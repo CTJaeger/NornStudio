@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A conversation no longer breaks on llama.cpp's media marker** — once the
+  model had read the server's own properties, a vision model's server took
+  the marker in the text for an image and refused every request with
+  "Failed to tokenize prompt". The marker now goes out spelled apart.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed
