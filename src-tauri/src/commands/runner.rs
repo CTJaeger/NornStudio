@@ -91,6 +91,9 @@ const MALFORMED_ANALYSIS_NOTE: &str = "(system note: your recent tool calls were
 /// glyph beside them. The note asks the model for its own icon per heading —
 /// the chat keeps whatever starts a heading (HEADING_OWN_ICON in markdown.ts).
 const ANSWER_HEADING_NOTE: &str = "Answer style: every section heading in your answers starts with a single emoji that fits its topic (for example 🔍 for findings, 🛠 for fixes, ✅ for checks, 📦 for packages) — the emoji in front of a heading is the icon the chat shows for it, so one per heading is enough and the heading text itself stays clean.";
+/// The same place with the user's setting off: no symbols at all. Plain
+/// headings get the studio's own mark in the chat.
+const ANSWER_PLAIN_NOTE: &str = "Answer style: write without emojis, pictographs or decorative symbols — not in front of headings, not in the text, not in lists.";
 /// The decision-card option that ends a stuck turn.
 const STUCK_STOP_LABEL: &str = "Stop the task";
 
@@ -446,6 +449,9 @@ pub struct TurnRequest {
     /// language for a turn whose user writing does not show another one.
     /// Absent or unknown = the model infers from the user alone.
     pub ui_language: Option<String>,
+    /// Answers may carry symbols: an emoji in front of each heading, which
+    /// the chat shows as its icon. Off = the model writes without any.
+    pub answer_symbols: bool,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -478,6 +484,7 @@ pub fn start_turn(
         report_finding,
         local_tools,
         ui_language,
+        answer_symbols,
     } = req;
     // Kept for the memory injection further down: both are moved into the
     // task registration below.
@@ -691,7 +698,14 @@ pub fn start_turn(
                     )),
                     _ => system_parts.push(base.to_string()),
                 }
-                system_parts.push(ANSWER_HEADING_NOTE.to_string());
+                system_parts.push(
+                    if answer_symbols {
+                        ANSWER_HEADING_NOTE
+                    } else {
+                        ANSWER_PLAIN_NOTE
+                    }
+                    .to_string(),
+                );
             }
             // The app takes this line out and offers it as a draft reply
             // (src/lib/suggestion.ts).

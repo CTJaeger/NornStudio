@@ -461,7 +461,9 @@ export function chatStream(
 	commandAuto: boolean,
 	execScope: string | null,
 	localTools: { name: string; flavor: string; base_url: string }[] | null = null,
-	uiLanguage: string | null = null
+	uiLanguage: string | null = null,
+	/** Answers may carry symbols (an emoji as each heading's icon). */
+	answerSymbols = true
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -476,7 +478,8 @@ export function chatStream(
 		commandAuto,
 		execScope,
 		localTools,
-		uiLanguage
+		uiLanguage,
+		answerSymbols
 	});
 }
 

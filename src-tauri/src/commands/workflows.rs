@@ -381,6 +381,7 @@ pub async fn workflow_start(
             report_finding: true,
             local_tools: None,
             ui_language: None,
+            answer_symbols: true,
         },
     )
 }

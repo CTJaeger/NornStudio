@@ -690,6 +690,8 @@ export default {
 	'settings.chatTextSize.normal': 'Normal',
 	'settings.chatTextSize.large': 'Large',
 	'settings.chatTextSize.xl': 'Extra large',
+	'settings.answerSymbols': 'Symbols in answers',
+	'settings.answerSymbolsHint': 'An emoji in front of each heading. Off: answers without emojis.',
 	'settings.chatTextSizeHint': 'Scales the chat\'s messages, headings and code proportionally. Applies immediately.',
 	'settings.webTools': 'Web tools',
 	'settings.webToolsHint': 'Let models search the web and fetch pages. Turning this off removes web search/fetch from every conversation; a conversation toggle can only narrow further.',

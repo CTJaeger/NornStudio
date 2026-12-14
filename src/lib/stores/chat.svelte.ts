@@ -2492,7 +2492,8 @@ class ChatStore {
 					// model's guess from the user's writing alone leaked a
 					// German draft reply into an English app (user report
 					// 2026-12-12).
-					settings.resolvedLanguage
+					settings.resolvedLanguage,
+					settings.answerSymbols
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second

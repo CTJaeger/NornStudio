@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Symbols in answers can be turned off** — a setting under General. On (as
+  before), the model puts an emoji in front of each heading; off, it writes
+  without emojis and headings carry the studio's own mark.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed
