@@ -160,7 +160,7 @@ function givenAnswer(tool: ToolActivity): string {
 
 type StepKind = 'write' | 'command' | 'search' | 'web' | 'other' | 'read';
 function stepKind(name: string): StepKind {
-	if (name === 'write_file' || name === 'edit_file') return 'write';
+	if (name === 'write_file' || name === 'edit_file' || name === 'save_attachment') return 'write';
 	if (['run_command', 'command_output', 'stop_command'].includes(name)) return 'command';
 	if (name.startsWith('preview_')) return 'web';
 	if (name.startsWith('mcp__')) return 'other';

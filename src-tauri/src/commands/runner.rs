@@ -1024,6 +1024,10 @@ pub fn start_turn(
                 if generate_image_on {
                     specs.push(generate_image_spec());
                 }
+                // Only while the conversation holds a picture to save.
+                if file_tools_on && attached_image(&history, None).is_ok() {
+                    specs.push(save_attachment_spec());
+                }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
                 emit(ChatEvent::ContextSize {
@@ -1408,6 +1412,21 @@ pub fn start_turn(
                         write_file_approved(
                             &call.name,
                             &call.arguments,
+                            &root,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
+                        .map(|(text, done)| {
+                            change = done;
+                            text
+                        })
+                    } else if file_tools_on && call.name == "save_attachment" {
+                        save_attachment_approved(
+                            &call.arguments,
+                            &history,
                             &root,
                             &allow_key_for_task,
                             &channel_for_approval,
@@ -1906,6 +1925,160 @@ fn local_tools_note(endpoints: Option<&[LocalToolEndpoint]>) -> Option<String> {
     ))
 }
 
+/// The save_attachment tool spec. A picture the user attached reaches the
+/// model as an image, not as a file: no tool and no command can work on it
+/// until it lies in the project.
+fn save_attachment_spec() -> ToolSpec {
+    ToolSpec {
+        name: "save_attachment".to_string(),
+        description: "Save a picture the user attached in this conversation as a file in \
+                      the project, so that commands and other tools can work on it. Takes \
+                      the newest attached picture unless \"name\" picks another. The file \
+                      must not exist yet."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Where to save it, relative to the project folder, with the picture's own extension (for example assets/photo.png)" },
+                "name": { "type": "string", "description": "File name of the attachment, when several pictures were attached" }
+            },
+            "required": ["path"]
+        }),
+    }
+}
+
+/// The newest picture the user attached, or the newest of that name. Only
+/// attachments that still carry their payload count.
+fn attached_image<'a>(
+    history: &'a [ChatMessage],
+    name: Option<&str>,
+) -> Result<&'a providers::Attachment, String> {
+    let mut images = history
+        .iter()
+        .rev()
+        .filter(|m| m.role == "user")
+        .flat_map(|m| m.attachments.iter().flatten().rev())
+        .filter(|a| a.mime.starts_with("image/") && a.data.is_some());
+    match name {
+        None => images
+            .next()
+            .ok_or_else(|| "no picture is attached in this conversation".to_string()),
+        Some(name) => {
+            let all: Vec<_> = images.collect();
+            all.iter().find(|a| a.name == name).copied().ok_or_else(|| {
+                let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
+                format!(
+                    "no attached picture is named {name:?}; attached: {}",
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                )
+            })
+        }
+    }
+}
+
+/// The extensions a picture of this kind may be saved under: a file whose
+/// name lies about its content breaks the tools that open it.
+fn image_extensions(mime: &str) -> &'static [&'static str] {
+    match mime {
+        "image/png" => &["png"],
+        "image/jpeg" => &["jpg", "jpeg"],
+        "image/webp" => &["webp"],
+        "image/gif" => &["gif"],
+        _ => &[],
+    }
+}
+
+/// One save_attachment call: asks like a write, then puts the attached
+/// picture where the model named. Never over an existing file.
+async fn save_attachment_approved(
+    arguments: &str,
+    history: &[ChatMessage],
+    root: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<(String, Option<changes::FileChange>), String> {
+    use base64::Engine as _;
+    let args: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|e| format!("malformed tool call: invalid arguments: {e}"))?;
+    let target = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "missing or invalid 'path' argument".to_string())?
+        .to_string();
+    let image = attached_image(
+        history,
+        args.get("name").and_then(serde_json::Value::as_str),
+    )?;
+    let path = file_tools::resolve_in_root(root, &target)?;
+    let allowed = image_extensions(&image.mime);
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    if !allowed.contains(&extension.as_str()) {
+        return Err(if allowed.is_empty() {
+            format!("a picture of type {} cannot be saved", image.mime)
+        } else {
+            format!(
+                "{} is {}: save it with the extension .{}",
+                image.name, image.mime, allowed[0]
+            )
+        });
+    }
+    if path.exists() {
+        return Err(format!("{target} exists already: choose another name"));
+    }
+    if let Ok(own) = journal::dir(&ctx.app)
+        && in_own_data(&path, own.parent().unwrap_or(&own))
+    {
+        ctx.journal.decided("blocked");
+        return Err("Norn Studio's own data cannot be changed by a tool call".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.as_deref().unwrap_or_default())
+        .map_err(|e| format!("the attachment cannot be read: {e}"))?;
+    await_approval(
+        ActionClass::Write,
+        target.clone(),
+        Vec::new(),
+        None,
+        root,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
+    // Looked at again: the card may have been open for a while.
+    if path.exists() {
+        return Err(format!("{target} exists already: choose another name"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, &bytes).map_err(|e| format!("cannot write {target}: {e}"))?;
+    let shown = changes::shown_path(root, &path);
+    let change = changes::FileChange {
+        path: shown.clone(),
+        full_path: crate::commands::fs::plain_path(&path),
+        added: 0,
+        removed: 0,
+        backup: None,
+    };
+    Ok((
+        format!("saved {} to {shown} ({} bytes)", image.name, bytes.len()),
+        Some(change),
+    ))
+}
+
 /// The generate_image tool spec: one-shot text-to-image against the
 /// registered ComfyUI endpoint. The model never sees the server's workflow
 /// internals — the tool owns the graph, the polling and the local save.
@@ -2254,8 +2427,8 @@ async fn write_file_approved(
 #[cfg(test)]
 mod tests {
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, anchored_estimate, cap_system_section,
-        estimate_history_tokens,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, anchored_estimate, attached_image,
+        cap_system_section, estimate_history_tokens, image_extensions,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2276,6 +2449,49 @@ mod tests {
             mime: mime.to_string(),
             data: data.map(|s| s.to_string()),
         }
+    }
+
+    /// The picture to save: the newest one that still has its payload, or
+    /// the one the model names.
+    #[test]
+    fn the_attached_picture_is_the_newest_or_the_named_one() {
+        let named = |name: &str, mime: &str, data: Option<&str>| Attachment {
+            name: name.to_string(),
+            ..att("image", mime, data)
+        };
+        let history = [
+            msg(
+                "user",
+                "two",
+                Some(vec![
+                    named("a.png", "image/png", Some("aGk=")),
+                    named("notes.txt", "text/plain", Some("aGk=")),
+                    named("b.jpg", "image/jpeg", Some("aGk=")),
+                ]),
+            ),
+            msg("assistant", "seen", None),
+            msg(
+                "user",
+                "gone",
+                Some(vec![named("old.png", "image/png", None)]),
+            ),
+        ];
+        assert_eq!(attached_image(&history, None).unwrap().name, "b.jpg");
+        assert_eq!(
+            attached_image(&history, Some("a.png")).unwrap().name,
+            "a.png"
+        );
+        let err = attached_image(&history, Some("old.png")).unwrap_err();
+        assert!(err.contains("b.jpg") && err.contains("a.png"), "{err}");
+        assert!(attached_image(&history, Some("notes.txt")).is_err());
+        assert!(attached_image(&[msg("user", "plain", None)], None).is_err());
+    }
+
+    #[test]
+    fn a_picture_keeps_the_extension_of_its_kind() {
+        assert_eq!(image_extensions("image/png"), ["png"]);
+        assert_eq!(image_extensions("image/jpeg"), ["jpg", "jpeg"]);
+        assert!(image_extensions("image/svg+xml").is_empty());
     }
 
     /// Phase 3b: attachments ride the wire, so they ride the estimate —
