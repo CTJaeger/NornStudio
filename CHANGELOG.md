@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The proposed reply is the user's answer** — it is offered only after an
+  answer that asks something, and the model is told to leave it out when the
+  line would be its own words. A report no longer ends in a draft that reads
+  as the model talking.
+- **No empty bubble under a turn** whose last message held nothing but the
+  proposed reply.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed

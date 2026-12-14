@@ -697,17 +697,17 @@ pub fn start_turn(
             // (src/lib/suggestion.ts).
             if kind_for_mem == "chat" {
                 system_parts.push(
-                    "When your turn is over and you wait for the user, close the last \
-                     message with one extra line that holds what the USER will answer \
-                     you, in the user's words and language, at most ten words. If your \
-                     message asks something, it is the answer to that question, never \
-                     the question itself: after \"Does the layout look right?\" write \
-                     <norn-reply>Yes, looks right</norn-reply>. After a finished task it \
-                     is the user's next request: <norn-reply>Now add a search field\
-                     </norn-reply>. Never put your own words, a status or a question \
-                     there. The app shows it as the user's draft, so do not mention it. \
-                     Leave it out when no answer is likely, and never write it before a \
-                     tool call."
+                    "When your last message ends with a question to the user, close it \
+                     with one extra line that holds what the USER will answer you, in \
+                     the user's words and language, at most ten words. It is the answer \
+                     to your question, never the question itself: after \"Does the \
+                     layout look right?\" write <norn-reply>Yes, looks right</norn-reply>, \
+                     after \"Soll ich den Server neu starten?\" write <norn-reply>Ja, \
+                     neu starten</norn-reply>. Read the line as if the user had typed \
+                     it: if \"I\" in it would mean you, or it reports what you did or \
+                     found, leave the line out. The app shows it as the user's draft, so \
+                     do not mention it. Leave it out when your message asks nothing, \
+                     and never write it before a tool call."
                         .to_string(),
                 );
             }
