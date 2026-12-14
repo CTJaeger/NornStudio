@@ -26,6 +26,7 @@ import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
 import { draftBody, draftPath, draftSize } from '../draft';
+import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
 import { baseName } from '../paths';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
@@ -127,6 +128,22 @@ function transcriptItems(
 		}
 	}
 	return items;
+}
+
+/** The card's "always" when it covers more than the line. */
+const GRANT_LABELS: Record<string, string> = {
+	read: 'chat.approvalAlwaysRead',
+	send: 'chat.approvalAlwaysSend',
+	ssh: 'chat.approvalAlwaysSsh',
+	powershell: 'chat.approvalAlwaysPowershell',
+	desktop: 'chat.approvalAlwaysDesktop'
+};
+
+/** What the user tells the model when the card is turned down. */
+let denyWhy = $state('');
+function deny(): void {
+	chat.resolveApproval('deny', denyWhy);
+	denyWhy = '';
 }
 
 /** A settled turn: the trailing prose is the bubble's report, the rest is
@@ -1680,9 +1697,7 @@ function newChat(): void {
 							     visible even when an argument contains spaces,
 							     so the card cannot read as a different command. -->
 								<div class="approval-argv">
-									{#each stream.approval.argv as arg}
-										<span class="approval-arg">"{arg}"</span>
-									{/each}
+									<span class="approval-arg">{commandLine(stream.approval.argv)}</span>
 								</div>
 							{/if}
 							{#if stream.approval.class === 'write' || stream.approval.class === 'command'}
@@ -1702,6 +1717,12 @@ function newChat(): void {
 								>
 								{#if stream.approval.always}
 									<button onclick={() => chat.resolveApproval('always')}>
+										{#if stream.approval.grantKind}
+											{t(GRANT_LABELS[stream.approval.grantKind] ?? 'chat.approvalAlways').replace(
+												'{host}',
+												stream.approval.grantTarget ?? ''
+											)}
+										{:else}
 										{t(
 											stream.approval.class === 'write'
 												? 'chat.approvalAlwaysWrite'
@@ -1711,12 +1732,20 @@ function newChat(): void {
 													? 'chat.approvalAlwaysCommands'
 													: 'chat.approvalAlways'
 										)}
+										{/if}
 									</button>
 								{/if}
-								<button
-									class="approval-deny"
-									onclick={() => chat.resolveApproval('deny')}>{t('chat.approvalDeny')}</button
-								>
+								<button class="approval-deny" onclick={deny}>{t('chat.approvalDeny')}</button>
+								<input
+									class="approval-why"
+									bind:value={denyWhy}
+									placeholder={t('chat.approvalWhy')}
+									aria-label={t('chat.approvalWhy')}
+									maxlength="500"
+									onkeydown={(e) => {
+										if (e.key === 'Enter' && denyWhy.trim() !== '') deny();
+									}}
+								/>
 							</div>
 						</div>
 					{/if}
@@ -2992,6 +3021,13 @@ function newChat(): void {
 	}
 	.approval-run {
 		font-weight: 600;
+	}
+	.approval-why {
+		flex: 1;
+		min-width: 0;
+		height: 26px;
+		padding: 0 8px;
+		font-size: 12px;
 	}
 	.approval-deny {
 		color: var(--fg-error);

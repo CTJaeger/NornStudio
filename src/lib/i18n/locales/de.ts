@@ -428,6 +428,12 @@ export default {
 	'chat.writeAccess': 'Ohne Rückfrage schreiben',
 	'chat.writeAccessHint':
 		'Das Modell darf Dateien in {dir} ohne Rückfrage schreiben. Bei Skripten, Build-Dateien und Git-Interna fragt es weiter.',
+	'chat.approvalAlwaysRead': 'Lesen von {host} immer erlauben',
+	'chat.approvalAlwaysSend': 'Senden an {host} immer erlauben',
+	'chat.approvalAlwaysSsh': 'SSH zu {host} immer erlauben',
+	'chat.approvalAlwaysPowershell': 'PowerShell immer erlauben',
+	'chat.approvalAlwaysDesktop': 'Remotedesktop zu {host} immer erlauben',
+	'chat.approvalWhy': 'Grund oder was stattdessen (optional)',
 	'chat.approvalDeny': 'Ablehnen',
 	'journal.title': 'Journal',
 	'journal.search': 'Suchen…',

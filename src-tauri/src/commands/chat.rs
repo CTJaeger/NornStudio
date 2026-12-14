@@ -232,6 +232,20 @@ pub async fn chat_stream(
     Ok(())
 }
 
+/// What the user typed with a denial, as one short line for the model.
+fn denial_reason(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    line.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
+}
+
 /// Delivers the user's answer to a parked command approval. `always` also
 /// remembers the exact argv for this conversation (the Rust side knows the
 /// argv — the frontend never echoes it back).
@@ -240,6 +254,7 @@ pub fn chat_tool_decision(
     state: State<'_, ChatState>,
     id: String,
     decision: ApprovalDecision,
+    reason: Option<String>,
 ) -> Result<(), String> {
     let entry = state
         .approvals
@@ -248,7 +263,7 @@ pub fn chat_tool_decision(
         .remove(&id);
     match entry {
         Some(runner::Parked::Command { tx, .. }) => {
-            let _ = tx.send(decision);
+            let _ = tx.send((decision, denial_reason(reason.as_deref().unwrap_or(""))));
             Ok(())
         }
         Some(runner::Parked::Question { .. }) => {

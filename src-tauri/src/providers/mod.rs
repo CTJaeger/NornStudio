@@ -369,6 +369,12 @@ pub enum ChatEvent {
         always: bool,
         /// "Always" covers the whole folder instead of this one command.
         for_folder: bool,
+        /// "Always" covers more than this line, for the conversation:
+        /// `read`/`send` (a computer of the own network), `ssh`, `desktop`
+        /// (that computer) or `powershell` (the program).
+        grant_kind: Option<String>,
+        /// The computer it covers; empty for a program.
+        grant_target: Option<String>,
         /// Writes: what would change in the file.
         diff: Option<crate::commands::changes::FileDiff>,
         /// Writes: the file can run code or steer the project, so it asks

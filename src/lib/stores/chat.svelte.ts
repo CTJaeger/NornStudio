@@ -720,6 +720,8 @@ export interface ChatStream {
 		cwd: string;
 		always: boolean;
 		forFolder: boolean;
+		grantKind: string | null;
+		grantTarget: string | null;
 		diff: FileDiff | null;
 		sensitive: boolean;
 	};
@@ -1418,12 +1420,12 @@ class ChatStore {
 	 *  timeout) on its own;
 	 *  a failed IPC just means the answer never arrived, and the card is
 	 *  gone either way. */
-	resolveApproval(decision: 'allow' | 'always' | 'deny'): void {
+	resolveApproval(decision: 'allow' | 'always' | 'deny', reason = ''): void {
 		const stream = this.activeStream;
 		const approval = stream?.approval;
 		if (!stream || !approval) return;
 		stream.approval = undefined;
-		void chatToolDecision(approval.id, decision).catch(() => undefined);
+		void chatToolDecision(approval.id, decision, reason).catch(() => undefined);
 		if (decision === 'always' && approval.forFolder) {
 			if (approval.class === 'write') this.writeAccess = true;
 			else this.commandAccess = true;
@@ -2369,6 +2371,8 @@ class ChatStore {
 								cwd: event.payload.cwd,
 								always: event.payload.always,
 								forFolder: event.payload.for_folder,
+								grantKind: event.payload.grant_kind,
+								grantTarget: event.payload.grant_target,
 								diff: event.payload.diff,
 								sensitive: event.payload.sensitive
 							};

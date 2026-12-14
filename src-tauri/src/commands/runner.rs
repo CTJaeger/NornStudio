@@ -297,7 +297,8 @@ pub enum ApprovalDecision {
 /// task-exit cleanup working for both.
 pub enum Parked {
     Command {
-        tx: oneshot::Sender<ApprovalDecision>,
+        /// With a denial: what the user tells the model about it, or empty.
+        tx: oneshot::Sender<(ApprovalDecision, String)>,
     },
     Question {
         tx: oneshot::Sender<String>,
@@ -324,6 +325,23 @@ pub struct ChatState {
 
 /// Stable identity of an argv for the "always allow" set: the JSON array
 /// string, so no argv content can forge another command's identity.
+/// What "always" remembers for a command that asks: the wider grant it
+/// allows (a computer, a program), else the exact argv.
+fn remember_key(argv: &[String]) -> String {
+    command_guard::wide_grant(argv).map_or_else(|| argv_key(argv), |grant| grant.key())
+}
+
+/// Whether the conversation already allowed one of these.
+fn granted(ctx: &ApprovalCtx, scope: &str, keys: &[String]) -> bool {
+    ctx.allowed
+        .lock()
+        .map(|m| {
+            m.get(scope)
+                .is_some_and(|l| keys.iter().any(|k| l.contains(k)))
+        })
+        .unwrap_or(false)
+}
+
 fn argv_key(argv: &[String]) -> String {
     serde_json::to_string(argv).unwrap_or_else(|_| argv.join("\u{1f}"))
 }
@@ -1714,21 +1732,26 @@ async fn await_approval(
             // commands for next time.
             match verdict {
                 command_guard::Verdict::Safe => (true, Some("safe")),
-                command_guard::Verdict::AskEveryTime => (false, None),
+                // Asks each time, unless the user allowed the computer or
+                // program for the conversation.
+                command_guard::Verdict::AskEveryTime => match command_guard::wide_grant(&argv) {
+                    Some(grant) => (
+                        true,
+                        granted(ctx, scope, &grant.keys()).then_some("remembered"),
+                    ),
+                    None => (false, None),
+                },
                 command_guard::Verdict::Project(_) => {
                     for_folder = true;
                     let known = write_access::commands_granted(&ctx.app, cwd);
                     (true, known.then_some("remembered"))
                 }
-                // Remembered: the exact argv, for this conversation.
+                // Remembered for this conversation: the exact argv, or the
+                // wider grant it allows.
                 command_guard::Verdict::Ask => {
-                    let key = argv_key(&argv);
-                    let known = ctx
-                        .allowed
-                        .lock()
-                        .map(|m| m.get(scope).is_some_and(|l| l.contains(&key)))
-                        .unwrap_or(false);
-                    (true, known.then_some("remembered"))
+                    let keys = command_guard::wide_grant(&argv)
+                        .map_or_else(|| vec![argv_key(&argv)], |grant| grant.keys());
+                    (true, granted(ctx, scope, &keys).then_some("remembered"))
                 }
                 // Already returned above: the floor stopped it.
                 command_guard::Verdict::Blocked(_) => (false, None),
@@ -1783,6 +1806,9 @@ async fn await_approval(
         t.status = TaskStatus::WaitingApproval;
         t.detail = target.clone();
     });
+    let grant = (class == ActionClass::Command && can_always && !for_folder)
+        .then(|| command_guard::wide_grant(&argv))
+        .flatten();
     emit(ChatEvent::ApprovalRequest {
         id: id.clone(),
         class,
@@ -1791,16 +1817,20 @@ async fn await_approval(
         cwd: cwd.display().to_string(),
         always: can_always,
         for_folder,
+        grant_kind: grant.as_ref().map(|g| g.kind().to_string()),
+        grant_target: grant.map(|g| g.target().to_string()),
         diff,
         sensitive: class == ActionClass::Write && write_access::is_sensitive(cwd, &target),
     });
     let mut how = "user";
     // Without a limit: an absent user has not decided anything. Stop ends the
     // wait by dropping the sender.
+    let mut reason = String::new();
     let decision = match rx.await {
-        Ok(d) => {
+        Ok((d, why)) => {
             if matches!(d, ApprovalDecision::Deny) {
                 how = "denied";
+                reason = why;
             }
             d
         }
@@ -1828,7 +1858,11 @@ async fn await_approval(
                 ActionClass::Browse => "page",
                 ActionClass::Tool => "tool call",
             };
-            Err(format!("the user denied this {noun}"))
+            if reason.is_empty() {
+                Err(format!("the user denied this {noun}"))
+            } else {
+                Err(format!("the user denied this {noun} and says: {reason}"))
+            }
         }
         ApprovalDecision::Allow => Ok(()),
         ApprovalDecision::Always => {
@@ -1839,7 +1873,7 @@ async fn await_approval(
                     }
                 }
                 ActionClass::Command => {
-                    let key = argv_key(&argv);
+                    let key = remember_key(&argv);
                     if can_always && let Ok(mut map) = ctx.allowed.lock() {
                         map.entry(scope.to_string()).or_default().push(key);
                     }
