@@ -359,7 +359,14 @@ export type ChatEvent =
 	 *  (a fabrication-guard nudge does NOT count); `tools_enabled` says
 	 *  whether any tool surface was available — together they drive the
 	 *  no-tool-use flag on the bubble. */
-	| { type: 'done'; usage: Usage | null; tool_rounds: number; tools_enabled: boolean }
+	| {
+			type: 'done';
+			usage: Usage | null;
+			tool_rounds: number;
+			tools_enabled: boolean;
+			/** The answer reported work without a single tool call. */
+			held_without_tools?: boolean;
+	  }
 	| { type: 'failed'; message: string };
 
 /** Which secret store is active (mirrors Rust `KeyStatus`; serde lowercase). */

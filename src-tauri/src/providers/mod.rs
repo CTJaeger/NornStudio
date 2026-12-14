@@ -401,6 +401,9 @@ pub enum ChatEvent {
         /// command/image/MCP tools) — the frontend flags 0-round turns only
         /// when the model COULD have acted.
         tools_enabled: bool,
+        /// The fabrication guard held the turn: the answer reported work
+        /// without a single tool call.
+        held_without_tools: bool,
     },
     Failed {
         message: String,

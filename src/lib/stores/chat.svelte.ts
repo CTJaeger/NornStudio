@@ -2396,7 +2396,8 @@ class ChatStore {
 							const noTools = noToolsFlag(
 								event.payload.tool_rounds,
 								event.payload.tools_enabled,
-								tools.length
+								tools.length,
+								event.payload.held_without_tools
 							);
 							this.closeStream(conv.id);
 							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools);
