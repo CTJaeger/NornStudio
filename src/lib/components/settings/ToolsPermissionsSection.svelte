@@ -36,5 +36,12 @@ import Toggle from './Toggle.svelte';
 				label={t('settings.commandTools')}
 			/>
 		</SettingRow>
+		<SettingRow label={t('settings.sshTargets')} hint={t('settings.sshTargetsHint')}>
+			<Toggle
+				checked={settings.sshTargets}
+				onchange={(v) => settings.setSshTargets(v)}
+				label={t('settings.sshTargets')}
+			/>
+		</SettingRow>
 	</SettingGroup>
 </SettingsSection>

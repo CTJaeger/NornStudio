@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Symbols in answers can be turned off** — a setting under General. On (as
   before), the model puts an emoji in front of each heading; off, it writes
   without emojis and headings carry the studio's own mark.
+- **The model can open an ssh connection by itself** — the host names of the
+  user's ssh config and the names of their key files are part of a turn that
+  may run commands: names only, written `~/.ssh/<name>`, so neither the home
+  folder nor the account name is sent, and no key is read. The model calls
+  `ssh <name>` or `ssh -i <key file> <host>` instead of asking the user to
+  type the command; without a user name ssh logs in as the user of this
+  computer. For a machine it has no address for it asks instead of guessing
+  names. A setting under Tools &
+  Permissions turns it off.
 
 ### Changed
 
@@ -35,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PowerShell" and "Always allow Remote Desktop to <computer>". Without that
   they still ask each time; an `ssh` line with forwarding, a jump host, a
   config or a ProxyCommand never gets the button.
+- **An `ssh` command never waits for a prompt** — it runs with
+  `BatchMode=yes` (shown on the card): without a working key it fails at once
+  instead of hanging on a password prompt nobody can answer.
+- **`ssh -i <key file>` is no longer blocked** — ssh logs in with the key,
+  nothing reads it out. It asks like every ssh command. A key file anywhere
+  else in a line (a remote `cat`, a ProxyCommand, `scp`, another program)
+  still blocks it.
+- **A blocked ssh command says what works** — the model is told how a key
+  file may be named and that a host that is set up needs none.
 
 ### Fixed
 

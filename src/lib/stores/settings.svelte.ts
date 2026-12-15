@@ -36,6 +36,8 @@ interface PersistedSettings {
 	/** Global command-tools opt-out (Phase 1f): false removes run_command
 	 *  from every conversation (same narrowing rule as webTools). Default on. */
 	commandTools: boolean;
+	/** Tell the model the host names of the user's ssh config. */
+	sshTargets: boolean;
 	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
 	chatTextSize: ChatTextSize;
 	/** Answers may carry symbols: an emoji as each heading's icon. */
@@ -63,6 +65,7 @@ function fallbackSettings(): PersistedSettings {
 		webTools: true,
 		notifications: true,
 		commandTools: true,
+		sshTargets: true,
 		chatTextSize: 'normal',
 		answerSymbols: true,
 		workBase: '',
@@ -129,6 +132,7 @@ function load(): PersistedSettings {
 			webTools: typeof p.webTools === 'boolean' ? p.webTools : fallback.webTools,
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
+			sshTargets: typeof p.sshTargets === 'boolean' ? p.sshTargets : fallback.sshTargets,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			answerSymbols:
 				typeof p.answerSymbols === 'boolean' ? p.answerSymbols : fallback.answerSymbols,
@@ -165,6 +169,7 @@ class SettingsStore {
 	notifications = $state<PersistedSettings['notifications']>(persisted.notifications);
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
+	sshTargets = $state<PersistedSettings['sshTargets']>(persisted.sshTargets);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	answerSymbols = $state<PersistedSettings['answerSymbols']>(persisted.answerSymbols);
 	workBase = $state<string>(persisted.workBase);
@@ -269,6 +274,7 @@ class SettingsStore {
 			webTools: this.webTools,
 			notifications: this.notifications,
 			commandTools: this.commandTools,
+			sshTargets: this.sshTargets,
 			chatTextSize: this.chatTextSize,
 			answerSymbols: this.answerSymbols,
 			workBase: this.workBase,
@@ -320,6 +326,11 @@ class SettingsStore {
 
 	setAnswerSymbols(on: boolean): void {
 		this.answerSymbols = on;
+		this.persist();
+	}
+
+	setSshTargets(on: boolean): void {
+		this.sshTargets = on;
 		this.persist();
 	}
 

@@ -2497,7 +2497,8 @@ class ChatStore {
 					// German draft reply into an English app (user report
 					// 2026-12-12).
 					settings.resolvedLanguage,
-					settings.answerSymbols
+					settings.answerSymbols,
+					settings.sshTargets
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second

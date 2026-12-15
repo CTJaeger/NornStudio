@@ -195,6 +195,7 @@ pub async fn chat_stream(
     local_tools: Option<Vec<runner::LocalToolEndpoint>>,
     ui_language: Option<String>,
     answer_symbols: Option<bool>,
+    ssh_targets: Option<bool>,
 ) -> Result<(), String> {
     let agents = agents.inner().clone();
 
@@ -229,6 +230,7 @@ pub async fn chat_stream(
             local_tools,
             ui_language,
             answer_symbols: answer_symbols.unwrap_or(true),
+            ssh_targets: ssh_targets.unwrap_or(true),
         },
     )?;
     Ok(())

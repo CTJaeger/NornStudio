@@ -382,6 +382,7 @@ pub async fn workflow_start(
             local_tools: None,
             ui_language: None,
             answer_symbols: true,
+            ssh_targets: false,
         },
     )
 }
