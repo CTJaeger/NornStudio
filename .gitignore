@@ -30,4 +30,4 @@ src-tauri/target/
 /TESTING.md
 
 # Agent working plans written by the in-app model — not versioned
-.agent-plan.md
+.agent-plan*.md
