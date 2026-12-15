@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal, so it can take another way.
 - **Requests to a computer of the own network may be remembered** — `curl`
   to localhost or a private address written as numbers, with no flag that
-  saves, follows elsewhere or reads a file, offers "Always allow reading
+  saves, follows elsewhere or reads a file (throwing the answer away with
+  `-o NUL` and printing the status with `-w` are fine), offers "Always allow reading
   from <address>", and for a request that sends something "Always allow
   sending to <address>". It holds for that computer for the rest of the
   conversation. Every other `curl` still asks each time.
@@ -23,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their card offers "Always allow SSH to <destination>", "Always allow
   PowerShell" and "Always allow Remote Desktop to <computer>". Without that
   they still ask each time; an `ssh` line with forwarding, a jump host, a
-  config, a key file or a ProxyCommand never gets the button.
+  config or a ProxyCommand never gets the button.
 
 ## [0.36.3] - 2026-12-14
 

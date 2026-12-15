@@ -863,11 +863,23 @@ pub fn own_network_request(argv: &[String]) -> Option<(String, bool)> {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
-            "-s" | "-S" | "-sS" | "-Ss" | "-f" | "-i" | "-I" | "--silent" | "--show-error"
-            | "--fail" | "--include" | "--head" => {}
+            "-s" | "-S" | "-sS" | "-Ss" | "-f" | "-i" | "-I" | "-v" | "--silent"
+            | "--show-error" | "--fail" | "--include" | "--head" | "--verbose" => {}
             "-m" | "--max-time" | "--connect-timeout" => {
                 let secs = words.next().unwrap_or_default();
                 if secs.is_empty() || !secs.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    return None;
+                }
+            }
+            // The answer thrown away: only the nowhere-file, nothing saved.
+            "-o" | "--output" => {
+                if !matches!(words.next()?, "NUL" | "nul" | "/dev/null") {
+                    return None;
+                }
+            }
+            // What curl prints about the request; `@` would read a file.
+            "-w" | "--write-out" => {
+                if words.next()?.starts_with('@') {
                     return None;
                 }
             }
@@ -978,7 +990,7 @@ pub fn wide_grant(argv: &[String]) -> Option<WideGrant> {
 }
 
 /// Where an `ssh` line goes, when it only logs in and runs a command there:
-/// no forwarding, no jump host, no other config, no key file, and of the
+/// no forwarding, no jump host, no other config, and of the
 /// `-o` options only the harmless ones (ProxyCommand would run here).
 fn ssh_destination(args: &[String]) -> Option<String> {
     let mut user = None;
@@ -993,10 +1005,16 @@ fn ssh_destination(args: &[String]) -> Option<String> {
                 }
             }
             "-l" => user = Some(plain_name(words.next()?)?),
+            // The key file it logs in with; the guard has let it through.
+            "-i" => {
+                words.next()?;
+            }
             "-o" => {
                 let (name, value) = words.next()?.split_once('=')?;
                 let harmless = match name.to_ascii_lowercase().as_str() {
                     "batchmode" => matches!(value, "yes" | "no"),
+                    // A first visit; a changed host key is still refused.
+                    "stricthostkeychecking" => matches!(value, "yes" | "accept-new"),
                     "connecttimeout" => {
                         !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
                     }
@@ -1416,6 +1434,30 @@ mod tests {
             ssh("host1")
         );
         assert_eq!(
+            grant(&["ssh", "-i", "key", "pi@host1", "uptime"]),
+            ssh("pi@host1")
+        );
+        assert_eq!(
+            grant(&["ssh", "-o", "StrictHostKeyChecking=accept-new", "host1"]),
+            ssh("host1")
+        );
+        assert_eq!(
+            grant(&["ssh", "-o", "StrictHostKeyChecking=no", "host1"]),
+            None
+        );
+        assert_eq!(
+            grant(&[
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-i",
+                "C:\\Users\\x\\.ssh\\id_box",
+                "someone@10.0.0.5",
+                "echo ok"
+            ]),
+            ssh("someone@10.0.0.5")
+        );
+        assert_eq!(
             grant(&["powershell", "-NoProfile", "-Command", "Get-Date"]),
             Some(WideGrant::PowerShell)
         );
@@ -1429,7 +1471,6 @@ mod tests {
             &["ssh", "-L", "8080:x:80", "host1"],
             &["ssh", "-J", "jump", "host1"],
             &["ssh", "-F", "cfg", "host1"],
-            &["ssh", "-i", "key", "host1"],
             &["ssh", "-p", "x", "host1"],
             &["ssh", "bad;name"],
             &["ssh"],
@@ -1475,6 +1516,27 @@ mod tests {
         assert_eq!(
             asked(&["curl", "-X", "DELETE", "http://10.0.0.7/item/3"]),
             sends("10.0.0.7")
+        );
+        // Only the status: the answer thrown away, the code printed.
+        assert_eq!(
+            asked(&[
+                "curl",
+                "-s",
+                "-o",
+                "NUL",
+                "-w",
+                "%{http_code}",
+                "http://10.0.0.5:8080/"
+            ]),
+            reads("10.0.0.5")
+        );
+        assert_eq!(
+            asked(&["curl", "-o", "page.html", "http://10.0.0.5/"]),
+            None
+        );
+        assert_eq!(
+            asked(&["curl", "-w", "@format.txt", "http://10.0.0.5/"]),
+            None
         );
         assert_eq!(asked(&["curl", "https://example.com"]), None);
         assert_eq!(asked(&["curl", "-d", "a=b", "https://example.com"]), None);
