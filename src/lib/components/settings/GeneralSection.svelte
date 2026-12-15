@@ -65,6 +65,14 @@ import Toggle from './Toggle.svelte';
 				label={t('settings.answerSymbols')}
 			/>
 		</SettingRow>
+
+		<SettingRow label={t('settings.chatReading')} hint={t('settings.chatReadingHint')}>
+			<Toggle
+				checked={settings.chatReading}
+				onchange={(v) => settings.setChatReading(v)}
+				label={t('settings.chatReading')}
+			/>
+		</SettingRow>
 	</SettingGroup>
 
 	<SettingGroup label={t('settings.notificationsGroup')}>

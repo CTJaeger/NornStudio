@@ -42,6 +42,8 @@ interface PersistedSettings {
 	chatTextSize: ChatTextSize;
 	/** Answers may carry symbols: an emoji as each heading's icon. */
 	answerSymbols: boolean;
+	/** The chat as a narrower reading column with more air. */
+	chatReading: boolean;
 	/** The fixed work base (0.33.0): new projects are created as
 	 *  `<workBase>/<name>`. '' = not set; absolute paths only. */
 	workBase: string;
@@ -68,6 +70,7 @@ function fallbackSettings(): PersistedSettings {
 		sshTargets: true,
 		chatTextSize: 'normal',
 		answerSymbols: true,
+		chatReading: false,
 		workBase: '',
 		modules: {},
 		moduleConfig: {}
@@ -136,6 +139,7 @@ function load(): PersistedSettings {
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			answerSymbols:
 				typeof p.answerSymbols === 'boolean' ? p.answerSymbols : fallback.answerSymbols,
+			chatReading: typeof p.chatReading === 'boolean' ? p.chatReading : fallback.chatReading,
 			workBase:
 				typeof p.workBase === 'string' && (p.workBase === '' || isAbsolutePath(p.workBase))
 					? p.workBase
@@ -172,6 +176,7 @@ class SettingsStore {
 	sshTargets = $state<PersistedSettings['sshTargets']>(persisted.sshTargets);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	answerSymbols = $state<PersistedSettings['answerSymbols']>(persisted.answerSymbols);
+	chatReading = $state<PersistedSettings['chatReading']>(persisted.chatReading);
 	workBase = $state<string>(persisted.workBase);
 	/** Save indicator for the settings header: 'saving' while a debounced
 	 *  write is queued, 'saved' once it has landed, 'failed' when the write
@@ -277,6 +282,7 @@ class SettingsStore {
 			sshTargets: this.sshTargets,
 			chatTextSize: this.chatTextSize,
 			answerSymbols: this.answerSymbols,
+			chatReading: this.chatReading,
 			workBase: this.workBase,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
@@ -331,6 +337,11 @@ class SettingsStore {
 
 	setSshTargets(on: boolean): void {
 		this.sshTargets = on;
+		this.persist();
+	}
+
+	setChatReading(on: boolean): void {
+		this.chatReading = on;
 		this.persist();
 	}
 

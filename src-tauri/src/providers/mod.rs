@@ -146,6 +146,27 @@ pub fn config_supports_vision(config: &ProviderConfig) -> bool {
 /// payload is not valid base64 — callers fence whatever they can decode, so
 /// a corrupt payload degrades to an explicit note in the turn instead of
 /// killing it (or vanishing silently).
+/// What the model is told when a message carries several pictures: their
+/// order and names. Without it a model calls them "top" and "bottom" — the
+/// user sees tiles side by side and cannot tell which is meant.
+pub(crate) fn picture_order_note(atts: &[Attachment]) -> Option<String> {
+    let names: Vec<String> = atts
+        .iter()
+        .filter(|a| a.mime.starts_with("image/") && a.data.is_some())
+        .enumerate()
+        .map(|(i, a)| format!("{}. {}", i + 1, a.name))
+        .collect();
+    (names.len() > 1).then(|| {
+        format!(
+            "The user attached {} pictures; they follow in this order: {}. The user sees \
+             them side by side as small tiles: refer to a picture by its number (picture 1, \
+             picture 2), never by a position such as top, bottom, left or right.",
+            names.len(),
+            names.join(", ")
+        )
+    })
+}
+
 pub(crate) fn decode_attachment_text(data: &str) -> Option<String> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
@@ -509,6 +530,28 @@ pub async fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_pictures_are_named_in_their_order() {
+        let att = |name: &str, mime: &str, data: Option<&str>| Attachment {
+            kind: "image".to_string(),
+            name: name.to_string(),
+            mime: mime.to_string(),
+            data: data.map(str::to_string),
+        };
+        let note = picture_order_note(&[
+            att("a.png", "image/png", Some("x")),
+            att("notes.txt", "text/plain", Some("x")),
+            att("gone.png", "image/png", None),
+            att("b.jpg", "image/jpeg", Some("x")),
+        ])
+        .unwrap();
+        assert!(
+            note.contains("2 pictures") && note.contains("1. a.png, 2. b.jpg"),
+            "{note}"
+        );
+        assert!(picture_order_note(&[att("a.png", "image/png", Some("x"))]).is_none());
+    }
 
     /// The IPC wire strings are a contract with the frontend (`ipc.ts`
     /// `ProviderKind`): a rename regression here breaks every provider test

@@ -656,11 +656,57 @@ function submitQuestionOther(): void {
  *  messages releases it and NO amount of streaming yanks the view back
  *  (user ask 2026-12-10: reading former topics during a running task). */
 let atBottom = $state(true);
+/** The reader moved the list by hand: from then on only the very bottom
+ *  pins again. Without it a fast stream pulled the view back down before a
+ *  scroll got past the pin's margin — the list could not be moved at all
+ *  while the model wrote. */
+let released = false;
 function onMessagesScroll(): void {
 	const el = messagesEl;
 	if (!el) return;
-	atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+	atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < (released ? 4 : 80);
+	if (atBottom) released = false;
 }
+function onMessagesWheel(e: WheelEvent): void {
+	if (e.deltaY < 0) {
+		released = true;
+		atBottom = false;
+	}
+}
+function onMessagesKey(e: KeyboardEvent): void {
+	if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') {
+		released = true;
+		atBottom = false;
+	}
+}
+/** A press on the list itself is the scrollbar: its drag decides alone. */
+function onMessagesPress(e: PointerEvent): void {
+	if (e.target === messagesEl) released = true;
+}
+/** Listens for the reader's own scrolling on the list (an action: the list
+ *  is no control, so the handlers do not belong in its markup). */
+function handScroll(el: HTMLElement) {
+	el.addEventListener('wheel', onMessagesWheel, { passive: true });
+	el.addEventListener('keydown', onMessagesKey);
+	el.addEventListener('pointerdown', onMessagesPress);
+	return {
+		destroy() {
+			el.removeEventListener('wheel', onMessagesWheel);
+			el.removeEventListener('keydown', onMessagesKey);
+			el.removeEventListener('pointerdown', onMessagesPress);
+		}
+	};
+}
+/** The picture opened large from its tile; null = none. */
+let zoomed = $state<string | null>(null);
+function onZoomKey(e: KeyboardEvent): void {
+	if (e.key === 'Escape') zoomed = null;
+}
+$effect(() => {
+	if (zoomed === null) return;
+	window.addEventListener('keydown', onZoomKey);
+	return () => window.removeEventListener('keydown', onZoomKey);
+});
 /** Seconds of backend silence before the status line says so. */
 const SILENCE_SECS = 2;
 function elapsedLabel(since: number): string {
@@ -722,6 +768,7 @@ function jumpToLatest(): void {
 	if (!el) return;
 	el.scrollTop = el.scrollHeight;
 	atBottom = true;
+	released = false;
 }
 $effect(() => {
 	const conv = chat.active;
@@ -1407,8 +1454,10 @@ function newChat(): void {
 		<div class="messages-wrap">
 			<div
 				class="messages"
+				class:reading={settings.chatReading}
 				bind:this={messagesEl}
 				use:copyButtons
+				use:handScroll
 				onscroll={onMessagesScroll}
 				style:padding-bottom={dockPad ? `${dockPad + 12}px` : null}
 			>
@@ -1508,7 +1557,13 @@ function newChat(): void {
 									{#each msg.attachments as a, i (a.name + '-' + i)}
 										<span class="attach-chip" title={a.name}>
 											{#if a.kind === 'image' && (a.thumb || a.data)}
-												<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+												<button
+													type="button"
+													class="attach-open"
+													onclick={() => (zoomed = `data:${a.mime};base64,${a.data ?? a.thumb}`)}
+												>
+													<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+												</button>
 											{/if}
 											<span class="attach-name">{a.name}</span>
 											<span class="attach-size">{attachmentLabel(a)}</span>
@@ -1838,7 +1893,13 @@ function newChat(): void {
 					{#each pending as a, i (a.name + '-' + i)}
 						<span class="attach-chip" title={a.name}>
 							{#if a.kind === 'image' && (a.thumb || a.data)}
-								<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+								<button
+									type="button"
+									class="attach-open"
+									onclick={() => (zoomed = `data:${a.mime};base64,${a.data ?? a.thumb}`)}
+								>
+									<img class="attach-thumb" src="data:{a.mime};base64,{a.thumb ?? a.data}" alt={a.name} />
+								</button>
 							{/if}
 							<span class="attach-name">{a.name}</span>
 							<span class="attach-size">{attachmentLabel(a)}</span>
@@ -2180,6 +2241,12 @@ function newChat(): void {
 
 {#if showProviders}
 	<ProviderManager onclose={() => (showProviders = false)} />
+{/if}
+
+{#if zoomed !== null}
+	<button type="button" class="zoom" aria-label={t('chat.closeImage')} onclick={() => (zoomed = null)}>
+		<img src={zoomed} alt="" />
+	</button>
 {/if}
 
 <style>
@@ -3114,6 +3181,52 @@ function newChat(): void {
 		background: var(--bg-panel);
 		font-size: 11px;
 		color: var(--fg);
+	}
+	.attach-open {
+		display: flex;
+		flex: none;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: zoom-in;
+	}
+	/* The opened picture: over the whole window, a click anywhere closes. */
+	.zoom {
+		position: fixed;
+		inset: 0;
+		z-index: 1000;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 32px;
+		border: 0;
+		background: color-mix(in srgb, #000 78%, transparent);
+		cursor: zoom-out;
+	}
+	.zoom img {
+		max-width: 100%;
+		max-height: 100%;
+		object-fit: contain;
+		border-radius: 6px;
+	}
+	/* The reading look (a setting): a narrower column in the middle, a
+	   slightly larger text and more air between paragraphs and list items. */
+	.messages.reading {
+		padding-inline: max(var(--column), calc((100% - 820px) / 2));
+		font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+	}
+	.messages.reading .body {
+		font-size: calc(16px * var(--chat-scale, 1));
+		line-height: 1.55;
+	}
+	.messages.reading :is(.body, .seg-prose) :global(:is(p, ul, ol, pre, blockquote, table)) {
+		margin-bottom: 16px;
+	}
+	.messages.reading :is(.body, .seg-prose) :global(:is(ul, ol)) {
+		padding-left: 30px;
+	}
+	.messages.reading :is(.body, .seg-prose) :global(li) {
+		margin: 8px 0;
 	}
 	.attach-thumb {
 		width: 28px;
