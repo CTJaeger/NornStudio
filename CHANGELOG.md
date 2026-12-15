@@ -66,6 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use") only when it says it checked, found, changed or started something. A
   plain reply ends as it is, without a second round and without a "no tools
   used" statement.
+- **A running answer flows evenly** — a model delivers its text in uneven
+  bursts, and the chat showed each burst as it came. The text now appears at
+  a steady pace and catches up gently when the model is faster; the finished
+  answer shows whole at once. With "reduce motion" set in the system, the
+  text shows as it arrives.
+- **The line of running tool calls holds still** — while a turn runs, the
+  line always carries the newest call and keeps its height and width; it
+  used to grow, wrap and shrink with every call.
 
 ### Fixed
 

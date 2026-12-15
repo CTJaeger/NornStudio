@@ -23,6 +23,7 @@ import {
 } from '../stores/chat.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
+import { advance } from '../smooth';
 import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
 import { draftBody, draftPath, draftSize } from '../draft';
@@ -100,6 +101,59 @@ type TranscriptItem =
 	| { kind: 'user'; text: string }
 	| { kind: 'question'; tool: ToolActivity }
 	| { kind: 'tools'; tools: ToolActivity[] };
+
+/** How much of the prose still being written shows (see smooth.ts), and
+ *  which prose that is: conversation and segment position. */
+let flowShown = $state(0);
+let flowKey = $state('');
+/** The same count with its fraction; outside the effect, so a re-run of it
+ *  does not start the text over. */
+let flowExact = 0;
+/** The running prose's key and length; null while the turn writes none. */
+function flowTarget(): { key: string; length: number } | null {
+	const stream = chat.activeStream;
+	const last = stream?.segments[stream.segments.length - 1];
+	if (!stream || last?.kind !== 'prose') return null;
+	return { key: `${stream.conversationId}:${stream.segments.length}`, length: last.text.length };
+}
+$effect(() => {
+	if (chat.activeStream === null) return;
+	// Nothing moves for a reader who asked the system for less motion.
+	if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		flowKey = '';
+		return;
+	}
+	let frame = 0;
+	let last = performance.now();
+	const step = (now: number) => {
+		frame = requestAnimationFrame(step);
+		// About thirty updates a second: each one renders the text again.
+		if (now - last < 30) return;
+		const target = flowTarget();
+		if (target === null) {
+			last = now;
+			return;
+		}
+		if (target.key !== flowKey) {
+			flowKey = target.key;
+			flowExact = 0;
+		}
+		flowExact = advance(flowExact, target.length, now - last);
+		last = now;
+		if (Math.floor(flowExact) !== flowShown) flowShown = Math.floor(flowExact);
+	};
+	frame = requestAnimationFrame(step);
+	return () => cancelAnimationFrame(frame);
+});
+/** The segments of a running turn as they show: the prose still being
+ *  written up to where the even flow has got. */
+function flowSegs(segs: StreamSeg[]): StreamSeg[] {
+	const target = flowTarget();
+	const last = segs[segs.length - 1];
+	if (target === null || last?.kind !== 'prose' || flowKey === '') return segs;
+	const shown = target.key === flowKey ? flowShown : 0;
+	return [...segs.slice(0, -1), { ...last, text: last.text.slice(0, shown) }];
+}
 
 /** Orders a turn's segments for display. Blank prose (the line breaks models
  *  put between two calls) is dropped, so it neither leaves gaps nor splits a
@@ -775,6 +829,8 @@ $effect(() => {
 	const id = conv?.id ?? null;
 	const messageCount = conv?.messages.length ?? 0;
 	const streamLen = chat.activeStream?.text.length ?? 0;
+	// The even flow grows the list between two arrivals of text.
+	const flowLen = flowShown;
 	// The approval card grows the bubble WITHOUT touching text length or the
 	// message count: without this dependency the pin effect never re-runs when
 	// the card appears, and the parked turn's Run/Deny buttons stay below the
@@ -814,6 +870,7 @@ $effect(() => {
 	}
 	void messageCount;
 	void streamLen;
+	void flowLen;
 	void approvalId;
 	void questionId;
 	void dock;
@@ -1172,12 +1229,16 @@ function newChat(): void {
 {/snippet}
 
 <!-- Tool calls in a row: one line, the single calls on click. -->
-{#snippet steps(list: ToolActivity[], key: string)}
+<!-- `live`: the turn is still running. The line then always carries the
+     newest call, finished or not, so it changes its text in place instead of
+     growing and shrinking with every call. -->
+{#snippet steps(list: ToolActivity[], key: string, live = false)}
 	{@const open = openSteps[key] === true}
 	{@const last = list[list.length - 1]}
 	{@const toggle = () => (openSteps[key] = !open)}
 	<div
 		class="tool-live"
+		class:steady={live}
 		role="button"
 		tabindex="0"
 		aria-expanded={open}
@@ -1188,11 +1249,11 @@ function newChat(): void {
 		{#if list.length === 1}
 			{@render toolRow(last)}
 		{:else}
-			<span>{stepsLabel(list)}</span>
+			<span class="steps-label">{stepsLabel(list)}</span>
 			{#if failedSteps(list)}
-				<span class="tool-fail">· {t('chat.steps.failed').replace('{n}', String(failedSteps(list)))}</span>
+				<span class="tool-fail steps-failed">· {t('chat.steps.failed').replace('{n}', String(failedSteps(list)))}</span>
 			{/if}
-			{#if last.ok === undefined && !last.unrun && !open}
+			{#if (live || (last.ok === undefined && !last.unrun)) && !open}
 				{@render toolRow(last)}
 			{/if}
 		{/if}
@@ -1210,14 +1271,14 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
-{#snippet transcript(items: TranscriptItem[], key: string)}
+{#snippet transcript(items: TranscriptItem[], key: string, live = false)}
 	{#each items as item, n (n)}
 		{#if item.kind === 'prose'}
 			<div class="seg-prose" title={timeLabel(item.at)}>{@html renderMarkdown(item.text)}</div>
 		{:else if item.kind === 'user'}
 			<div class="seg-user"><span class="plain">{item.text}</span></div>
 		{:else if item.kind === 'tools'}
-			{@render steps(item.tools, `${key}:${n}`)}
+			{@render steps(item.tools, `${key}:${n}`, live)}
 		{:else if item.tool.answer || item.tool.ok !== undefined}
 			<div class="seg-qa">
 				<p class="qa-question">{askedQuestion(item.tool)}</p>
@@ -1647,8 +1708,9 @@ function newChat(): void {
 								     they appear; the bubble is only the settled final
 								     report of the finished turn. -->
 								{@render transcript(
-									transcriptItems(stream.segments, stream.tools),
-									`${stream.conversationId}:${stream.assistantIndex}`
+									transcriptItems(flowSegs(stream.segments), stream.tools),
+									`${stream.conversationId}:${stream.assistantIndex}`,
+									true
 								)}
 								<!-- The live line lives in a slot that keeps its room
 								     between rounds: appearing and vanishing must not move
@@ -2744,6 +2806,25 @@ function newChat(): void {
 	}
 	.tool-live:hover {
 		color: var(--fg);
+	}
+	/* While the turn runs: one line of fixed height and width, the count
+	   never wraps, the mark at the end keeps its place. */
+	.tool-live.steady {
+		align-self: stretch;
+		height: 21px;
+	}
+	.tool-live.steady .tool-arg {
+		flex: 1;
+	}
+	.tool-live.steady :is(.tool-ok, .tool-fail:not(.steps-failed), .spin) {
+		flex: none;
+		width: 13px;
+		text-align: center;
+	}
+	.steps-label,
+	.steps-failed {
+		flex: none;
+		white-space: nowrap;
 	}
 	/* Live status line: what the model is producing before it is visible. */
 	.live-slot {
