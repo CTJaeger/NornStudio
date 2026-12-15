@@ -3,7 +3,7 @@
 import type { FileDiff } from '../ipc';
 import { t } from '../i18n';
 
-let { diff }: { diff: FileDiff } = $props();
+let { diff, fill = false }: { diff: FileDiff; fill?: boolean } = $props();
 
 const KIND: Record<string, string> = { '+': 'add', '-': 'del', '@': 'hunk' };
 const lines = $derived(
@@ -15,7 +15,7 @@ const lines = $derived(
 );
 </script>
 
-<pre class="diff">{#each lines as line, i (i)}<span class={KIND[line[0]] ?? ''}
+<pre class="diff" class:fill>{#each lines as line, i (i)}<span class={KIND[line[0]] ?? ''}
 			>{line[0] === '@' ? '⋯' : line || ' '}</span
 		>{/each}{#if diff.truncated}<span class="hunk">{t('diff.cut')}</span>{/if}</pre>
 
@@ -31,6 +31,13 @@ const lines = $derived(
 		font-family: Consolas, monospace;
 		font-size: 12px;
 		line-height: 1.5;
+	}
+	.diff.fill {
+		flex: 1;
+		min-height: 0;
+		max-height: none;
+		border: none;
+		border-radius: 0;
 	}
 	.diff span {
 		display: block;

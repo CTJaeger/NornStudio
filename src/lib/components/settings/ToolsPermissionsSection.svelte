@@ -24,6 +24,13 @@ import Toggle from './Toggle.svelte';
 				label={t('settings.webTools')}
 			/>
 		</SettingRow>
+		<SettingRow label={t('settings.faultsToModel')} hint={t('settings.faultsToModelHint')}>
+			<Toggle
+				checked={settings.faultsToModel}
+				onchange={(v) => settings.setFaultsToModel(v)}
+				label={t('settings.faultsToModel')}
+			/>
+		</SettingRow>
 		<SettingRow
 			label={t('settings.commandTools')}
 			hint={t('settings.commandToolsHint')}

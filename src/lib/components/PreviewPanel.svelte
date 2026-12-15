@@ -1,12 +1,17 @@
 <script lang="ts">
 /** The web preview: address bar, the page's picture, mouse and keys. */
 import { t } from '../i18n';
-import { preview } from '../stores/preview.svelte';
+import { attachmentFromBytes, base64ToBytes } from '../attachments';
+import { composer } from '../stores/composer.svelte';
+import { faults } from '../stores/faults.svelte';
+import { preview, type PickedElement } from '../stores/preview.svelte';
+import { ui } from '../stores/ui.svelte';
 
 let address = $state('');
 let editing = $state(false);
 $effect(() => {
-	const url = preview.state.url;
+	// Without a page the address offers the one this project showed last.
+	const url = preview.state.open ? preview.state.url : preview.lastUrl;
 	if (!editing) address = url === 'about:blank' ? '' : url;
 });
 
@@ -51,7 +56,78 @@ function modifiers(e: MouseEvent | KeyboardEvent): number {
 }
 const BUTTONS = ['left', 'middle', 'right'];
 
+/** The next click names an element for the chat instead of reaching the
+ *  page; until then the element under the mouse is framed. Esc ends it. */
+let picking = $state(false);
+let picked = $state<PickedElement | null>(null);
+function setPicking(on: boolean): void {
+	picking = on;
+	picked = null;
+	if (on) screen?.focus();
+}
+$effect(() => {
+	if (picking || !picked) return;
+	const timer = setTimeout(() => (picked = null), 2500);
+	return () => clearTimeout(timer);
+});
+let hoverBusy = false;
+async function hoverAt(e: PointerEvent): Promise<void> {
+	if (hoverBusy) return;
+	hoverBusy = true;
+	const { x, y } = point(e);
+	try {
+		const el = await preview.pick(x, y);
+		if (picking) picked = el;
+	} catch {
+		// The frame only: a page in between two loads has no elements.
+	} finally {
+		hoverBusy = false;
+	}
+}
+async function pickAt(e: PointerEvent): Promise<void> {
+	picking = false;
+	const { x, y } = point(e);
+	try {
+		const el = await preview.pick(x, y);
+		picked = el;
+		if (!el) return;
+		const lines = [
+			t('preview.pickText').replace('{url}', () => preview.state.url),
+			`${t('preview.pickSelector')}: \`${el.selector}\``,
+			`\`${el.html}\``
+		];
+		if (el.text) lines.push(`${t('preview.pickContent')}: "${el.text}"`);
+		composer.addText(lines.join('\n'));
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
+}
+const pickedBox = $derived.by(() => {
+	const f = preview.frame;
+	if (!picked || !f || !shown) return null;
+	const k = shown.width / f.width;
+	return { left: picked.x * k, top: picked.y * k, width: picked.width * k, height: picked.height * k };
+});
+
+/** The page as it shows now, into the message box. */
+async function photo(): Promise<void> {
+	const src = preview.frame?.src;
+	if (!src) return;
+	try {
+		const bytes = base64ToBytes(src.slice(src.indexOf(',') + 1));
+		composer.addAttachments([await attachmentFromBytes(bytes, 'preview.jpg', 'image/jpeg')]);
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
+}
+
+let problemsOpen = $state(false);
+
 function onPointer(e: PointerEvent, type: 'mousePressed' | 'mouseReleased'): void {
+	if (picking) {
+		if (type === 'mousePressed') void pickAt(e);
+		return;
+	}
 	if (type === 'mousePressed') screen?.focus();
 	preview.input({
 		kind: 'mouse',
@@ -66,6 +142,10 @@ function onPointer(e: PointerEvent, type: 'mousePressed' | 'mouseReleased'): voi
 let moveQueued = false;
 let lastMove: PointerEvent | null = null;
 function onMove(e: PointerEvent): void {
+	if (picking) {
+		void hoverAt(e);
+		return;
+	}
 	lastMove = e;
 	if (moveQueued) return;
 	moveQueued = true;
@@ -84,10 +164,15 @@ function onMove(e: PointerEvent): void {
 }
 function onWheel(e: WheelEvent): void {
 	e.preventDefault();
+	if (picking) picked = null;
 	preview.input({ kind: 'wheel', ...point(e), deltaX: e.deltaX, deltaY: e.deltaY });
 }
 function onKey(e: KeyboardEvent, type: 'keyDown' | 'keyUp'): void {
 	e.preventDefault();
+	if (picking) {
+		if (e.key === 'Escape') setPicking(false);
+		return;
+	}
 	const text = type === 'keyDown' ? (e.key === 'Enter' ? '\r' : e.key.length === 1 ? e.key : '') : '';
 	preview.input({
 		kind: 'key',
@@ -144,17 +229,36 @@ function onPaste(e: ClipboardEvent): void {
 		/>
 		<button
 			class="mode"
-			class:on={!preview.state.phone}
+			class:on={preview.state.phone}
+			aria-pressed={preview.state.phone}
 			disabled={!preview.state.open}
-			onclick={() => preview.device(false)}>{t('preview.desktop')}</button
+			onclick={() => preview.device(!preview.state.phone)}>{t('preview.phone')}</button
 		>
 		<button
-			class="mode"
-			class:on={preview.state.phone}
-			disabled={!preview.state.open}
-			onclick={() => preview.device(true)}>{t('preview.phone')}</button
+			class="icon"
+			class:on={picking}
+			title={t('preview.pick')}
+			aria-label={t('preview.pick')}
+			aria-pressed={picking}
+			disabled={!preview.frame}
+			onclick={() => setPicking(!picking)}>⌖</button
 		>
-		<button class="icon" title={t('preview.close')} aria-label={t('preview.close')} onclick={() => preview.close()}>×</button>
+		<button
+			class="icon"
+			title={t('preview.photo')}
+			aria-label={t('preview.photo')}
+			disabled={!preview.frame}
+			onclick={() => void photo()}>▣</button
+		>
+		<button
+			class="icon"
+			class:bad={preview.problems.length > 0}
+			class:on={problemsOpen}
+			title={t('preview.problems')}
+			aria-label={t('preview.problems')}
+			aria-expanded={problemsOpen}
+			onclick={() => (problemsOpen = !problemsOpen)}>!</button
+		>
 	</div>
 	<div class="view" bind:this={view}>
 		{#if preview.frame && shown}
@@ -162,6 +266,7 @@ function onPaste(e: ClipboardEvent): void {
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 			<div
 				class="screen"
+				class:picking
 				role="application"
 				aria-label={preview.state.title}
 				tabindex="0"
@@ -178,6 +283,15 @@ function onPaste(e: ClipboardEvent): void {
 				oncontextmenu={(e) => e.preventDefault()}
 			>
 				<img src={preview.frame.src} alt="" draggable="false" />
+				{#if pickedBox}
+					<div
+						class="picked"
+						style:left="{pickedBox.left}px"
+						style:top="{pickedBox.top}px"
+						style:width="{pickedBox.width}px"
+						style:height="{pickedBox.height}px"
+					></div>
+				{/if}
 				{#if cursor}
 					<div
 						class="cursor"
@@ -191,6 +305,27 @@ function onPaste(e: ClipboardEvent): void {
 						</svg>
 					</div>
 				{/if}
+			</div>
+		{/if}
+		{#if problemsOpen}
+			<div class="problems">
+				{#if preview.problems.length > 0}
+					<ul>
+						{#each preview.problems as line, i (i)}
+							<li>{line}</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="none">{t('preview.noProblems')}</p>
+				{/if}
+				<label class="auto">
+					<input
+						type="checkbox"
+						checked={faults.auto}
+						onchange={(e) => faults.setAuto(e.currentTarget.checked)}
+					/>
+					{t('faults.auto')}
+				</label>
 			</div>
 		{/if}
 	</div>
@@ -208,33 +343,39 @@ function onPaste(e: ClipboardEvent): void {
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		height: 40px;
+		height: 32px;
 		flex: none;
-		padding: 0 8px;
+		padding: 0 6px;
 		border-bottom: 1px solid var(--border);
 	}
 	.icon {
-		width: 28px;
-		height: 28px;
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 26px;
+		height: 26px;
 		padding: 0;
 		border: none;
 		background: none;
-		font-size: 17px;
+		font-size: 16px;
 		color: var(--fg-muted);
 	}
 	.icon:not(:disabled):hover {
 		background: var(--bg-hover);
 		color: var(--fg);
 	}
-	.address {
-		flex: 1;
-		min-width: 60px;
-		height: 28px;
-		font-size: 12px;
+	.icon.on {
+		background: var(--bg-hover);
+		color: var(--accent);
+	}
+	.icon.bad {
+		font-weight: 700;
+		color: var(--fg-error);
 	}
 	.mode {
-		width: 76px;
-		height: 28px;
+		flex: none;
+		width: 58px;
+		height: 24px;
 		padding: 0 6px;
 		font-size: 12px;
 		color: var(--fg-muted);
@@ -243,7 +384,14 @@ function onPaste(e: ClipboardEvent): void {
 		color: var(--fg);
 		border-color: var(--accent);
 	}
+	.address {
+		flex: 1;
+		min-width: 60px;
+		height: 24px;
+		font-size: 12px;
+	}
 	.view {
+		position: relative;
 		flex: 1;
 		min-height: 0;
 		display: grid;
@@ -255,6 +403,59 @@ function onPaste(e: ClipboardEvent): void {
 		position: relative;
 		outline: none;
 		overflow: hidden;
+	}
+	.screen.picking {
+		cursor: crosshair;
+	}
+	.picked {
+		position: absolute;
+		border: 2px solid var(--accent);
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+		pointer-events: none;
+	}
+	.problems {
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		bottom: 8px;
+		max-height: 40%;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 6px 10px 8px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-main);
+		font-family: Consolas, monospace;
+		font-size: 12px;
+		line-height: 1.5;
+		user-select: text;
+	}
+	.problems ul {
+		flex: 1;
+		min-height: 0;
+		margin: 0;
+		padding: 0;
+		overflow: auto;
+		list-style: none;
+	}
+	.none {
+		margin: 0;
+		font-family: inherit;
+		color: var(--fg-muted);
+	}
+	.auto {
+		display: flex;
+		flex: none;
+		align-items: center;
+		gap: 6px;
+		font-family: inherit;
+		color: var(--fg);
+	}
+	.problems li {
+		overflow-wrap: anywhere;
+		color: var(--fg-error);
 	}
 	img {
 		display: block;

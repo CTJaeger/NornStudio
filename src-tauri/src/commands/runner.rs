@@ -2582,9 +2582,8 @@ async fn write_file_approved(
 #[cfg(test)]
 mod tests {
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate,
-        attached_image, cap_system_section, claims_work, estimate_history_tokens,
-        image_extensions, take_slot,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate, attached_image,
+        cap_system_section, claims_work, estimate_history_tokens, image_extensions, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 

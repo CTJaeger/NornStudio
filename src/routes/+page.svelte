@@ -7,7 +7,7 @@
  * views of the selected modules. Chat and Settings have fixed activity-bar
  * entry points; all other feature logic stays in modules.
  */
-import { onMount, type Component } from 'svelte';
+import { onMount, untrack, type Component } from 'svelte';
 // Side-effect import registers the built-in modules; the icon constants are
 // the single source for the fixed chat/tools/skills/settings entries below.
 import {
@@ -29,7 +29,11 @@ import { noteVisit, switchBack } from '../lib/sessions';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { preview } from '../lib/stores/preview.svelte';
 import { terminal } from '../lib/stores/terminal.svelte';
+import FilePanel from '../lib/components/FilePanel.svelte';
+import Icon from '../lib/components/Icon.svelte';
 import PreviewPanel from '../lib/components/PreviewPanel.svelte';
+import { faults } from '../lib/stores/faults.svelte';
+import { sideFile } from '../lib/stores/sidefile.svelte';
 import TerminalPanel from '../lib/components/TerminalPanel.svelte';
 import ProjectRail from '../lib/components/ProjectRail.svelte';
 import { moduleName } from '../lib/components/settings/settingsSections';
@@ -44,8 +48,6 @@ const SIDEBAR_WIDTH_KEY = 'ai-studio.sidebar-width';
 let sidebarWidth = $state(260);
 let dragging = $state(false);
 let draggingPreview = $state(false);
-let draggingTerminal = $state(false);
-let terminalHeight = $state(Number(localStorage.getItem('norn.terminal.height')) || 220);
 
 onMount(async () => {
 	const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
@@ -53,6 +55,7 @@ onMount(async () => {
 	void restoreView();
 	void terminal.init();
 	void preview.init();
+	faults.init();
 	info = await appInfo();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup
@@ -238,6 +241,94 @@ $effect(() => {
 });
 // Ctrl+Tab flips between the last two chats, also across projects.
 $effect(() => noteVisit(chat.activeId));
+
+// The side column, its pages as tabs with fixed places: the project
+// overview on the projects page, the changed files the user opened, the web
+// preview, the terminal. Folded, a narrow rail of the same pages stays.
+type SideTab = string; // 'project' | 'preview' | 'terminal' | `file:${fullPath}`
+const SIDE_FOLDED_KEY = 'norn.side.folded';
+const SIDE_TAB_KEY = 'norn.side.tab';
+const SIDE_MIN = 320;
+function readSideTabs(): Record<string, SideTab> {
+	try {
+		const value: unknown = JSON.parse(localStorage.getItem(SIDE_TAB_KEY) ?? '{}');
+		return value && typeof value === 'object' ? (value as Record<string, SideTab>) : {};
+	} catch {
+		return {};
+	}
+}
+/** The tab each project showed last. */
+const sideTabOf = readSideTabs();
+let sideChoice = $state<SideTab>('project');
+/** The user's own word on the column; without one it shows while there is
+ *  something in it. */
+const foldedSaved = localStorage.getItem(SIDE_FOLDED_KEY);
+let sideFolded = $state<boolean | null>(foldedSaved === null ? null : foldedSaved === '1');
+const onProjects = $derived(ui.sidebarView === 'core.projects');
+const sideHere = $derived(onProjects || ui.workspacePath !== null);
+const sideFilled = $derived(
+	onProjects || preview.state.open || terminal.shown.length > 0 || sideFile.files.length > 0
+);
+const sideOpen = $derived(sideHere && (sideFolded === null ? sideFilled : !sideFolded));
+const sideTabs = $derived([
+	...(onProjects ? ['project'] : []),
+	...sideFile.files.map((f) => `file:${f.fullPath}`),
+	'preview',
+	'terminal'
+]);
+const sideTab = $derived<SideTab>(
+	sideTabs.includes(sideChoice)
+		? sideChoice
+		: onProjects
+			? 'project'
+			: terminal.shown.length > 0 && !preview.state.open
+				? 'terminal'
+				: 'preview'
+);
+const shownFile = $derived(
+	sideFile.files.find((f) => `file:${f.fullPath}` === sideTab) ?? null
+);
+const terminalBad = $derived(terminal.running === 0 && terminal.failed);
+const previewBad = $derived(!preview.state.loading && preview.problems.length > 0);
+function foldSide(folded: boolean): void {
+	sideFolded = folded;
+	localStorage.setItem(SIDE_FOLDED_KEY, folded ? '1' : '0');
+}
+function showSide(tab: SideTab): void {
+	sideChoice = tab;
+	sideTabOf[ui.workspacePath ?? ''] = tab;
+	localStorage.setItem(SIDE_TAB_KEY, JSON.stringify(sideTabOf));
+}
+/** From the rail: the page, with the column open. */
+function openSide(tab: SideTab): void {
+	showSide(tab);
+	foldSide(false);
+}
+// A page opens: its tab comes to the front. A column the user folded stays
+// folded; the rail's dot tells.
+$effect(() => {
+	if (!preview.shown) return;
+	untrack(() => showSide('preview'));
+});
+// A command the user started from the chat: the terminal shows it.
+$effect(() => {
+	if (terminal.asked === 0) return;
+	untrack(() => showSide('terminal'));
+});
+// A file the user picked from the changes: the column shows it.
+$effect(() => {
+	const last = sideFile.last;
+	if (!last) return;
+	untrack(() => openSide(`file:${last.fullPath}`));
+});
+// A project comes back with the tab it showed last; its file tabs are gone.
+$effect(() => {
+	const path = ui.workspacePath ?? '';
+	untrack(() => {
+		sideFile.closeAll();
+		sideChoice = sideTabOf[path] ?? 'project';
+	});
+});
 
 // The preview shows a page of one project: another project closes it.
 let previewProject: string | null | undefined;
@@ -583,7 +674,7 @@ $effect(() => {
 			</div>
 		{/if}
 		</div>
-		{#if preview.shown}
+		{#if sideOpen}
 			<div
 				class="splitter-v"
 				class:dragging={draggingPreview}
@@ -597,49 +688,149 @@ $effect(() => {
 				}}
 				onpointermove={(e) => {
 					if (!draggingPreview) return;
-					preview.width = Math.min(window.innerWidth - 420, Math.max(320, preview.width - e.movementX));
+					preview.width = Math.min(window.innerWidth - 420, Math.max(SIDE_MIN, preview.width - e.movementX));
 				}}
 				onlostpointercapture={() => {
 					draggingPreview = false;
 					preview.saveWidth();
 				}}
 			></div>
-			<div class="work-side" style:width="{preview.width}px">
-				<PreviewPanel />
+			<div class="work-side side-tabbed" style:width="{Math.max(SIDE_MIN, preview.width)}px">
+				<div class="side-tabs" role="tablist">
+					{#if onProjects}
+						<button
+							type="button"
+							role="tab"
+							class="side-tab"
+							class:active={sideTab === 'project'}
+							aria-selected={sideTab === 'project'}
+							onclick={() => showSide('project')}
+							>{t('side.project')}</button
+						>
+					{/if}
+					{#each sideFile.files as file (file.fullPath)}
+						{@const id = `file:${file.fullPath}`}
+						<span class="side-tab-wrap" class:active={sideTab === id}>
+							<button
+								type="button"
+								role="tab"
+								class="side-tab"
+								class:active={sideTab === id}
+								aria-selected={sideTab === id}
+								title={file.fullPath}
+								onclick={() => showSide(id)}
+								><span class="side-tab-file">{baseName(file.path)}</span></button
+							>
+							<button
+								type="button"
+								class="side-tab-close"
+								title={t('side.closeFile')}
+								aria-label={t('side.closeFile')}
+								onclick={() => sideFile.close(file.fullPath)}>×</button
+							>
+						</span>
+					{/each}
+					<span class="side-tab-wrap" class:active={sideTab === 'preview'}>
+						<button
+							type="button"
+							role="tab"
+							class="side-tab"
+							class:active={sideTab === 'preview'}
+							class:idle={!preview.state.open}
+							aria-selected={sideTab === 'preview'}
+							onclick={() => showSide('preview')}
+							>{t('preview.title')}<span
+								class="side-dot"
+								class:busy={preview.state.loading}
+								class:bad={previewBad}
+							></span></button
+						>
+						<button
+							type="button"
+							class="side-tab-close"
+							class:gone={!preview.state.open}
+							title={t('preview.close')}
+							aria-label={t('preview.close')}
+							disabled={!preview.state.open}
+							onclick={() => preview.close()}>×</button
+						>
+					</span>
+					<button
+						type="button"
+						role="tab"
+						class="side-tab"
+						class:active={sideTab === 'terminal'}
+						class:idle={terminal.shown.length === 0}
+						aria-selected={sideTab === 'terminal'}
+						onclick={() => showSide('terminal')}
+						>{t('terminal.title')}<span
+							class="side-dot"
+							class:busy={terminal.running > 0}
+							class:bad={terminalBad}
+						></span></button
+					>
+					<span class="spacer"></span>
+					<button
+						type="button"
+						class="side-icon"
+						title={t('side.fold')}
+						aria-label={t('side.fold')}
+						onclick={() => foldSide(true)}>›</button
+					>
+				</div>
+				<div class="side-body">
+					{#if sideTab === 'preview'}
+						<PreviewPanel />
+					{:else if sideTab === 'terminal'}
+						<TerminalPanel />
+					{:else if shownFile}
+						<FilePanel file={shownFile} />
+					{:else}
+						<ProjectRail />
+					{/if}
+				</div>
 			</div>
-		{/if}
-		{#if ui.sidebarView === 'core.projects'}
-			<!-- The summary rail belongs to the projects page: the overview of
-			     what the model wrote and what steers it, beside the tree
-			     (user ask 2026-12-12). -->
-			<div class="work-side changes-side">
-				<ProjectRail />
+		{:else if sideHere}
+			<!-- The folded column: the same pages, one symbol each. -->
+			<div class="work-side side-rail">
+				{#if onProjects}
+					<button
+						type="button"
+						class="side-icon"
+						title={t('side.project')}
+						aria-label={t('side.project')}
+						onclick={() => openSide('project')}><Icon name="explorer" size={16} /></button
+					>
+				{/if}
+				<button
+					type="button"
+					class="side-icon"
+					class:idle={!preview.state.open}
+					title={t('preview.title')}
+					aria-label={t('preview.title')}
+					onclick={() => openSide('preview')}
+					><Icon name="web" size={16} /><span
+						class="side-dot rail-dot"
+						class:busy={preview.state.loading || (preview.state.open && !previewBad)}
+						class:bad={previewBad}
+					></span></button
+				>
+				<button
+					type="button"
+					class="side-icon"
+					class:idle={terminal.shown.length === 0}
+					title={t('terminal.title')}
+					aria-label={t('terminal.title')}
+					onclick={() => openSide('terminal')}
+					><span class="rail-text">&gt;_</span><span
+						class="side-dot rail-dot"
+						class:busy={terminal.running > 0}
+						class:bad={terminalBad}
+					></span></button
+				>
 			</div>
 		{/if}
 		</div>
-		{#if terminal.open}
-			<div
-				class="splitter-h"
-				class:dragging={draggingTerminal}
-				role="separator"
-				aria-orientation="horizontal"
-				aria-label={t('terminal.resize')}
-				tabindex="-1"
-				onpointerdown={(e) => {
-					(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-					draggingTerminal = true;
-				}}
-				onpointermove={(e) => {
-					if (!draggingTerminal) return;
-					terminalHeight = Math.min(window.innerHeight - 200, Math.max(100, terminalHeight - e.movementY));
-				}}
-				onlostpointercapture={() => {
-					draggingTerminal = false;
-					localStorage.setItem('norn.terminal.height', String(Math.round(terminalHeight)));
-				}}
-			></div>
-			<TerminalPanel height={terminalHeight} />
-		{/if}
 	</main>
 
 	<footer class="statusbar">
@@ -689,22 +880,6 @@ $effect(() => {
 			>
 		{/if}
 		<span class="spacer"></span>
-		<button
-			type="button"
-			class="status-toggle"
-			class:on={terminal.open}
-			onclick={() => (terminal.open = !terminal.open)}
-		>
-			{terminal.running > 0
-				? t('terminal.runningCount').replace('{n}', String(terminal.running))
-				: t('terminal.title')}
-		</button>
-		<button
-			type="button"
-			class="status-toggle"
-			class:on={preview.shown}
-			onclick={() => (preview.shown = !preview.shown)}>{t('preview.title')}</button
-		>
 		{#if info}<span>{info.name} {info.version}</span>{/if}
 	</footer>
 </div>
@@ -845,11 +1020,149 @@ $effect(() => {
 		min-width: 0;
 		border-left: 1px solid var(--border);
 	}
-	.changes-side {
-		width: 320px;
+	.side-tabbed {
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
+		overflow: hidden;
+	}
+	.side-tabs {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 32px;
+		flex: none;
+		padding: 0 6px;
+		border-bottom: 1px solid var(--border);
+		background: var(--bg-panel);
+		overflow: hidden;
+	}
+	.side-tab-wrap {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		border-radius: 6px;
+	}
+	.side-tab-wrap.active {
+		background: var(--bg-main);
+	}
+	.side-tab {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		height: 26px;
+		padding: 0 8px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		font-size: 12px;
+		color: var(--fg-muted);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.side-tab:hover {
+		background: var(--bg-hover);
+	}
+	.side-tab.active {
+		background: var(--bg-main);
+		color: var(--fg);
+	}
+	/* Nothing in it yet: the tab keeps its place, toned down. */
+	.side-tab.idle:not(.active),
+	.side-icon.idle {
+		opacity: 0.55;
+	}
+	.side-tab-file {
+		max-width: 110px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-family: Consolas, monospace;
+	}
+	.side-tab-close {
+		flex: none;
+		width: 20px;
+		height: 20px;
+		margin-right: 3px;
+		padding: 0;
+		border: none;
+		border-radius: 4px;
+		background: transparent;
+		font-size: 13px;
+		line-height: 1;
+		color: var(--fg-muted);
+		cursor: pointer;
+	}
+	.side-tab-close:hover {
+		background: var(--bg-hover);
+		color: var(--fg);
+	}
+	.side-tab-close.gone {
+		visibility: hidden;
+	}
+	.side-dot {
+		flex: none;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: transparent;
+	}
+	.side-dot.busy {
+		background: var(--fg-success);
+	}
+	.side-dot.bad {
+		background: var(--fg-error);
+	}
+	.side-icon {
+		position: relative;
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 26px;
+		height: 26px;
+		padding: 0;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--fg-muted);
+		cursor: pointer;
+	}
+	.side-icon {
+		font-size: 15px;
+		line-height: 1;
+	}
+	.rail-text {
+		font-family: Consolas, monospace;
+		font-size: 11px;
+		font-weight: 700;
+	}
+	.side-icon:hover {
+		background: var(--bg-hover);
+		color: var(--fg);
+		opacity: 1;
+	}
+	.side-tabs .spacer {
+		flex: 1;
+	}
+	.side-rail {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 4px;
+		width: 34px;
+		padding-top: 4px;
+		background: var(--bg-panel);
+	}
+	.rail-dot {
+		position: absolute;
+		top: 1px;
+		right: 1px;
+	}
+	.side-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
 		overflow: hidden;
 	}
 	.splitter-v {
@@ -864,35 +1177,6 @@ $effect(() => {
 	.splitter-v:hover,
 	.splitter-v.dragging {
 		background: var(--accent);
-	}
-	.splitter-h {
-		flex: none;
-		height: 5px;
-		margin-bottom: -5px;
-		position: relative;
-		z-index: 5;
-		cursor: row-resize;
-		touch-action: none;
-	}
-	.splitter-h:hover,
-	.splitter-h.dragging {
-		background: var(--accent);
-	}
-	.status-toggle {
-		height: 18px;
-		padding: 0 8px;
-		border: none;
-		border-radius: 4px;
-		background: none;
-		font-size: 11px;
-		color: var(--fg-muted);
-	}
-	.status-toggle:hover {
-		background: var(--bg-hover);
-		color: var(--fg);
-	}
-	.status-toggle.on {
-		color: var(--fg);
 	}
 	.welcome {
 		display: grid;

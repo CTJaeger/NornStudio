@@ -38,6 +38,9 @@ interface PersistedSettings {
 	commandTools: boolean;
 	/** Tell the model the host names of the user's ssh config. */
 	sshTargets: boolean;
+	/** Faults of the previewed page go to the model on their own. Default on;
+	 *  the switch behind the preview's `!` sets the same value. */
+	faultsToModel: boolean;
 	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
 	chatTextSize: ChatTextSize;
 	/** Answers may carry symbols: an emoji as each heading's icon. */
@@ -56,6 +59,18 @@ interface PersistedSettings {
 }
 
 const STORAGE_KEY = 'ai-studio.settings';
+/** Where the fault switch lived before it became a setting: read once as
+ *  the value until the setting is written, then removed. */
+const LEGACY_FAULTS_KEY = 'norn.preview.faultsToModel';
+
+function legacyFaultsToModel(): boolean {
+	if (!browser) return true;
+	try {
+		return localStorage.getItem(LEGACY_FAULTS_KEY) !== '0';
+	} catch {
+		return true;
+	}
+}
 
 /** Settings writes are debounced (P3): a slider drag or a module toggle
  *  storm would otherwise hit localStorage on every keystroke-equivalent. */
@@ -70,6 +85,7 @@ function fallbackSettings(): PersistedSettings {
 		notifications: true,
 		commandTools: true,
 		sshTargets: true,
+		faultsToModel: true,
 		chatTextSize: 'normal',
 		answerSymbols: true,
 		chatReading: false,
@@ -119,7 +135,8 @@ function isConfigMap(v: unknown): v is Record<string, Record<string, string | bo
 }
 
 function load(): PersistedSettings {
-	const fallback = fallbackSettings();
+	// A user who turned the fault switch off before it was a setting keeps it off.
+	const fallback = { ...fallbackSettings(), faultsToModel: legacyFaultsToModel() };
 	if (!browser) return fallback;
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
@@ -139,6 +156,8 @@ function load(): PersistedSettings {
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
 			sshTargets: typeof p.sshTargets === 'boolean' ? p.sshTargets : fallback.sshTargets,
+			faultsToModel:
+				typeof p.faultsToModel === 'boolean' ? p.faultsToModel : fallback.faultsToModel,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			answerSymbols:
 				typeof p.answerSymbols === 'boolean' ? p.answerSymbols : fallback.answerSymbols,
@@ -179,6 +198,7 @@ class SettingsStore {
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
 	sshTargets = $state<PersistedSettings['sshTargets']>(persisted.sshTargets);
+	faultsToModel = $state<PersistedSettings['faultsToModel']>(persisted.faultsToModel);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	answerSymbols = $state<PersistedSettings['answerSymbols']>(persisted.answerSymbols);
 	chatReading = $state<PersistedSettings['chatReading']>(persisted.chatReading);
@@ -286,6 +306,7 @@ class SettingsStore {
 			notifications: this.notifications,
 			commandTools: this.commandTools,
 			sshTargets: this.sshTargets,
+			faultsToModel: this.faultsToModel,
 			chatTextSize: this.chatTextSize,
 			answerSymbols: this.answerSymbols,
 			chatReading: this.chatReading,
@@ -296,6 +317,7 @@ class SettingsStore {
 		};
 		try {
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+			localStorage.removeItem(LEGACY_FAULTS_KEY);
 			this.persistFailed = false;
 			// An MCP write still queued keeps the indicator at 'saving'.
 			this.saveState = this.externalWrites > 0 ? 'saving' : 'saved';
@@ -328,6 +350,11 @@ class SettingsStore {
 	}
 	setWebTools(on: boolean): void {
 		this.webTools = on;
+		this.persist();
+	}
+
+	setFaultsToModel(on: boolean): void {
+		this.faultsToModel = on;
 		this.persist();
 	}
 

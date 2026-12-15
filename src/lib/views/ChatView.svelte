@@ -42,6 +42,9 @@ import {
 	type CheckpointInfo,
 	type RulesEnabled
 } from '../ipc';
+import { composer } from '../stores/composer.svelte';
+import { terminal } from '../stores/terminal.svelte';
+import { RUN_MARK } from '../markdown';
 import { AttachmentError, attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -296,6 +299,20 @@ function changedFiles(msg: ChatMsg): ChangedFile[] {
 	return [...files.values()];
 }
 
+/** The run button of a block of commands: the user runs what the model
+ *  proposed, in the terminal; the result comes back to the message box. */
+function onRunClick(e: MouseEvent): void {
+	const button = (e.target as Element | null)?.closest<HTMLElement>('.code-run');
+	if (!button || button.dataset.run !== RUN_MARK) return;
+	const code = button.parentElement?.querySelector('code')?.textContent;
+	if (!code?.trim()) return;
+	if (!ui.workspacePath) {
+		ui.setStatus(t('chat.runNoProject'));
+		return;
+	}
+	terminal.run(code, button.dataset.shell ?? null, true);
+}
+
 /** The copy button of a code block; the blocks are rendered as plain HTML. */
 function onCopyClick(e: MouseEvent): void {
 	const button = (e.target as Element | null)?.closest('.code-copy');
@@ -311,7 +328,13 @@ function onCopyClick(e: MouseEvent): void {
 }
 function copyButtons(node: HTMLElement): { destroy(): void } {
 	node.addEventListener('click', onCopyClick);
-	return { destroy: () => node.removeEventListener('click', onCopyClick) };
+	node.addEventListener('click', onRunClick);
+	return {
+		destroy: () => {
+			node.removeEventListener('click', onCopyClick);
+			node.removeEventListener('click', onRunClick);
+		}
+	};
 }
 
 /** Which runs of tool calls are unfolded. */
@@ -990,6 +1013,16 @@ function addAttachments(atts: Attachment[]): void {
 	if (!accepted.length) return;
 	pending = [...pending, ...accepted];
 }
+
+// What the side panels hand over: a command's output, a picked element, a
+// picture of the preview.
+$effect(() => {
+	if (composer.inbox.length === 0) return;
+	for (const item of composer.take()) {
+		if (item.text) input = input.trim() ? `${input.trimEnd()}\n\n${item.text}` : item.text;
+		if (item.attachments) addAttachments(item.attachments);
+	}
+});
 
 function loadAttachmentPaths(paths: string[]): Promise<void> {
 	return loadAttachments(
@@ -2670,6 +2703,22 @@ function newChat(): void {
 		padding: 0 8px;
 		font-size: 12px;
 		opacity: 0;
+	}
+	.body :global(.code-run),
+	.seg-prose :global(.code-run) {
+		position: absolute;
+		top: 6px;
+		right: 96px;
+		height: 24px;
+		padding: 0 8px;
+		font-size: 12px;
+		opacity: 0;
+	}
+	.body :global(.code-block:hover .code-run),
+	.body :global(.code-run:focus-visible),
+	.seg-prose :global(.code-block:hover .code-run),
+	.seg-prose :global(.code-run:focus-visible) {
+		opacity: 1;
 	}
 	.body :global(.code-block:hover .code-copy),
 	.body :global(.code-copy:focus-visible),
