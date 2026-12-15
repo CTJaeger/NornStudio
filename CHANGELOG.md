@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An attached picture can become a file** — the model can save a picture
+  the user attached into the project (`save_attachment`, asks like a
+  write), so commands and other tools can work on it. Until now an
+  attachment was only something the model could look at.
+
 ### Fixed
 
 - **A conversation no longer breaks on llama.cpp's media marker** — once the
