@@ -14,6 +14,7 @@ export default {
 	'shell.restoredTabsMissing': '{n} restored tabs could not be read and were skipped',
 	'module.core.search': 'Search',
 	'diff.cut': 'cut short',
+	'common.copy': 'Copy',
 	'chat.copyCode': 'Copy',
 	'chat.copied': 'Copied',
 	'chat.undo': 'Undo',
