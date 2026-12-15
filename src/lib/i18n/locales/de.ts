@@ -712,6 +712,8 @@ export default {
 	'settings.chatTextSize.xl': 'Sehr groß',
 	'settings.chatTextSizeHint': 'Skaliert Chat-Nachrichten, Überschriften und Code im selben Verhältnis. Gilt sofort.',
 	'settings.webTools': 'Web-Werkzeuge',
+	'settings.faultsToModel': 'Fehler der Vorschau an die KI',
+	'settings.faultsToModelHint': 'Konsolenfehler und fehlgeschlagene Anfragen der Seite in der Vorschau gehen von selbst an das Modell, höchstens dreimal je geöffneter Vorschau.',
 	'settings.webToolsHint': 'Modellen erlauben, im Web zu suchen und Seiten abzurufen. Das Ausschalten entfernt Websuche/Abruf aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',
 	'settings.commandTools': 'Befehls-Werkzeuge',
 	'settings.commandToolsHint': 'Modellen erlauben, nach deiner Freigabe Befehle im geöffneten Workspace auszuführen. Das Ausschalten entfernt die Befehlsausführung aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',

@@ -1,14 +1,14 @@
 /** Faults of the previewed page go straight to the model: a console error
  *  or a failed request the user runs into starts a turn that carries them as
  *  a file, so the chat shows a short note and not the fault text. One try
- *  per fault; the switch in the preview turns it off. */
+ *  per fault; the setting (also behind the preview's `!`) turns it off. */
 import { attachmentFromBytes } from '../attachments';
 import { t } from '../i18n';
 import { chat } from './chat.svelte';
 import { preview } from './preview.svelte';
+import { settings } from './settings.svelte';
 import { ui } from './ui.svelte';
 
-const AUTO_KEY = 'norn.preview.faultsToModel';
 /** Faults come in bursts while a page loads: this long after the last one. */
 const SETTLE_MS = 1500;
 /** A page whose faults read differently every time must not keep the model
@@ -16,16 +16,17 @@ const SETTLE_MS = 1500;
 const MAX_TURNS = 3;
 
 class FaultStore {
-	auto = $state(localStorage.getItem(AUTO_KEY) !== '0');
+	get auto(): boolean {
+		return settings.faultsToModel;
+	}
 	/** The faults the model has had, or met itself; until the preview ends. */
 	private had = new Set<string>();
 	private turns = 0;
 	private started = false;
 
 	setAuto(on: boolean): void {
-		this.auto = on;
+		settings.setFaultsToModel(on);
 		this.turns = 0;
-		localStorage.setItem(AUTO_KEY, on ? '1' : '0');
 	}
 
 	init(): void {

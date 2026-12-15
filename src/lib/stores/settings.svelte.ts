@@ -36,6 +36,9 @@ interface PersistedSettings {
 	/** Global command-tools opt-out (Phase 1f): false removes run_command
 	 *  from every conversation (same narrowing rule as webTools). Default on. */
 	commandTools: boolean;
+	/** Faults of the previewed page go to the model on their own. Default on;
+	 *  the switch behind the preview's `!` sets the same value. */
+	faultsToModel: boolean;
 	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
 	chatTextSize: ChatTextSize;
 	/** The fixed work base (0.33.0): new projects are created as
@@ -48,6 +51,18 @@ interface PersistedSettings {
 }
 
 const STORAGE_KEY = 'ai-studio.settings';
+/** Where the fault switch lived before it became a setting: read once as
+ *  the value until the setting is written, then removed. */
+const LEGACY_FAULTS_KEY = 'norn.preview.faultsToModel';
+
+function legacyFaultsToModel(): boolean {
+	if (!browser) return true;
+	try {
+		return localStorage.getItem(LEGACY_FAULTS_KEY) !== '0';
+	} catch {
+		return true;
+	}
+}
 
 /** Settings writes are debounced (P3): a slider drag or a module toggle
  *  storm would otherwise hit localStorage on every keystroke-equivalent. */
@@ -61,6 +76,7 @@ function fallbackSettings(): PersistedSettings {
 		webTools: true,
 		notifications: true,
 		commandTools: true,
+		faultsToModel: true,
 		chatTextSize: 'normal',
 		workBase: '',
 		modules: {},
@@ -107,7 +123,8 @@ function isConfigMap(v: unknown): v is Record<string, Record<string, string | bo
 }
 
 function load(): PersistedSettings {
-	const fallback = fallbackSettings();
+	// A user who turned the fault switch off before it was a setting keeps it off.
+	const fallback = { ...fallbackSettings(), faultsToModel: legacyFaultsToModel() };
 	if (!browser) return fallback;
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
@@ -126,6 +143,8 @@ function load(): PersistedSettings {
 			webTools: typeof p.webTools === 'boolean' ? p.webTools : fallback.webTools,
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
+			faultsToModel:
+				typeof p.faultsToModel === 'boolean' ? p.faultsToModel : fallback.faultsToModel,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			workBase:
 				typeof p.workBase === 'string' && (p.workBase === '' || isAbsolutePath(p.workBase))
@@ -160,6 +179,7 @@ class SettingsStore {
 	notifications = $state<PersistedSettings['notifications']>(persisted.notifications);
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
+	faultsToModel = $state<PersistedSettings['faultsToModel']>(persisted.faultsToModel);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	workBase = $state<string>(persisted.workBase);
 	/** Save indicator for the settings header: 'saving' while a debounced
@@ -263,6 +283,7 @@ class SettingsStore {
 			webTools: this.webTools,
 			notifications: this.notifications,
 			commandTools: this.commandTools,
+			faultsToModel: this.faultsToModel,
 			chatTextSize: this.chatTextSize,
 			workBase: this.workBase,
 			modules: this.modules,
@@ -270,6 +291,7 @@ class SettingsStore {
 		};
 		try {
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+			localStorage.removeItem(LEGACY_FAULTS_KEY);
 			this.persistFailed = false;
 			// An MCP write still queued keeps the indicator at 'saving'.
 			this.saveState = this.externalWrites > 0 ? 'saving' : 'saved';
@@ -302,6 +324,11 @@ class SettingsStore {
 	}
 	setWebTools(on: boolean): void {
 		this.webTools = on;
+		this.persist();
+	}
+
+	setFaultsToModel(on: boolean): void {
+		this.faultsToModel = on;
 		this.persist();
 	}
 

@@ -36,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Faults of the page** — console errors and failed requests of the
   previewed page show behind a `!` in the preview's bar. A fault the user
   runs into goes straight to the model: a turn starts that carries the
-  faults as a file, once per fault; the switch behind the `!` turns it off.
+  faults as a file, once per fault. Settings > Tools & Permissions turns it
+  off, as does the switch behind the `!`; an earlier choice carries over.
 
 ### Fixed
 
