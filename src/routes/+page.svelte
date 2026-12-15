@@ -62,10 +62,51 @@ onMount(async () => {
 // The native webview context menu offers "Reload", which reloads the WHOLE
 // app: in-memory chat state and every running stream die with the page.
 // Suppress it; the explorer carries a pane-only refresh button instead.
-const preventContextMenu = (e: MouseEvent): void => e.preventDefault();
+// A field one types in keeps its menu: there it is cut, copy and paste, and
+// carries no "Reload".
+// Marked text gets a menu of its own instead: copy, and nothing else.
+let copyMenu = $state<{ x: number; y: number; text: string } | null>(null);
+const COPY_MENU_WIDTH = 150;
+const COPY_MENU_HEIGHT = 44;
+const preventContextMenu = (e: MouseEvent): void => {
+	if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]')) return;
+	// A menu of the app's own (a session, a file) has already answered.
+	const answered = e.defaultPrevented;
+	e.preventDefault();
+	const text = answered ? '' : (window.getSelection()?.toString() ?? '');
+	copyMenu = text.trim()
+		? {
+				x: Math.min(e.clientX, window.innerWidth - COPY_MENU_WIDTH - 8),
+				y: Math.min(e.clientY, window.innerHeight - COPY_MENU_HEIGHT - 8),
+				text
+			}
+		: null;
+};
+function copyMarked(): void {
+	const text = copyMenu?.text;
+	copyMenu = null;
+	if (text) void navigator.clipboard.writeText(text).catch(() => document.execCommand('copy'));
+}
 onMount(() => {
+	const close = (e: Event): void => {
+		if (e.target instanceof Element && e.target.closest('.copy-menu')) return;
+		copyMenu = null;
+	};
+	const onKey = (e: KeyboardEvent): void => {
+		if (e.key === 'Escape') copyMenu = null;
+	};
 	document.addEventListener('contextmenu', preventContextMenu);
-	return () => document.removeEventListener('contextmenu', preventContextMenu);
+	document.addEventListener('pointerdown', close, true);
+	document.addEventListener('wheel', close, true);
+	document.addEventListener('keydown', onKey, true);
+	window.addEventListener('blur', close);
+	return () => {
+		document.removeEventListener('contextmenu', preventContextMenu);
+		document.removeEventListener('pointerdown', close, true);
+		document.removeEventListener('wheel', close, true);
+		document.removeEventListener('keydown', onKey, true);
+		window.removeEventListener('blur', close);
+	};
 });
 
 // Guard against out-of-order lazy loads when the user switches views fast.
@@ -668,7 +709,34 @@ $effect(() => {
 	</footer>
 </div>
 
+{#if copyMenu}
+	<div class="copy-menu" style:left="{copyMenu.x}px" style:top="{copyMenu.y}px">
+		<button onmousedown={(e) => e.preventDefault()} onclick={copyMarked}>{t('common.copy')}</button>
+	</div>
+{/if}
+
 <style>
+	.copy-menu {
+		position: fixed;
+		z-index: 60;
+		display: flex;
+		flex-direction: column;
+		width: 150px;
+		padding: 5px;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--bg-main);
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+	}
+	.copy-menu button {
+		border: none;
+		background: transparent;
+		font-size: 13px;
+		text-align: left;
+	}
+	.copy-menu button:hover {
+		background: var(--bg-hover);
+	}
 	.shell {
 		display: grid;
 		grid-template-rows: 1fr 24px;

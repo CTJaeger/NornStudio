@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the model talking.
 - **No empty bubble under a turn** whose last message held nothing but the
   proposed reply.
+- **Right-click works again in text fields** — the app-wide suppression of
+  the webview menu (it carries "Reload") also took cut, copy and paste away
+  from every field one types in. Fields keep their menu now.
+- **Marked text can be copied with a right-click** — a menu of the app's
+  own with "Copy", anywhere in the window.
 
 ## [0.36.3] - 2026-12-14
 
