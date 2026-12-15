@@ -681,11 +681,8 @@ pub fn start_turn(
             // Without this a model guesses addresses and names key files.
             if ssh_targets
                 && exec_tools.unwrap_or(false)
-                && let Some(note) = ssh_targets::note(
-                    &ssh_targets::configured(),
-                    &ssh_targets::key_files(),
-                    ssh_targets::local_user().as_deref(),
-                )
+                && let Some(note) =
+                    ssh_targets::note(&ssh_targets::configured(), &ssh_targets::key_files())
             {
                 system_parts.push(note);
             }

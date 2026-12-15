@@ -56,7 +56,10 @@ pub fn key_names(folder: &[String]) -> Vec<String> {
     found
 }
 
-/// The key files in the user's own ssh folder, with their full path.
+/// The key files in the user's own ssh folder, written `~/.ssh/<name>`:
+/// ssh expands the `~` itself (Windows too), so the note carries neither the
+/// home folder nor the account name in it — with a hosted model, both would
+/// leave the computer.
 pub fn key_files() -> Vec<String> {
     let Some(dir) = crate::paths::home_dir().map(|home| home.join(".ssh")) else {
         return Vec::new();
@@ -70,28 +73,14 @@ pub fn key_files() -> Vec<String> {
         .collect();
     key_names(&names)
         .into_iter()
-        .map(|name| dir.join(name).display().to_string())
+        .map(|name| format!("~/.ssh/{name}"))
         .collect()
-}
-
-/// This computer's user name in lower case — the likely name on the user's
-/// other machines too. Only a plain name.
-pub fn local_user() -> Option<String> {
-    let name = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .ok()?
-        .to_lowercase();
-    let plain = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    plain.then_some(name)
 }
 
 /// The system note for a turn that may run commands: what the model needs
 /// to open an ssh connection by itself, without the user spelling out the
 /// command.
-pub fn note(names: &[String], keys: &[String], user: Option<&str>) -> Option<String> {
+pub fn note(names: &[String], keys: &[String]) -> Option<String> {
     if names.is_empty() && keys.is_empty() {
         return None;
     }
@@ -106,21 +95,17 @@ pub fn note(names: &[String], keys: &[String], user: Option<&str>) -> Option<Str
     if !keys.is_empty() {
         text.push_str(&format!(
             " The user's key files: {}. For a host that is not set up, log in with \
-             `ssh -i <key file> <user>@<host> <command>`; a key named after the host is the \
-             likely one, otherwise try them in turn.",
+             `ssh -i <key file> <host> <command>`, the key file written as given here; a key \
+             named after the host is the likely one, otherwise try them in turn. Without a \
+             user name ssh logs in as the user of this computer: leave it out unless the user \
+             named one, and if that is refused, ask for the name — never go through common \
+             names like admin, root or pi.",
             keys.join(", ")
-        ));
-    }
-    if let Some(user) = user.filter(|_| !keys.is_empty()) {
-        text.push_str(&format!(
-            " When no user name is known for a host, try `{user}` (the name on this computer) \
-             once; if that is refused, ask the user for the name — never go through common \
-             names like admin, root or pi."
         ));
     }
     text.push_str(
         " If the user names a machine and you know neither a set-up host for it nor its \
-         address, ask for the address and the user name — do not guess host names.",
+         address, ask for the address — do not guess host names.",
     );
     text.push_str(
         " A wrong key fails at once with \"Permission denied\" — then try the next or ask \
@@ -159,7 +144,7 @@ pub fn without_prompt(mut argv: Vec<String>) -> Vec<String> {
 
 /// What a blocked ssh line should have been.
 pub const BLOCKED_HINT: &str = " For ssh: a key file may only stand right after `-i` of a plain \
-     `ssh` call (`ssh -i <key file> <user>@<host> <command>`), nowhere else in the line, and the \
+     `ssh` call (`ssh -i <key file> <host> <command>`), nowhere else in the line, and the \
      files in ~/.ssh are not to be read. A host the user has set up needs no key file: \
      `ssh <host> <command>`.";
 
@@ -183,21 +168,15 @@ mod tests {
     #[test]
     fn the_note_names_hosts_and_key_files() {
         let hosts = words(&["box1", "build"]);
-        let keys = words(&["/home/u/.ssh/id_box"]);
-        let text = note(&hosts, &keys, Some("someone")).unwrap();
-        assert!(text.contains("try `someone`"), "{text}");
+        let keys = words(&["~/.ssh/id_box"]);
+        let text = note(&hosts, &keys).unwrap();
         assert!(
-            !note(&hosts, &[], Some("someone"))
-                .unwrap()
-                .contains("someone")
-        );
-        assert!(
-            text.contains("box1, build") && text.contains("/home/u/.ssh/id_box"),
+            text.contains("box1, build") && text.contains("~/.ssh/id_box"),
             "{text}"
         );
-        assert!(note(&hosts, &[], None).unwrap().contains("box1, build"));
-        assert!(note(&[], &keys, None).unwrap().contains("ssh -i"));
-        assert!(note(&[], &[], None).is_none());
+        assert!(note(&hosts, &[]).unwrap().contains("box1, build"));
+        assert!(note(&[], &keys).unwrap().contains("ssh -i"));
+        assert!(note(&[], &[]).is_none());
     }
 
     #[test]

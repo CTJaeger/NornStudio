@@ -10,12 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The model can open an ssh connection by itself** — the host names of the
-  user's ssh config and the names of their key files (names only; no key is
-  read) are part of a turn that may run commands. The model calls
-  `ssh <name>` or `ssh -i <key file> <user>@<host>` instead of asking the
-  user to type the command. For a host without a known user name it tries
-  this computer's user name once and then asks, and for a machine it has no
-  address for it asks instead of guessing names. A setting under Tools &
+  user's ssh config and the names of their key files are part of a turn that
+  may run commands: names only, written `~/.ssh/<name>`, so neither the home
+  folder nor the account name is sent, and no key is read. The model calls
+  `ssh <name>` or `ssh -i <key file> <host>` instead of asking the user to
+  type the command; without a user name ssh logs in as the user of this
+  computer. For a machine it has no address for it asks instead of guessing
+  names. A setting under Tools &
   Permissions turns it off.
 
 ### Changed
