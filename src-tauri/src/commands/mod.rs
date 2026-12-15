@@ -30,6 +30,7 @@ pub mod runner;
 pub mod scm;
 pub mod search;
 pub mod skills;
+pub mod ssh_targets;
 pub mod subscription;
 pub mod terminal;
 pub mod tools;

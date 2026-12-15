@@ -23,6 +23,7 @@ use crate::commands::preview;
 use crate::commands::rules::{self, ChatRulesRequest};
 use crate::commands::search;
 use crate::commands::skills;
+use crate::commands::ssh_targets;
 use crate::commands::web;
 use crate::commands::workflows;
 use crate::commands::{changes, command_guard, file_backups, journal, write_access};
@@ -446,6 +447,8 @@ pub struct TurnRequest {
     /// language for a turn whose user writing does not show another one.
     /// Absent or unknown = the model infers from the user alone.
     pub ui_language: Option<String>,
+    /// Tell the model the host names of the user's ssh config.
+    pub ssh_targets: bool,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -478,6 +481,7 @@ pub fn start_turn(
         report_finding,
         local_tools,
         ui_language,
+        ssh_targets,
     } = req;
     // Kept for the memory injection further down: both are moved into the
     // task registration below.
@@ -673,6 +677,17 @@ pub fn start_turn(
             // Without this a model guesses the system it works on, and wrong.
             if workspace_root.is_some() || exec_tools.unwrap_or(false) {
                 system_parts.push(platform_note(std::env::consts::OS));
+            }
+            // Without this a model guesses addresses and names key files.
+            if ssh_targets
+                && exec_tools.unwrap_or(false)
+                && let Some(note) = ssh_targets::note(
+                    &ssh_targets::configured(),
+                    &ssh_targets::key_files(),
+                    ssh_targets::local_user().as_deref(),
+                )
+            {
+                system_parts.push(note);
             }
             // Every note here is English; without this, answers drift into it.
             if kind_for_mem == "chat" {
@@ -1694,10 +1709,17 @@ async fn await_approval(
             if let command_guard::Verdict::Blocked(reason) = &verdict {
                 ctx.journal.decided("blocked");
                 log::warn!("command blocked: {reason}");
+                // A blocked ssh line gets the way that works: without it a
+                // model tries one detour after the other.
+                let hint = if ssh_targets::is_ssh(&argv) {
+                    ssh_targets::BLOCKED_HINT
+                } else {
+                    ""
+                };
                 return Err(format!(
                     "Norn Studio blocked this command because {reason}. Do not try to \
                      reach the same result another way; tell the user what you wanted \
-                     to do and why."
+                     to do and why.{hint}"
                 ));
             }
             if ctx.command_auto {
@@ -2098,6 +2120,8 @@ async fn run_command_approved(
     // The prefix is the stuck detector's marker for a pre-execution
     // rejection (see the dispatch's malformed classification).
     let argv = exec::parse_argv(arguments).map_err(|e| format!("malformed tool call: {e}"))?;
+    // Shown on the card as it runs.
+    let argv = ssh_targets::without_prompt(argv);
     let target = argv.join(" ");
     await_approval(
         ActionClass::Command,

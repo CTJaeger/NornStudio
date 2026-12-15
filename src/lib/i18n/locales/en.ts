@@ -693,6 +693,8 @@ export default {
 	'settings.chatTextSizeHint': 'Scales the chat\'s messages, headings and code proportionally. Applies immediately.',
 	'settings.webTools': 'Web tools',
 	'settings.webToolsHint': 'Let models search the web and fetch pages. Turning this off removes web search/fetch from every conversation; a conversation toggle can only narrow further.',
+	'settings.sshTargets': 'Name SSH hosts and keys',
+	'settings.sshTargetsHint': 'Tell the model the host names from your ssh config and the names of your key files, so it can open connections by itself. The content of the keys stays out.',
 	'settings.commandTools': 'Command tools',
 	'settings.commandToolsHint': 'Let models run commands in the opened workspace after your approval. Turning this off removes command execution from every conversation; a conversation toggle can only narrow further.',
 	'settings.modules': 'Modules',

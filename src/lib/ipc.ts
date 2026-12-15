@@ -461,7 +461,9 @@ export function chatStream(
 	commandAuto: boolean,
 	execScope: string | null,
 	localTools: { name: string; flavor: string; base_url: string }[] | null = null,
-	uiLanguage: string | null = null
+	uiLanguage: string | null = null,
+	/** Tell the model the host names of the user's ssh config. */
+	sshTargets = true
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -476,7 +478,8 @@ export function chatStream(
 		commandAuto,
 		execScope,
 		localTools,
-		uiLanguage
+		uiLanguage,
+		sshTargets
 	});
 }
 

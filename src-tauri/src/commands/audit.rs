@@ -966,6 +966,7 @@ pub async fn audit_start(
                         report_finding: true,
                         local_tools: None,
                         ui_language: None,
+                        ssh_targets: false,
                     },
                 ) {
                     close_stage(

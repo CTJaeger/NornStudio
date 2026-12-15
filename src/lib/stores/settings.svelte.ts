@@ -36,6 +36,8 @@ interface PersistedSettings {
 	/** Global command-tools opt-out (Phase 1f): false removes run_command
 	 *  from every conversation (same narrowing rule as webTools). Default on. */
 	commandTools: boolean;
+	/** Tell the model the host names of the user's ssh config. */
+	sshTargets: boolean;
 	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
 	chatTextSize: ChatTextSize;
 	/** The fixed work base (0.33.0): new projects are created as
@@ -61,6 +63,7 @@ function fallbackSettings(): PersistedSettings {
 		webTools: true,
 		notifications: true,
 		commandTools: true,
+		sshTargets: true,
 		chatTextSize: 'normal',
 		workBase: '',
 		modules: {},
@@ -126,6 +129,7 @@ function load(): PersistedSettings {
 			webTools: typeof p.webTools === 'boolean' ? p.webTools : fallback.webTools,
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
+			sshTargets: typeof p.sshTargets === 'boolean' ? p.sshTargets : fallback.sshTargets,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
 			workBase:
 				typeof p.workBase === 'string' && (p.workBase === '' || isAbsolutePath(p.workBase))
@@ -160,6 +164,7 @@ class SettingsStore {
 	notifications = $state<PersistedSettings['notifications']>(persisted.notifications);
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
+	sshTargets = $state<PersistedSettings['sshTargets']>(persisted.sshTargets);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	workBase = $state<string>(persisted.workBase);
 	/** Save indicator for the settings header: 'saving' while a debounced
@@ -263,6 +268,7 @@ class SettingsStore {
 			webTools: this.webTools,
 			notifications: this.notifications,
 			commandTools: this.commandTools,
+			sshTargets: this.sshTargets,
 			chatTextSize: this.chatTextSize,
 			workBase: this.workBase,
 			modules: this.modules,
@@ -308,6 +314,11 @@ class SettingsStore {
 	/** Global command-tools opt-out (Phase 1f). */
 	setCommandTools(on: boolean): void {
 		this.commandTools = on;
+		this.persist();
+	}
+
+	setSshTargets(on: boolean): void {
+		this.sshTargets = on;
 		this.persist();
 	}
 

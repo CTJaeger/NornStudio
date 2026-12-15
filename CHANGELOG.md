@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The model can open an ssh connection by itself** — the host names of the
+  user's ssh config and the names of their key files (names only; no key is
+  read) are part of a turn that may run commands. The model calls
+  `ssh <name>` or `ssh -i <key file> <user>@<host>` instead of asking the
+  user to type the command. For a host without a known user name it tries
+  this computer's user name once and then asks, and for a machine it has no
+  address for it asks instead of guessing names. A setting under Tools &
+  Permissions turns it off.
+
+### Changed
+
+- **An `ssh` command never waits for a prompt** — it runs with
+  `BatchMode=yes` (shown on the card): without a working key it fails at once
+  instead of hanging on a password prompt nobody can answer.
+- **`ssh -i <key file>` is no longer blocked** — ssh logs in with the key,
+  nothing reads it out. It asks like every ssh command. A key file anywhere
+  else in a line (a remote `cat`, a ProxyCommand, `scp`, another program)
+  still blocks it.
+- **A blocked ssh command says what works** — the model is told how a key
+  file may be named and that a host that is set up needs none.
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed

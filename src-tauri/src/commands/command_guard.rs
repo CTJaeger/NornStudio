@@ -234,9 +234,31 @@ fn is_encoded_flag(arg: &str) -> bool {
     flag == "ec" || (!flag.is_empty() && "encodedcommand".starts_with(flag))
 }
 
+/// The line without the key file an `ssh` call logs in with (`-i <file>`):
+/// ssh uses that key, nothing reads it out — the same line that everyone
+/// types by hand. Only for `ssh` by its bare name and only the word after
+/// `-i`; a key file anywhere else in the line (a remote `cat`, a
+/// ProxyCommand, another program) still gives the command away.
+fn without_ssh_identity(argv: &[String]) -> Vec<&str> {
+    let bare_ssh = argv
+        .first()
+        .is_some_and(|p| !p.contains(['/', '\\']) && stem(p) == "ssh");
+    let mut words = Vec::with_capacity(argv.len());
+    let mut skip = false;
+    for (i, word) in argv.iter().enumerate() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        words.push(word.as_str());
+        skip = bare_ssh && i > 0 && word == "-i";
+    }
+    words
+}
+
 /// What gives a command away wherever it stands in the line.
 fn blocked_text(argv: &[String]) -> Option<&'static str> {
-    let text = argv
+    let text = without_ssh_identity(argv)
         .join(" ")
         .to_lowercase()
         .replace('\\', "/")
@@ -1088,6 +1110,42 @@ mod tests {
             verdict(&["rm", "-rf", ".gitignore"]),
             Verdict::Blocked(_)
         ));
+    }
+
+    /// `ssh -i <key>` logs in with a key without reading it out; the key
+    /// file anywhere else in a line still blocks it.
+    #[test]
+    fn ssh_may_log_in_with_a_key_file() {
+        let key = "C:\\Users\\x\\.ssh\\id_box";
+        for words in [
+            &["ssh", "-i", key, "someone@10.0.0.5", "uptime"][..],
+            &["ssh.exe", "-i", "~/.ssh/id_box", "box1"],
+            // As it runs: the no-prompt option goes in front.
+            &[
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-i",
+                key,
+                "someone@10.0.0.5",
+                "echo ok",
+            ],
+        ] {
+            assert_eq!(check(words), Verdict::AskEveryTime, "{words:?}");
+        }
+        for words in [
+            &["ssh", "-i", key, "box1", "cat", "~/.ssh/id_rsa"][..],
+            &["ssh", "box1", "-o", "ProxyCommand=cat ~/.ssh/id_box"],
+            &["ssh", "-o", "IdentityFile=~/.ssh/id_box", "box1"],
+            &["scp", "-i", key, key, "box1:"],
+            &["scp", "-i", key, "a.txt", "box1:"],
+            &["C:\\tools\\ssh.exe", "-i", key, "box1"],
+            &["cmd", "/c", "ssh", "-i", key, "box1"],
+            &["cat", "-i", key],
+            &["ssh", "-i", key, "-i", "box1", key],
+        ] {
+            assert!(matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
     }
 
     #[test]

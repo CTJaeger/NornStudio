@@ -696,6 +696,8 @@ export default {
 	'settings.chatTextSizeHint': 'Skaliert Chat-Nachrichten, Überschriften und Code im selben Verhältnis. Gilt sofort.',
 	'settings.webTools': 'Web-Werkzeuge',
 	'settings.webToolsHint': 'Modellen erlauben, im Web zu suchen und Seiten abzurufen. Das Ausschalten entfernt Websuche/Abruf aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',
+	'settings.sshTargets': 'SSH-Ziele und Schlüssel nennen',
+	'settings.sshTargetsHint': 'Dem Modell die Namen der Hosts aus deiner SSH-Konfiguration und die Namen deiner Schlüsseldateien nennen, damit es Verbindungen selbst aufbauen kann. Der Inhalt der Schlüssel bleibt außen vor.',
 	'settings.commandTools': 'Befehls-Werkzeuge',
 	'settings.commandToolsHint': 'Modellen erlauben, nach deiner Freigabe Befehle im geöffneten Workspace auszuführen. Das Ausschalten entfernt die Befehlsausführung aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',
 	'settings.modules': 'Module',
