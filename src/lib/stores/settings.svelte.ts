@@ -38,6 +38,8 @@ interface PersistedSettings {
 	commandTools: boolean;
 	/** Size of the chat's text; 'normal' keeps the design's 15px body. */
 	chatTextSize: ChatTextSize;
+	/** The settled final report sits in a frame; off = plain text. */
+	answerFrame: boolean;
 	/** The fixed work base (0.33.0): new projects are created as
 	 *  `<workBase>/<name>`. '' = not set; absolute paths only. */
 	workBase: string;
@@ -62,6 +64,7 @@ function fallbackSettings(): PersistedSettings {
 		notifications: true,
 		commandTools: true,
 		chatTextSize: 'normal',
+		answerFrame: true,
 		workBase: '',
 		modules: {},
 		moduleConfig: {}
@@ -127,6 +130,8 @@ function load(): PersistedSettings {
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
+			answerFrame:
+				typeof p.answerFrame === 'boolean' ? p.answerFrame : fallback.answerFrame,
 			workBase:
 				typeof p.workBase === 'string' && (p.workBase === '' || isAbsolutePath(p.workBase))
 					? p.workBase
@@ -161,6 +166,7 @@ class SettingsStore {
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
+	answerFrame = $state<PersistedSettings['answerFrame']>(persisted.answerFrame);
 	workBase = $state<string>(persisted.workBase);
 	/** Save indicator for the settings header: 'saving' while a debounced
 	 *  write is queued, 'saved' once it has landed, 'failed' when the write
@@ -264,6 +270,7 @@ class SettingsStore {
 			notifications: this.notifications,
 			commandTools: this.commandTools,
 			chatTextSize: this.chatTextSize,
+			answerFrame: this.answerFrame,
 			workBase: this.workBase,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
@@ -308,6 +315,11 @@ class SettingsStore {
 	/** Global command-tools opt-out (Phase 1f). */
 	setCommandTools(on: boolean): void {
 		this.commandTools = on;
+		this.persist();
+	}
+
+	setAnswerFrame(on: boolean): void {
+		this.answerFrame = on;
 		this.persist();
 	}
 

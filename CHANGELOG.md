@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Answer in a frame, as a setting** — Settings > General decides whether the
+  finished answer sits in its frame (default) or reads as plain text.
+
 ### Changed
 
-- **Answers read as plain text** — the model's answer no longer sits in a
-  framed bubble; only the user's messages do.
 - **The no-tool-use guard only holds an answer that reports work** — an
   answer without a tool call is held for a second round (and marked "no tool
   use") only when it says it checked, found, changed or started something. A
