@@ -98,6 +98,9 @@ fn content_for(m: &ChatMessage) -> serde_json::Value {
 fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut out = Vec::new();
+    if let Some(note) = super::picture_order_note(atts) {
+        out.push(json!({ "text": note }));
+    }
     for a in atts {
         let Some(data) = a.data.as_deref() else {
             continue;

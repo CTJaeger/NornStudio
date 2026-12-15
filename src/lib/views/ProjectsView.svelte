@@ -548,6 +548,10 @@ function commitRename(): void {
 	.session.active {
 		background: color-mix(in srgb, var(--accent) 14%, transparent);
 	}
+	/* A session sits under its project: a step in from the heading. */
+	.session .label {
+		padding-left: 20px;
+	}
 	.label {
 		flex: 1;
 		min-width: 0;

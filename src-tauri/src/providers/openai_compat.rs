@@ -26,6 +26,9 @@ struct PendingToolCall {
 fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut out = Vec::new();
+    if let Some(note) = super::picture_order_note(atts) {
+        out.push(json!({ "type": "text", "text": note }));
+    }
     for a in atts {
         let Some(data) = a.data.as_deref() else {
             continue;

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An attached picture opens large** — a click on its tile in the chat or
+  the composer shows it over the window; a click or Escape closes it.
+- **Reading view in the chat** — a setting under General: a narrower column
+  in the middle, slightly larger text and more air between paragraphs and
+  list items.
+
+### Changed
+
+- **Sessions sit a step in from their project** in the session list.
+
+### Fixed
+
+- **The chat can be scrolled while the model writes** — a fast stream pulled
+  the list back to the bottom before a scroll got anywhere. Scrolling up by
+  wheel, keys or scrollbar now releases it at once; the very bottom (or
+  "jump to latest") pins it again.
+- **Several attached pictures are told apart** — the model gets their order
+  and names and refers to them by number instead of "top" and "bottom".
+
 ## [0.36.3] - 2026-12-14
 
 ### Fixed
