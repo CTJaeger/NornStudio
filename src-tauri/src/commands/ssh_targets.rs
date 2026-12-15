@@ -2,8 +2,6 @@
 //! only. Without it a model guesses addresses, names key files (which the
 //! command guard blocks) or asks the user to load keys by hand.
 
-use std::path::Path;
-
 /// More names than this say nothing useful to a model.
 const MAX_NAMES: usize = 30;
 
@@ -115,11 +113,13 @@ pub fn note(names: &[String], keys: &[String]) -> Option<String> {
     Some(text)
 }
 
+/// The program's bare name. Both separators count on every system: a Windows
+/// path is no path to `Path` on Linux.
 fn program(argv: &[String]) -> String {
     let first = argv.first().map(String::as_str).unwrap_or_default();
-    let name = Path::new(first)
-        .file_name()
-        .and_then(|n| n.to_str())
+    let name = first
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or(first)
         .to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_string()
