@@ -338,6 +338,11 @@ export type ChatEvent =
 			always: boolean;
 			/** "Always" covers the whole folder instead of this one command. */
 			for_folder: boolean;
+			/** "Always" covers more than this line: read/send (a computer of the
+			    own network), ssh, desktop (that computer) or powershell. */
+			grant_kind: string | null;
+			/** The computer it covers; empty for a program. */
+			grant_target: string | null;
 			/** Writes: what would change in the file. */
 			diff: FileDiff | null;
 			/** Writes: the file can run code or steer the project, so it asks
@@ -565,9 +570,11 @@ export function fileBackupRestore(path: string, atMs: number): Promise<void> {
  *  both, so only the decision travels back. */
 export function chatToolDecision(
 	id: string,
-	decision: 'allow' | 'always' | 'deny'
+	decision: 'allow' | 'always' | 'deny',
+	/** With a denial: what the user tells the model about it. */
+	reason = ''
 ): Promise<void> {
-	return invoke<void>('chat_tool_decision', { id, decision });
+	return invoke<void>('chat_tool_decision', { id, decision, reason: reason.trim() || null });
 }
 
 /** Answers a parked ask_user question: the chosen option's text or the

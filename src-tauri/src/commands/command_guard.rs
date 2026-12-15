@@ -847,6 +847,262 @@ fn argument_stays(arg: &str, base: &Path, root: &Path) -> bool {
 
 /// Deletes, publishes, installs, reaches the network or runs free code: the
 /// same words can do something else next time, so "always" is not offered.
+/// The computer a request of `curl` goes to, when it is this one or one of
+/// its own network, and whether the request sends something there. `curl`
+/// by its bare name, one address written as numbers, and no flag that saves,
+/// follows elsewhere or reads a file. The user may allow reading from that
+/// computer, or sending to it, for the conversation; anything else of curl
+/// asks every time.
+pub fn own_network_request(argv: &[String]) -> Option<(String, bool)> {
+    let (program, args) = argv.split_first()?;
+    if !matches!(program.as_str(), "curl" | "curl.exe") {
+        return None;
+    }
+    let mut host = None;
+    let mut sends = false;
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-s" | "-S" | "-sS" | "-Ss" | "-f" | "-i" | "-I" | "-v" | "--silent"
+            | "--show-error" | "--fail" | "--include" | "--head" | "--verbose" => {}
+            "-m" | "--max-time" | "--connect-timeout" => {
+                let secs = words.next().unwrap_or_default();
+                if secs.is_empty() || !secs.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    return None;
+                }
+            }
+            // The answer thrown away: only the nowhere-file, nothing saved.
+            "-o" | "--output" => {
+                if !matches!(words.next()?, "NUL" | "nul" | "/dev/null") {
+                    return None;
+                }
+            }
+            // What curl prints about the request; `@` would read a file.
+            "-w" | "--write-out" => {
+                if words.next()?.starts_with('@') {
+                    return None;
+                }
+            }
+            // The name the request gives itself goes to that computer only.
+            "-A" | "--user-agent" => {
+                words.next()?;
+            }
+            // What is sent stands in the line itself: `@` would read a file.
+            "-H" | "--header" | "-d" | "--data" | "--data-raw" | "--json" => {
+                if words.next()?.starts_with('@') {
+                    return None;
+                }
+                sends = true;
+            }
+            "-X" | "--request" => {
+                if !matches!(
+                    words.next()?,
+                    "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
+                ) {
+                    return None;
+                }
+                sends = true;
+            }
+            // A second address: not one request any more.
+            url if !url.starts_with('-') && host.is_none() => host = Some(own_network_url(url)?),
+            _ => return None,
+        }
+    }
+    host.map(|host| (host, sends))
+}
+
+/// What "always" may cover for a command that asks: more than its exact
+/// line, for the rest of the conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WideGrant {
+    /// Reading from a computer of the own network (`curl`).
+    Read(String),
+    /// Sending to it; covers reading from it too.
+    Send(String),
+    /// Any `ssh` to this destination.
+    Ssh(String),
+    /// Any PowerShell command.
+    PowerShell,
+    /// Remote Desktop to this computer.
+    Desktop(String),
+}
+
+impl WideGrant {
+    /// What the conversation remembers.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Read(host) => format!("own-network:{host}"),
+            Self::Send(host) => format!("own-network-send:{host}"),
+            Self::Ssh(dest) => format!("ssh:{dest}"),
+            Self::PowerShell => "program:powershell".to_string(),
+            Self::Desktop(host) => format!("desktop:{host}"),
+        }
+    }
+
+    /// The remembered grants that let it run: its own, and a wider one.
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys = vec![self.key()];
+        if let Self::Read(host) = self {
+            keys.push(Self::Send(host.clone()).key());
+        }
+        keys
+    }
+
+    /// For the card's button.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Read(_) => "read",
+            Self::Send(_) => "send",
+            Self::Ssh(_) => "ssh",
+            Self::PowerShell => "powershell",
+            Self::Desktop(_) => "desktop",
+        }
+    }
+
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Read(host) | Self::Send(host) | Self::Ssh(host) | Self::Desktop(host) => host,
+            Self::PowerShell => "",
+        }
+    }
+}
+
+/// The wider grant a command allows, if any. The program by its bare name
+/// only: a path may name a program the model put there.
+pub fn wide_grant(argv: &[String]) -> Option<WideGrant> {
+    let (program, args) = argv.split_first()?;
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    match stem(program).as_str() {
+        "curl" => own_network_request(argv).map(|(host, sends)| {
+            if sends {
+                WideGrant::Send(host)
+            } else {
+                WideGrant::Read(host)
+            }
+        }),
+        "ssh" => ssh_destination(args).map(WideGrant::Ssh),
+        "powershell" | "pwsh" => Some(WideGrant::PowerShell),
+        "mstsc" => desktop_host(args).map(WideGrant::Desktop),
+        _ => None,
+    }
+}
+
+/// Where an `ssh` line goes, when it only logs in and runs a command there:
+/// no forwarding, no jump host, no other config, and of the
+/// `-o` options only the harmless ones (ProxyCommand would run here).
+fn ssh_destination(args: &[String]) -> Option<String> {
+    let mut user = None;
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-4" | "-6" | "-C" | "-n" | "-q" | "-t" | "-tt" | "-T" | "-v" | "-x" => {}
+            "-p" => {
+                let port = words.next()?;
+                if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+            }
+            "-l" => user = Some(plain_name(words.next()?)?),
+            // The key file it logs in with; the guard has let it through.
+            "-i" => {
+                words.next()?;
+            }
+            "-o" => {
+                let (name, value) = words.next()?.split_once('=')?;
+                let harmless = match name.to_ascii_lowercase().as_str() {
+                    "batchmode" => matches!(value, "yes" | "no"),
+                    // A first visit; a changed host key is still refused.
+                    "stricthostkeychecking" => matches!(value, "yes" | "accept-new"),
+                    "connecttimeout" => {
+                        !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
+                    }
+                    _ => false,
+                };
+                if !harmless {
+                    return None;
+                }
+            }
+            dest if !dest.starts_with('-') => {
+                let (user, host) = match dest.split_once('@') {
+                    Some((name, host)) => (Some(plain_name(name)?), host),
+                    None => (user, dest),
+                };
+                let host = plain_name(host)?.to_lowercase();
+                return Some(match user {
+                    Some(user) => format!("{user}@{host}"),
+                    None => host,
+                });
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The computer a Remote Desktop line opens (`/v:host[:port]`), with only
+/// flags that shape the window.
+fn desktop_host(args: &[String]) -> Option<String> {
+    let mut host = None;
+    for word in args {
+        let lower = word.to_ascii_lowercase();
+        let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+        if let Some(value) = lower.strip_prefix("/v:") {
+            let name = match value.rsplit_once(':') {
+                Some((name, port)) if number(port) => name,
+                _ => value,
+            };
+            if host.is_some() {
+                return None;
+            }
+            host = Some(plain_name(name)?);
+        } else if !(matches!(
+            lower.as_str(),
+            "/f" | "/admin" | "/multimon" | "/span" | "/public" | "/prompt"
+        ) || lower
+            .strip_prefix("/w:")
+            .or_else(|| lower.strip_prefix("/h:"))
+            .is_some_and(number))
+        {
+            return None;
+        }
+    }
+    host
+}
+
+fn plain_name(text: &str) -> Option<String> {
+    (!text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    .then(|| text.to_string())
+}
+
+fn own_network_url(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    if !url.chars().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // No name and password, and no bracketed address.
+    if authority.contains(['@', '[', '\\']) {
+        return None;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        Some(_) => return None,
+        None => authority,
+    };
+    let own = host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_private());
+    own.then(|| host.to_string())
+}
+
 fn asks_every_time(argv: &[String]) -> bool {
     let name = argv.first().map(|p| stem(p)).unwrap_or_default();
     let sub = argv.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
@@ -888,6 +1144,7 @@ fn asks_every_time(argv: &[String]) -> bool {
             "run" | "install" | "add" | "publish" | "login" | "clean" | "uninstall"
         ),
         "go" => matches!(sub, "run" | "install" | "get" | "generate" | "clean"),
+        "curl" => own_network_request(argv).is_none(),
         _ => matches!(
             name.as_str(),
             "rm" | "del"
@@ -1108,6 +1365,182 @@ mod tests {
         ] {
             assert_eq!(check(words), Verdict::AskEveryTime, "{words:?}");
         }
+    }
+
+    #[test]
+    fn a_plain_read_from_the_own_network_may_be_remembered() {
+        for words in [
+            &["curl", "-sS", "-m", "10", "http://10.0.0.5:8080/v1/models"][..],
+            &["curl", "http://localhost:3000/health"],
+            &["curl", "-s", "-I", "http://127.0.0.1/"],
+            &["curl", "--max-time", "2.5", "https://10.0.0.7/x?y=1"],
+            &["curl", "http://172.16.4.4"],
+            &["curl", "-sS", "http://10.0.0.5/", "-A", "norn-studio/1.0"],
+            &[
+                "curl",
+                "--user-agent",
+                "Mozilla/5.0 (X11)",
+                "http://10.0.0.5/",
+            ],
+        ] {
+            assert_eq!(check(words), Verdict::Ask, "{words:?}");
+        }
+        for words in [
+            &["curl", "http://10.0.0.5/", "-o", "out.txt"][..],
+            &["curl", "-d", "@secret.txt", "http://10.0.0.5/"],
+            &["curl", "--data-binary", "x", "http://10.0.0.5/"],
+            &["curl", "-F", "f=@a.txt", "http://10.0.0.5/"],
+            &["curl", "-T", "a.txt", "http://10.0.0.5/"],
+            &["curl", "-X", "CONNECT", "http://10.0.0.5/"],
+            &["curl", "-H", "@headers.txt", "http://10.0.0.5/"],
+            &["curl", "-L", "http://10.0.0.5/"],
+            &["curl", "-K", "cfg", "http://10.0.0.5/"],
+            &["curl", "http://10.0.0.5/", "http://10.0.0.6/"],
+            &["curl", "http://10.0.0.5/", "https://example.com"],
+            &["curl", "http://10.0.0.5@example.com/"],
+            &["curl", "http://user:pw@10.0.0.5/"],
+            &["curl", "http://10.0.0.5.example.com/"],
+            &["curl", "http://169.254.169.254/latest"],
+            &["curl", "http://8.8.8.8/"],
+            &["curl", "http://nas.local/"],
+            &["curl", "ftp://10.0.0.5/"],
+            &["curl", "file:///etc/passwd"],
+            &["curl", "http://10.0.0.5:x/"],
+            &["curl", "-m", "http://10.0.0.5/"],
+            &["curl", "http://10.0.0.5/", "-A"],
+            &["curl"],
+            &["./curl", "http://10.0.0.5/"],
+            &["C:\\tools\\curl.exe", "http://10.0.0.5/"],
+        ] {
+            assert_eq!(check(words), Verdict::AskEveryTime, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn ssh_powershell_and_remote_desktop_may_be_allowed_for_the_conversation() {
+        let grant =
+            |words: &[&str]| wide_grant(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let ssh = |dest: &str| Some(WideGrant::Ssh(dest.to_string()));
+        assert_eq!(
+            grant(&["ssh", "user@10.0.0.5", "uptime"]),
+            ssh("user@10.0.0.5")
+        );
+        assert_eq!(
+            grant(&["ssh", "-p", "2222", "-l", "pi", "NAS.local", "df", "-h"]),
+            ssh("pi@nas.local")
+        );
+        assert_eq!(
+            grant(&["ssh", "-o", "ConnectTimeout=5", "host1"]),
+            ssh("host1")
+        );
+        assert_eq!(
+            grant(&["ssh", "-i", "key", "pi@host1", "uptime"]),
+            ssh("pi@host1")
+        );
+        assert_eq!(
+            grant(&["ssh", "-o", "StrictHostKeyChecking=accept-new", "host1"]),
+            ssh("host1")
+        );
+        assert_eq!(
+            grant(&["ssh", "-o", "StrictHostKeyChecking=no", "host1"]),
+            None
+        );
+        assert_eq!(
+            grant(&[
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-i",
+                "C:\\Users\\x\\.ssh\\id_box",
+                "someone@10.0.0.5",
+                "echo ok"
+            ]),
+            ssh("someone@10.0.0.5")
+        );
+        assert_eq!(
+            grant(&["powershell", "-NoProfile", "-Command", "Get-Date"]),
+            Some(WideGrant::PowerShell)
+        );
+        assert_eq!(grant(&["pwsh", "-c", "dir"]), Some(WideGrant::PowerShell));
+        assert_eq!(
+            grant(&["mstsc", "/v:10.0.0.5:3390", "/f"]),
+            Some(WideGrant::Desktop("10.0.0.5".to_string()))
+        );
+        for words in [
+            &["ssh", "-o", "ProxyCommand=calc", "host1"][..],
+            &["ssh", "-L", "8080:x:80", "host1"],
+            &["ssh", "-J", "jump", "host1"],
+            &["ssh", "-F", "cfg", "host1"],
+            &["ssh", "-p", "x", "host1"],
+            &["ssh", "bad;name"],
+            &["ssh"],
+            &["C:\\tools\\ssh.exe", "host1"],
+            &["./powershell", "x"],
+            &["mstsc", "conn.rdp"],
+            &["mstsc", "/v:a", "/v:b"],
+            &["mstsc"],
+            &["cmd", "/c", "ssh", "host1"],
+        ] {
+            assert_eq!(grant(words), None, "{words:?}");
+        }
+        assert_eq!(
+            WideGrant::Read("h".to_string()).keys(),
+            ["own-network:h", "own-network-send:h"]
+        );
+    }
+
+    #[test]
+    fn the_own_network_request_names_its_computer_and_what_it_does() {
+        let asked = |words: &[&str]| {
+            own_network_request(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+        };
+        let reads = |host: &str| Some((host.to_string(), false));
+        let sends = |host: &str| Some((host.to_string(), true));
+        assert_eq!(
+            asked(&["curl", "-sS", "http://10.0.0.5:8080/v1/models"]),
+            reads("10.0.0.5")
+        );
+        assert_eq!(asked(&["curl", "http://localhost/"]), reads("localhost"));
+        assert_eq!(
+            asked(&[
+                "curl",
+                "-sS",
+                "http://10.0.0.5:8080/v1/chat/completions",
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                "{\"a\":1}"
+            ]),
+            sends("10.0.0.5")
+        );
+        assert_eq!(
+            asked(&["curl", "-X", "DELETE", "http://10.0.0.7/item/3"]),
+            sends("10.0.0.7")
+        );
+        // Only the status: the answer thrown away, the code printed.
+        assert_eq!(
+            asked(&[
+                "curl",
+                "-s",
+                "-o",
+                "NUL",
+                "-w",
+                "%{http_code}",
+                "http://10.0.0.5:8080/"
+            ]),
+            reads("10.0.0.5")
+        );
+        assert_eq!(
+            asked(&["curl", "-o", "page.html", "http://10.0.0.5/"]),
+            None
+        );
+        assert_eq!(
+            asked(&["curl", "-w", "@format.txt", "http://10.0.0.5/"]),
+            None
+        );
+        assert_eq!(asked(&["curl", "https://example.com"]), None);
+        assert_eq!(asked(&["curl", "-d", "a=b", "https://example.com"]), None);
+        assert_eq!(asked(&["wget", "http://10.0.0.5/"]), None);
     }
 
     #[test]

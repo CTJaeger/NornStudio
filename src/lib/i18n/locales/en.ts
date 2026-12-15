@@ -428,6 +428,12 @@ export default {
 	'chat.writeAccess': 'Write without asking',
 	'chat.writeAccessHint':
 		'The model may write files in {dir} without asking. Scripts, build files and git internals still ask.',
+	'chat.approvalAlwaysRead': 'Always allow reading from {host}',
+	'chat.approvalAlwaysSend': 'Always allow sending to {host}',
+	'chat.approvalAlwaysSsh': 'Always allow SSH to {host}',
+	'chat.approvalAlwaysPowershell': 'Always allow PowerShell',
+	'chat.approvalAlwaysDesktop': 'Always allow Remote Desktop to {host}',
+	'chat.approvalWhy': 'Why, or what to do instead (optional)',
 	'chat.approvalDeny': 'Deny',
 	'journal.title': 'Journal',
 	'journal.search': 'Search…',

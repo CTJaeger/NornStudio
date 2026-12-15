@@ -14,6 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write), so commands and other tools can work on it. Until now an
   attachment was only something the model could look at.
 
+### Changed
+
+- **The approval card shows the command as one line**, as it would be typed,
+  instead of one quoted word per row.
+- **A denial can say why** — a line next to Deny goes to the model with the
+  refusal, so it can take another way.
+- **Requests to a computer of the own network may be remembered** — `curl`
+  to localhost or a private address written as numbers, with no flag that
+  saves, follows elsewhere or reads a file (throwing the answer away with
+  `-o NUL` and printing the status with `-w` are fine), offers "Always allow reading
+  from <address>", and for a request that sends something "Always allow
+  sending to <address>". It holds for that computer for the rest of the
+  conversation. Every other `curl` still asks each time.
+- **SSH, PowerShell and Remote Desktop may be allowed for a conversation** —
+  their card offers "Always allow SSH to <destination>", "Always allow
+  PowerShell" and "Always allow Remote Desktop to <computer>". Without that
+  they still ask each time; an `ssh` line with forwarding, a jump host, a
+  config or a ProxyCommand never gets the button.
+
 ### Fixed
 
 - **A conversation no longer breaks on llama.cpp's media marker** — once the
