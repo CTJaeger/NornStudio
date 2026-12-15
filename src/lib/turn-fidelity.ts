@@ -36,15 +36,17 @@ export function turnEstimate(
 	return estBase + Math.max(0, streamed - est0);
 }
 
-/** Whether a finished turn gets the no-tool-use flag: the model called
- *  nothing while tools WERE available. `toolActivity` is the number of tool
- *  entries the frontend observed for the turn — an independent cross-check
- *  that the backend's round count and the event stream agree before the
- *  bubble is marked. */
+/** Whether a finished turn gets the no-tool-use flag: its answer reported
+ *  work (`held`, the backend's guard) while the model called nothing though
+ *  tools WERE available. A plain reply is never flagged. `toolActivity` is
+ *  the number of tool entries the frontend observed for the turn — an
+ *  independent cross-check that the backend's round count and the event
+ *  stream agree before the answer is marked. */
 export function noToolsFlag(
 	toolRounds: number | null | undefined,
 	toolsEnabled: boolean | null | undefined,
-	toolActivity: number
+	toolActivity: number,
+	held: boolean | null | undefined
 ): boolean {
-	return toolActivity === 0 && toolsEnabled === true && toolRounds === 0;
+	return held === true && toolActivity === 0 && toolsEnabled === true && toolRounds === 0;
 }

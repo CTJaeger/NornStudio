@@ -65,6 +65,63 @@ const MAX_END_NUDGES: u32 = 2;
 /// one nudge to do the real thing or state plainly that it used no tools.
 /// Bounded at 1: a genuine Q&A turn must not pay for a retry loop.
 const MAX_ZERO_ROUND_NUDGES: u32 = 1;
+/// Words with which an answer reports work done or under way. Only such an
+/// answer without a single tool call is held by the fabrication guard: a
+/// plain reply ("thanks", a question answered from knowledge) ends as it is,
+/// without a second round and without a "no tools" statement.
+const WORK_CLAIMS: &[&str] = &[
+    "let me ",
+    "i'll check",
+    "i will check",
+    "i checked",
+    "i've checked",
+    "i have checked",
+    "i found",
+    "found it",
+    "i fixed",
+    "i've fixed",
+    "i changed",
+    "i've changed",
+    "i ran ",
+    "i started",
+    "i created",
+    "i updated",
+    "i installed",
+    "i deleted",
+    "i tested",
+    "i verified",
+    "i looked",
+    "verified",
+    "is fixed",
+    "has been fixed",
+    "now running",
+    "ich prüfe",
+    "ich schaue",
+    "ich sehe nach",
+    "ich teste",
+    "ich starte",
+    "gefunden",
+    "geprüft",
+    "geändert",
+    "behoben",
+    "gestartet",
+    "erstellt",
+    "angelegt",
+    "aktualisiert",
+    "installiert",
+    "gelöscht",
+    "getestet",
+    "ausgeführt",
+    "nachgesehen",
+    "überprüft",
+];
+
+/// Whether an answer reports work (see WORK_CLAIMS).
+fn claims_work(answer: &str) -> bool {
+    let text = answer.to_lowercase();
+    WORK_CLAIMS.iter().any(|claim| text.contains(claim))
+}
+
 /// Identical consecutive tool rounds that mean "stuck": a degraded model
 /// repeats the same action instead of progressing (user report 2026-12-11 —
 /// an endless loop of the same command). Counts repeats after the first
@@ -1094,13 +1151,23 @@ pub fn start_turn(
                     // the frontend must not take its growth reference from it.
                     anchored: anchor.is_some(),
                 });
+                // The round's answer text, for the fabrication guard below.
+                let answer = Mutex::new(String::new());
+                let collect = |event: ChatEvent| {
+                    if let ChatEvent::Delta { text } = &event
+                        && let Ok(mut all) = answer.lock()
+                    {
+                        all.push_str(text);
+                    }
+                    emit(event);
+                };
                 let outcome = match providers::stream_chat(
                     &config,
                     api_key.as_deref(),
                     &history,
                     system.as_deref(),
                     specs.as_deref(),
-                    &emit,
+                    &collect,
                 )
                 .await
                 {
@@ -1222,7 +1289,11 @@ pub fn start_turn(
                         });
                         rounds += 1;
                         continue;
-                    } else if rounds == 0 && tools_enabled && zero_round_nudges < MAX_ZERO_ROUND_NUDGES {
+                    } else if rounds == 0
+                        && tools_enabled
+                        && zero_round_nudges < MAX_ZERO_ROUND_NUDGES
+                        && claims_work(&answer.lock().map(|a| a.clone()).unwrap_or_default())
+                    {
                         // Fabrication guard (user report 2026-12-13): a turn
                         // that never called a tool while tools ARE available
                         // ends in plain text — often a hallucinated narration
@@ -1663,6 +1734,7 @@ pub fn start_turn(
                 usage,
                 tool_rounds: rounds,
                 tools_enabled,
+                held_without_tools: zero_round_nudges > 0,
             });
             Ok(())
         }
@@ -2511,7 +2583,8 @@ async fn write_file_approved(
 mod tests {
     use super::{
         IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate,
-        attached_image, cap_system_section, estimate_history_tokens, image_extensions, take_slot,
+        attached_image, cap_system_section, claims_work, estimate_history_tokens,
+        image_extensions, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2592,6 +2665,20 @@ mod tests {
         assert_eq!(image_extensions("image/png"), ["png"]);
         assert_eq!(image_extensions("image/jpeg"), ["jpg", "jpeg"]);
         assert!(image_extensions("image/svg+xml").is_empty());
+    }
+
+    #[test]
+    fn only_an_answer_that_reports_work_is_held_without_tools() {
+        assert!(claims_work("Let me inspect the file. Found it: line 3."));
+        assert!(claims_work(
+            "Ich habe die Datei geprüft und den Fehler behoben."
+        ));
+        assert!(!claims_work(
+            "Freut mich! Sag Bescheid, wenn du noch etwas brauchst."
+        ));
+        assert!(!claims_work(
+            "Rust's borrow checker enforces one writer or many readers."
+        ));
     }
 
     /// Phase 3b: attachments ride the wire, so they ride the estimate —

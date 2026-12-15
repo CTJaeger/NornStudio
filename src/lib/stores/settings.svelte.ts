@@ -44,6 +44,8 @@ interface PersistedSettings {
 	answerSymbols: boolean;
 	/** The chat as a narrower reading column with more air. */
 	chatReading: boolean;
+	/** The settled final report sits in a frame; off = plain text. */
+	answerFrame: boolean;
 	/** The fixed work base (0.33.0): new projects are created as
 	 *  `<workBase>/<name>`. '' = not set; absolute paths only. */
 	workBase: string;
@@ -71,6 +73,7 @@ function fallbackSettings(): PersistedSettings {
 		chatTextSize: 'normal',
 		answerSymbols: true,
 		chatReading: false,
+		answerFrame: true,
 		workBase: '',
 		modules: {},
 		moduleConfig: {}
@@ -140,6 +143,8 @@ function load(): PersistedSettings {
 			answerSymbols:
 				typeof p.answerSymbols === 'boolean' ? p.answerSymbols : fallback.answerSymbols,
 			chatReading: typeof p.chatReading === 'boolean' ? p.chatReading : fallback.chatReading,
+			answerFrame:
+				typeof p.answerFrame === 'boolean' ? p.answerFrame : fallback.answerFrame,
 			workBase:
 				typeof p.workBase === 'string' && (p.workBase === '' || isAbsolutePath(p.workBase))
 					? p.workBase
@@ -177,6 +182,7 @@ class SettingsStore {
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	answerSymbols = $state<PersistedSettings['answerSymbols']>(persisted.answerSymbols);
 	chatReading = $state<PersistedSettings['chatReading']>(persisted.chatReading);
+	answerFrame = $state<PersistedSettings['answerFrame']>(persisted.answerFrame);
 	workBase = $state<string>(persisted.workBase);
 	/** Save indicator for the settings header: 'saving' while a debounced
 	 *  write is queued, 'saved' once it has landed, 'failed' when the write
@@ -283,6 +289,7 @@ class SettingsStore {
 			chatTextSize: this.chatTextSize,
 			answerSymbols: this.answerSymbols,
 			chatReading: this.chatReading,
+			answerFrame: this.answerFrame,
 			workBase: this.workBase,
 			modules: this.modules,
 			moduleConfig: this.moduleConfig
@@ -342,6 +349,11 @@ class SettingsStore {
 
 	setChatReading(on: boolean): void {
 		this.chatReading = on;
+		this.persist();
+	}
+
+	setAnswerFrame(on: boolean): void {
+		this.answerFrame = on;
 		this.persist();
 	}
 

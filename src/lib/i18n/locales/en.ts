@@ -702,6 +702,8 @@ export default {
 	'settings.chatReading': 'Reading view in the chat',
 	'settings.chatReadingHint': 'A narrower column in the middle, slightly larger text and more air between paragraphs and list items.',
 	'chat.closeImage': 'Close picture',
+	'settings.answerFrame': 'Answer in a frame',
+	'settings.answerFrameHint': 'The finished answer sits in a frame. Off: plain text.',
 	'settings.chatTextSizeHint': 'Scales the chat\'s messages, headings and code proportionally. Applies immediately.',
 	'settings.webTools': 'Web tools',
 	'settings.webToolsHint': 'Let models search the web and fetch pages. Turning this off removes web search/fetch from every conversation; a conversation toggle can only narrow further.',

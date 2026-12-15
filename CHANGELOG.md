@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Reading view in the chat** — a setting under General: a narrower column
   in the middle, slightly larger text and more air between paragraphs and
   list items.
+- **Answer in a frame, as a setting** — Settings > General decides whether the
+  finished answer sits in its frame (default) or reads as plain text.
 
 ### Changed
 
@@ -59,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A blocked ssh command says what works** — the model is told how a key
   file may be named and that a host that is set up needs none.
 - **Sessions sit a step in from their project** in the session list.
+- **The no-tool-use guard only holds an answer that reports work** — an
+  answer without a tool call is held for a second round (and marked "no tool
+  use") only when it says it checked, found, changed or started something. A
+  plain reply ends as it is, without a second round and without a "no tools
+  used" statement.
 
 ### Fixed
 

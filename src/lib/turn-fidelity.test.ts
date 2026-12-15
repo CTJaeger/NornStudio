@@ -47,17 +47,20 @@ test('turnEstimate never dips below the calibrated base at turn end', () => {
 	assert.equal(turnEstimate(35454, null, undefined, 0), 35454);
 });
 
-test('noToolsFlag marks only zero-round turns with tools available', () => {
-	assert.equal(noToolsFlag(0, true, 0), true);
+test('noToolsFlag marks only zero-round turns that reported work with tools available', () => {
+	assert.equal(noToolsFlag(0, true, 0, true), true);
+	// A plain reply (the guard did not hold): never flagged.
+	assert.equal(noToolsFlag(0, true, 0, false), false);
+	assert.equal(noToolsFlag(0, true, 0, undefined), false);
 	// Tools ran: never flagged.
-	assert.equal(noToolsFlag(3, true, 2), false);
+	assert.equal(noToolsFlag(3, true, 2, true), false);
 	// No tool surface this turn (workspace closed, tools off): the model
 	// could not act — not a fabrication.
-	assert.equal(noToolsFlag(0, false, 0), false);
-	assert.equal(noToolsFlag(0, null, 0), false);
+	assert.equal(noToolsFlag(0, false, 0, true), false);
+	assert.equal(noToolsFlag(0, null, 0, true), false);
 	// Cross-check guard: the backend says 0 rounds but the event stream saw
-	// tool activity — trust neither, leave the bubble clean.
-	assert.equal(noToolsFlag(0, true, 2), false);
+	// tool activity — trust neither, leave the answer clean.
+	assert.equal(noToolsFlag(0, true, 2, true), false);
 	// Unknown payload (older backend): no flag rather than a wrong one.
-	assert.equal(noToolsFlag(undefined, true, 0), false);
+	assert.equal(noToolsFlag(undefined, true, 0, true), false);
 });

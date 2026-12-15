@@ -705,6 +705,8 @@ export default {
 	'settings.chatReading': 'Lese-Ansicht im Chat',
 	'settings.chatReadingHint': 'Schmalere Spalte in der Mitte, etwas größere Schrift und mehr Abstand zwischen Absätzen und Listenpunkten.',
 	'chat.closeImage': 'Bild schließen',
+	'settings.answerFrame': 'Antwort im Rahmen',
+	'settings.answerFrameHint': 'Die fertige Antwort steht in einem Rahmen. Aus: als schlichter Text.',
 	'settings.chatTextSizeHint': 'Skaliert Chat-Nachrichten, Überschriften und Code im selben Verhältnis. Gilt sofort.',
 	'settings.webTools': 'Web-Werkzeuge',
 	'settings.webToolsHint': 'Modellen erlauben, im Web zu suchen und Seiten abzurufen. Das Ausschalten entfernt Websuche/Abruf aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',

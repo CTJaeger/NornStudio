@@ -1265,7 +1265,7 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
-<div class="chat">
+<div class="chat" class:unframed={!settings.answerFrame}>
 	<header class="bar" class:floating={pickedLeft}>
 		<!-- History switcher: only once there is something to switch between
 		     (a lone/absent conversation made this look like a broken, empty
@@ -2501,6 +2501,14 @@ function newChat(): void {
 		border: 1px solid var(--border);
 		border-radius: 16px;
 		padding: 12px 16px;
+	}
+	/* Settings > General > "Answer in a frame" off: the report reads as
+	   plain text like the narration around it. */
+	.chat.unframed .msg.assistant .body {
+		background: none;
+		border: none;
+		border-radius: 0;
+		padding: 0;
 	}
 	/* The Strato pilcrow in front of headings without the model's own
 	   emoji; the span is inserted by the markdown renderer. Masked so the
