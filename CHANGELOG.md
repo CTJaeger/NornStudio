@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the user attached into the project (`save_attachment`, asks like a
   write), so commands and other tools can work on it. Until now an
   attachment was only something the model could look at.
+- **Symbols in answers can be turned off** — a setting under General. On (as
+  before), the model puts an emoji in front of each heading; off, it writes
+  without emojis and headings carry the studio's own mark.
 
 ### Changed
 

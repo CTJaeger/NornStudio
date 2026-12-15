@@ -700,6 +700,8 @@ export default {
 	'settings.chatTextSize.normal': 'Normal',
 	'settings.chatTextSize.large': 'Groß',
 	'settings.chatTextSize.xl': 'Sehr groß',
+	'settings.answerSymbols': 'Symbole in Antworten',
+	'settings.answerSymbolsHint': 'Ein Emoji vor jeder Überschrift. Aus: Antworten ohne Emojis.',
 	'settings.chatTextSizeHint': 'Skaliert Chat-Nachrichten, Überschriften und Code im selben Verhältnis. Gilt sofort.',
 	'settings.webTools': 'Web-Werkzeuge',
 	'settings.webToolsHint': 'Modellen erlauben, im Web zu suchen und Seiten abzurufen. Das Ausschalten entfernt Websuche/Abruf aus jeder Unterhaltung; ein Chat-Schalter kann nur weiter einschränken.',
