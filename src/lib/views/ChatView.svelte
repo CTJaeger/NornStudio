@@ -135,9 +135,10 @@ function splitTranscript(msg: ChatMsg): { flat: TranscriptItem[]; tail: string |
 	if (!msg.segs?.length) return null;
 	const items = transcriptItems(msg.segs, msg.tools ?? []);
 	const last = items[items.length - 1];
-	return last?.kind === 'prose'
-		? { flat: items.slice(0, -1), tail: last.text }
-		: { flat: items, tail: null };
+	if (last?.kind !== 'prose') return { flat: items, tail: null };
+	// A last message that held nothing but the proposed reply is no report:
+	// without this it shows as an empty bubble.
+	return { flat: items.slice(0, -1), tail: last.text.trim() === '' ? null : last.text };
 }
 
 /** The question an ask_user call put to the user. */

@@ -6,6 +6,9 @@ const TAG = 'norn-reply';
 const CLOSED = new RegExp(`<${TAG}>([\\s\\S]*?)</${TAG}>`, 'g');
 const OPEN_END = new RegExp(`<${TAG}>[\\s\\S]*$`);
 const MAX_CHARS = 120;
+/** How far back from the end of the answer its question may stand: a short
+ *  list of choices may follow it. */
+const QUESTION_TAIL = 300;
 
 /** Text without the tag, also while only its first characters have arrived. */
 export function stripSuggestion(text: string): string {
@@ -23,5 +26,9 @@ export function findSuggestion(text: string): string | null {
 	const end = new RegExp(`<${TAG}>([^<]*)(?:</${TAG}>)?\\s*$`).exec(text);
 	const reply = end?.[1].replace(/\s+/g, ' ').trim() ?? '';
 	// A question is the model talking, not the user's answer to it.
-	return reply !== '' && reply.length <= MAX_CHARS && !reply.includes('?') ? reply : null;
+	if (reply === '' || reply.length > MAX_CHARS || /[?？]/.test(reply)) return null;
+	// Only an answer that asks has a reply to propose: after a report the
+	// line tends to hold the model's own next words, not the user's.
+	const asked = stripSuggestion(text).slice(-QUESTION_TAIL);
+	return /[?？]/.test(asked) ? reply : null;
 }

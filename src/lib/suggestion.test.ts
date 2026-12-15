@@ -21,9 +21,18 @@ test('other text stays as it is', () => {
 	}
 });
 
+test('an answer that asks nothing gets no proposal', () => {
+	const said = '<norn-reply>Ja, der Server läuft jetzt</norn-reply>';
+	assert.equal(findSuggestion(`Der Server ist erreichbar.\n\n${said}`), null);
+	assert.equal(findSuggestion(said), null);
+	assert.equal(findSuggestion(`Welche Variante?\n\n- A\n- B\n\n<norn-reply>A</norn-reply>`), 'A');
+	assert.equal(findSuggestion(`Passt das?${' Mehr Text.'.repeat(40)}\n<norn-reply>Ja</norn-reply>`), null);
+});
+
 test('a tag in the middle is no proposal, nor is an empty or long one', () => {
 	assert.equal(findSuggestion('<norn-reply>Ja</norn-reply> und weiter'), null);
 	assert.equal(findSuggestion('<norn-reply> </norn-reply>'), null);
-	assert.equal(findSuggestion('<norn-reply>Läuft. Passt das so?</norn-reply>'), null);
-	assert.equal(findSuggestion(`<norn-reply>${'x'.repeat(200)}</norn-reply>`), null);
+	assert.equal(findSuggestion('Gut? <norn-reply> </norn-reply>'), null);
+	assert.equal(findSuggestion('Gut? <norn-reply>Läuft. Passt das so?</norn-reply>'), null);
+	assert.equal(findSuggestion(`Gut? <norn-reply>${'x'.repeat(200)}</norn-reply>`), null);
 });
