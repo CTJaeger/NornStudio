@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from every field one types in. Fields keep their menu now.
 - **Marked text can be copied with a right-click** — a menu of the app's
   own with "Copy", anywhere in the window.
+- **A turn waits for a free model slot** — when every slot of a provider was
+  in use, a new turn failed with "provider busy". It now waits its turn and
+  starts as soon as a slot is free; Stop ends the wait.
+- **A reload no longer leaves a turn behind** — a turn still running when
+  the window reloaded kept its model slot with nobody to answer it. The
+  freshly loaded window stops such turns.
 
 ## [0.36.3] - 2026-12-14
 

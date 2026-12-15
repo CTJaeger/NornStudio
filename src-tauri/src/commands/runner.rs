@@ -334,6 +334,20 @@ fn argv_key(argv: &[String]) -> String {
 /// `chat_cancel` aborts the task, the future is dropped at its current await
 /// point and any code after the stream would never run (that leaked a slot
 /// per cancel until restart).
+/// How often a waiting turn looks for a free slot.
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Takes one of the provider's slots when our share (`cap`) has one free.
+fn take_slot(inflight: &Mutex<HashMap<String, u32>>, provider_id: &str, cap: Option<u32>) -> bool {
+    let mut map = inflight.lock().unwrap_or_else(|e| e.into_inner());
+    let used = map.entry(provider_id.to_string()).or_insert(0);
+    if cap.is_some_and(|cap| *used >= cap) {
+        return false;
+    }
+    *used += 1;
+    true
+}
+
 struct SlotGuard {
     inflight: Arc<Mutex<HashMap<String, u32>>>,
     provider_id: String,
@@ -490,23 +504,10 @@ pub fn start_turn(
     let allowed = state.allowed.clone();
     let approval_ids = state.approval_ids.clone();
 
-    // Governor: reject (with a clear message) when we already use our share.
+    // Governor: a turn beyond our share waits for a free slot inside its
+    // task (see take_slot) — it used to fail with "provider busy", which
+    // with one slot broke every second conversation.
     let cap = governor_cap(config.slots_total);
-    {
-        let mut map = inflight
-            .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
-        let used = map.get(&config.id).copied().unwrap_or(0);
-        if let Some(cap) = cap
-            && used >= cap
-        {
-            return Err(format!(
-                "provider busy: {used}/{} slots in use, governor cap {cap} (75% of configured slots)",
-                config.slots_total.unwrap_or(0)
-            ));
-        }
-        *map.entry(config.id.clone()).or_insert(0) += 1;
-    }
 
     let provider_id = config.id.clone();
     let emit_channel = format!("chat://{channel}");
@@ -543,6 +544,19 @@ pub fn start_turn(
         },
     );
     let handle = tokio::spawn(async move {
+        // Waits its turn; a Stop while waiting drops the future before a
+        // slot is taken, so there is nothing to give back.
+        let mut waiting = false;
+        while !take_slot(&inflight, &guard_provider, cap) {
+            if !waiting {
+                waiting = true;
+                log::info!("turn waits: every slot of the provider is in use");
+                agents.update(&app_for_task, &channel_for_approval, |t| {
+                    t.detail = "waiting for a free model slot".to_string();
+                });
+            }
+            tokio::time::sleep(SLOT_WAIT).await;
+        }
         // The guard releases the slot on every exit path, including abort:
         // a dropped future runs Drop, not the code after the await (blocker 1).
         let _slot = SlotGuard {
@@ -2254,8 +2268,8 @@ async fn write_file_approved(
 #[cfg(test)]
 mod tests {
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, anchored_estimate, cap_system_section,
-        estimate_history_tokens,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate,
+        cap_system_section, estimate_history_tokens, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2276,6 +2290,23 @@ mod tests {
             mime: mime.to_string(),
             data: data.map(|s| s.to_string()),
         }
+    }
+
+    /// A turn beyond the share does not get a slot until one is given back.
+    #[test]
+    fn a_slot_is_taken_only_while_the_share_has_one_free() {
+        let inflight = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        assert!(take_slot(&inflight, "p", Some(1)));
+        assert!(!take_slot(&inflight, "p", Some(1)));
+        // Another provider has its own share; no cap means no limit.
+        assert!(take_slot(&inflight, "q", Some(1)));
+        assert!(take_slot(&inflight, "free", None));
+        assert!(take_slot(&inflight, "free", None));
+        drop(SlotGuard {
+            inflight: inflight.clone(),
+            provider_id: "p".to_string(),
+        });
+        assert!(take_slot(&inflight, "p", Some(1)));
     }
 
     /// Phase 3b: attachments ride the wire, so they ride the estimate —
