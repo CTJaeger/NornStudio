@@ -261,6 +261,16 @@ fn anchored_estimate(estimate: u64, anchor: Option<(u64, u64)>) -> u64 {
     }
 }
 
+/// The estimate the mid-turn pause guard enforces: the anchored value,
+/// floored by the raw chars/4 estimate of the FULL payload. When the server
+/// truncates or under-counts the prompt, its reported input_tokens drops
+/// with the truncated payload and the anchored value alone would dip under
+/// the pause ratio while the payload still sent stays over budget (user
+/// report 2026-12-16).
+fn enforced_estimate(estimate: u64, anchor: Option<(u64, u64)>) -> u64 {
+    anchored_estimate(estimate, anchor).max(estimate)
+}
+
 /// The truncation marker rides WITH the head, so head + marker must fit the
 /// cap — the marker is charged against the same budget. The reserve covers
 /// the marker template plus the digit counts of the omitted/window numbers
@@ -962,6 +972,14 @@ pub fn start_turn(
             let mut repeat_streak = 0u32;
             let mut failing_rounds = 0u32;
             let mut last_round_malformed = false;
+            // Same call, same result, round after round: a SUCCESS streak that
+            // makes no progress (180 identical command_output polls of a
+            // finished build, user report 2026-12-16 — the failure-based
+            // triggers never see it). The previous round's per-call details
+            // tell a finished poll (static output) from a running one (growing
+            // output, legitimately repeated).
+            let mut no_progress_streak = 0u32;
+            let mut last_details: Vec<String> = Vec::new();
             let mut analyses = 0u32;
             loop {
                 // Mid-turn injections join here: a message typed while the
@@ -991,7 +1009,14 @@ pub fn start_turn(
                     // The anchored estimate once usage has been reported:
                     // dense content used to pause early (inflated guess) and
                     // sparse content late (under-estimate) — both wrong.
-                    let est = anchored_estimate(
+                    // The RAW estimate bounds it from below: when the server
+                    // truncates or under-counts the prompt, the reported
+                    // input_tokens drops with the truncated payload and the
+                    // anchored figure would dip under the pause ratio while
+                    // the payload still sent stays over budget (user report
+                    // 2026-12-16: a resumed turn ran 96+ rounds on a
+                    // truncated prompt instead of pausing).
+                    let est = enforced_estimate(
                         estimate_history_tokens(&history, system.as_deref()),
                         anchor,
                     );
@@ -1014,13 +1039,17 @@ pub fn start_turn(
                 // it cannot make itself (the escape the failure message used
                 // to only promise).
                 let stuck = (repeat_streak >= MAX_STUCK_REPEATS && tool_failures > 0)
-                    || failing_rounds >= MAX_STUCK_FAILS;
+                    || failing_rounds >= MAX_STUCK_FAILS
+                    || no_progress_streak >= MAX_STUCK_REPEATS;
                 if stuck {
+                    // Log the streak values BEFORE the reset zeroes them.
+                    let (streak_at_stuck, nps_at_stuck) = (repeat_streak, no_progress_streak);
                     if analyses < MAX_ANALYSES {
                         analyses += 1;
                         repeat_streak = 0;
+                        no_progress_streak = 0;
                         log::warn!(
-                            "stuck detection: repeat_streak {repeat_streak}, {tool_failures} failing result(s) over {failing_rounds} all-fail round(s) — self-analysis round {analyses}/{MAX_ANALYSES}"
+                            "stuck detection: repeat_streak {streak_at_stuck}, no-progress {nps_at_stuck}, {tool_failures} failing result(s) over {failing_rounds} all-fail round(s) — self-analysis round {analyses}/{MAX_ANALYSES}"
                         );
                         let note = if last_round_malformed {
                             MALFORMED_ANALYSIS_NOTE
@@ -1038,9 +1067,16 @@ pub fn start_turn(
                         log::warn!(
                             "stuck detection: {tool_failures} failing result(s) over {failing_rounds} all-fail round(s) after {MAX_ANALYSES} self-analysis rounds — asking the user for a decision"
                         );
-                        let stuck_msg = format!(
-                            "the task is stuck: every tool call failed for {failing_rounds} round(s) in a row even after {MAX_ANALYSES} self-analysis rounds"
-                        );
+                        let stuck_msg = if nps_at_stuck >= MAX_STUCK_REPEATS
+                            && tool_failures == 0
+                            && failing_rounds < MAX_STUCK_FAILS
+                        {
+                            "the task is stuck: the same tool call returned the same result for several rounds in a row — no progress".to_string()
+                        } else {
+                            format!(
+                                "the task is stuck: every tool call failed for {failing_rounds} round(s) in a row even after {MAX_ANALYSES} self-analysis rounds"
+                            )
+                        };
                         let answer = park_question(
                             Some("Stuck task — decision needed".to_string()),
                             format!(
@@ -1092,6 +1128,8 @@ pub fn start_turn(
                                 });
                                 failing_rounds = 0;
                                 repeat_streak = 0;
+                                no_progress_streak = 0;
+                                last_details.clear();
                                 analyses = 0;
                                 last_sig.clear();
                                 continue;
@@ -1429,6 +1467,7 @@ pub fn start_turn(
                 // pre-execution rejections rather than failed actions.
                 let mut round_any_ok = false;
                 let mut round_all_malformed = true;
+                let mut round_details: Vec<String> = Vec::new();
                 for call in &outcome.tool_calls {
                     log::debug!("tool call {} {}", call.name, call.arguments);
                     approval_ctx.journal.begin(&call.name, &call.arguments);
@@ -1616,6 +1655,7 @@ pub fn start_turn(
                         Ok(text) => (true, short_detail(text)),
                         Err(e) => (false, short_detail(e)),
                     };
+                    round_details.push(detail.clone());
                     // A success clears the failing tail: the nudge at the turn
                     // end only fires when the model stops on an unresolved
                     // failure, not on one it already fixed. A call rejected
@@ -1704,10 +1744,29 @@ pub fn start_turn(
                     .join("\n");
                 if !sig.is_empty() && sig == last_sig {
                     repeat_streak += 1;
+                    // No progress: identical call AND identical results — a
+                    // finished poll or a dead loop. Failing repeats are
+                    // covered by the failure triggers; this counts the
+                    // successful-stuck ones (same call, same output, round
+                    // after round). A running build polls legitimately: its
+                    // output grows, so the details differ and the streak
+                    // resets.
+                    // "still running" = a live command: polling it is a
+                    // legitimate wait, not a dead loop — the streak only
+                    // counts finished/stopped commands or plain identical
+                    // results of other tools.
+                    let polling_alive = round_details.iter().any(|d| d.contains("still running"));
+                    if tool_failures == 0 && !polling_alive && round_details == last_details {
+                        no_progress_streak += 1;
+                    } else {
+                        no_progress_streak = 0;
+                    }
                 } else {
                     repeat_streak = 0;
+                    no_progress_streak = 0;
                 }
                 last_sig = sig;
+                last_details = round_details;
             }
             agents.update(&app_for_task, &channel_for_approval, |t| {
                 // Guarded: a Stop that landed just before this point must not
@@ -2583,7 +2642,8 @@ async fn write_file_approved(
 mod tests {
     use super::{
         IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate, attached_image,
-        cap_system_section, claims_work, estimate_history_tokens, image_extensions, take_slot,
+        cap_system_section, claims_work, enforced_estimate, estimate_history_tokens,
+        image_extensions, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2820,5 +2880,20 @@ mod tests {
         assert_eq!(head.chars().count(), 2048 - SYSTEM_MARKER_RESERVE);
         assert!(head.starts_with("x\n"), "{head}");
         assert!(capped.chars().count() <= 2048);
+    }
+
+    /// A server that under-counts or truncates the prompt must not let the
+    /// pause guard slip under the raw payload estimate: the anchored value
+    /// is floored by it (user report 2026-12-16).
+    #[test]
+    fn the_anchored_estimate_never_dips_below_the_raw_payload() {
+        // Server reported 100 real tokens for a round the raw estimate put
+        // at 1000; the payload has since grown 200 → anchored 300 vs raw 1200.
+        assert_eq!(anchored_estimate(1200, Some((100, 1000))), 300);
+        assert_eq!(enforced_estimate(1200, Some((100, 1000))), 1200);
+        // A healthy anchor stays authoritative when it sits above the raw.
+        assert_eq!(enforced_estimate(1500, Some((2000, 1000))), 2500);
+        // No anchor: the raw estimate stands.
+        assert_eq!(enforced_estimate(1200, None), 1200);
     }
 }

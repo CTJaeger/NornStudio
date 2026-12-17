@@ -69,6 +69,10 @@ function toolTarget(args: string): string {
 		if (typeof v.path === 'string') return v.path;
 		// run_command logs the argv inline: the user sees what was asked for.
 		if (Array.isArray(v.argv)) return (v.argv as unknown[]).map(String).join(' ');
+		// command_output/stop_command poll a background command by id: log the
+		// id so the line says WHAT was polled instead of rendering blank (the
+		// 180-line blank "Command" streak, user report 2026-12-16).
+		if (v.id !== undefined) return `#${String(v.id)}`;
 		return '';
 	} catch {
 		return '';

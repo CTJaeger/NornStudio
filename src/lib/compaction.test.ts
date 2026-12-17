@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { inContextChars, keepFromIndex, messageInContextChars } from './compaction.ts';
+
+/** The keep budget counts what the wire actually carries: text PLUS attachment
+ *  payload. The 2026-12-16 failure: an attachment-heavy history (425k chars in
+ *  context, only 52k of them text) fit the text-only keep budget, the walker
+ *  returned 0 and compaction claimed "nothing to replace" while the model sat
+ *  at 87% of its window. */
+
+test('the keep budget counts attachment payload', () => {
+	// window 1000 tokens → 1000 * 0.25 * 4 = 1000 chars keep budget.
+	const window = 1000;
+	const keep = 0.25;
+	const msgs = [
+		{ content: 'text', attachments: [{ data: 'a'.repeat(1200) }] },
+		{ content: 'text', attachments: [{ data: 'b'.repeat(1200) }] },
+		{ content: 'newest' }
+	];
+	// Text-only would be 25 chars — the whole history "fits" and the old
+	// walker returned 0 (nothing replaceable). The wire carries 2425, so the
+	// two attachment messages are replaceable and only the newest stays.
+	assert.ok(inContextChars(msgs) > window * keep * 4);
+	assert.equal(keepFromIndex(msgs, window, keep), 2);
+});
+
+test('superseded messages stay out of the keep budget', () => {
+	const msgs = [
+		{ content: 'old', superseded: true, attachments: [{ data: 'c'.repeat(5000) }] },
+		{ content: 'new' }
+	];
+	assert.equal(inContextChars(msgs), 3);
+	assert.equal(keepFromIndex(msgs, 1000, 0.25), 1);
+});
+
+test('the walker always keeps the newest message, even over budget', () => {
+	const msgs = [{ content: 'z'.repeat(10_000) }];
+	assert.equal(keepFromIndex(msgs, 1, 0.25), 0);
+});
+
+test('over budget means a replaceable slice, under budget means none', () => {
+	// The pre-check and the walker must agree — their disagreement was the
+	// 2026-12-16 abort. Sweep pseudo-random histories: keepFrom > 0 exactly
+	// when the in-context chars exceed the keep budget.
+	let s = 42;
+	const rng = () => (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+	for (let i = 0; i < 500; i++) {
+		const n = 2 + Math.floor(rng() * 8);
+		const msgs = Array.from({ length: n }, () => ({
+			content: 'x'.repeat(Math.floor(rng() * 400)),
+			attachments: rng() < 0.5 ? [{ data: 'y'.repeat(Math.floor(rng() * 600)) }] : undefined,
+			superseded: rng() < 0.2
+		}));
+		const window = 50 + Math.floor(rng() * 200);
+		const budget = Math.floor(window * 0.25 * 4);
+		const total = inContextChars(msgs);
+		const keepFrom = keepFromIndex(msgs, window, 0.25);
+		// The important direction: over budget must ALWAYS leave a replaceable
+		// slice — keepFrom 0 there was the 2026-12-16 abort. (The converse can
+		// differ: an all-superseded prefix ends the walk at n-1 even when the
+		// tail fits.)
+		if (total > budget) assert.ok(keepFrom >= 1, `total ${total} > budget ${budget}`);
+	}
+});
+
+test('messageInContextChars is content plus attachment payload', () => {
+	assert.equal(messageInContextChars({ content: 'abc', attachments: [{ data: 'de' }] }), 5);
+	assert.equal(messageInContextChars({ content: 'abc' }), 3);
+});

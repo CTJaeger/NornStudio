@@ -52,3 +52,12 @@ test('compaction budget arithmetic keeps summary + tail under the trigger', () =
 		`summary cap (${summary}) + keep ratio (${keep}) must stay under the trigger (${trigger})`
 	);
 });
+
+test('the re-fire margin does not hold compaction above the pause ratio', () => {
+	// The 2026-12-16 report: a send at 87% context skipped compaction because
+	// the 10% margin still held, and resumed into an over-100% turn. Above the
+	// pause ratio the margin must step aside; the cycle stop (an anchor already
+	// at the pause ratio) keeps later sends from paying a summary turn each.
+	assert.match(chatStore, /est >= w \* CONTEXT_PAUSE_RATIO/);
+	assert.match(chatStore, /last == null \|\| last < w \* CONTEXT_PAUSE_RATIO/);
+});

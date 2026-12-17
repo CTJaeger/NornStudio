@@ -62,6 +62,12 @@ import {
 import { findSuggestion, stripSuggestion } from '../suggestion';
 import { noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { isImageMime, visionSupported } from '../attachments';
+import {
+	CHARS_PER_TOKEN,
+	inContextChars,
+	keepFromIndex,
+	messageInContextChars
+} from '../compaction';
 import { t } from '../i18n';
 import { notifyAway } from '../notify';
 import { rules } from './rules.svelte';
@@ -290,8 +296,6 @@ const CONVERSATIONS_KEY = 'ai-studio.conversations';
 const NEW_CHAT_PREFS_KEY = 'ai-studio.chat.newChatPrefs';
 /** Keep the history bounded; oldest conversations are dropped first. */
 const MAX_CONVERSATIONS = 50;
-/** Rough chars-per-token estimate for the compaction hint. */
-const CHARS_PER_TOKEN = 4;
 /** Auto-compaction trigger: at this fraction of the context window the
  *  history is summarized — early enough that the next turn always fits.
  *  Deliberately BELOW the backend mid-turn pause threshold (0.85,
@@ -353,25 +357,6 @@ const COMPACT_BUFFER_TOKENS = 8_192;
  *  above u32::MAX or fractional, serde's Option<u32> fails on every command
  *  carrying the record. Out-of-range becomes "unset" at save and at load. */
 export const MAX_SLOTS_TOTAL = 1024;
-/** Base64 chars of a message's attachments — the token cost images/PDFs/text
- *  files add on top of `content`. Counted at the same chars/4 rate as text
- *  (the ROADMAP's base64-len/4 estimate), so the compaction trigger sees the
- *  real window pressure an attachment-heavy history creates. */
-function attachmentChars(m: { content: string; attachments?: Attachment[] }): number {
-	if (!m.attachments) return 0;
-	let n = 0;
-	for (const a of m.attachments) n += a.data?.length ?? 0;
-	return n;
-}
-/** Chars of the messages the model actually sees; superseded ones never enter
- *  the context — every estimate/keep-budget/re-anchor site goes through here.
- *  Attachment payload counts too (Phase 1g). */
-function inContextChars(messages: ChatMsg[]): number {
-	return messages.reduce(
-		(sum, m) => (m.superseded ? sum : sum + m.content.length + attachmentChars(m)),
-		0
-	);
-}
 /** The attachments of a message that can actually ride the wire: only those
  *  with a payload. Placeholder chips (no `data`) are never sent. */
 function sendableAttachments(m: ChatMsg): Attachment[] | undefined {
@@ -2197,10 +2182,7 @@ class ChatStore {
 			});
 			// The calibration anchor counts attachment payload too, so it stays in
 			// the same units as the estimate (inContextChars).
-			const historyChars = active.reduce(
-				(sum, m) => sum + m.content.length + attachmentChars(m),
-				0
-			);
+			const historyChars = active.reduce((sum, m) => sum + messageInContextChars(m), 0);
 			if (skipped.length) {
 				ui.setStatus(t('chat.attachNoPayload').replace('{names}', skipped.join(', ')));
 			}
@@ -3113,6 +3095,16 @@ class ChatStore {
 		const est = this.estimateTokensOf(conv);
 		if (est < Math.floor(w * COMPACT_TRIGGER_RATIO)) return false;
 		const last = conv.lastCompactTokens;
+		// Above the backend pause ratio the re-fire margin must not hold the
+		// compaction back: the turn would pause anyway, and a send that
+		// skipped compaction here is the resume-into-over-100%-context path
+		// (user report 2026-12-16). The cycle stop keeps this from paying a
+		// summary turn on every send: once a compaction STILL left the
+		// estimate at/above the pause ratio, later sends wait for the margin
+		// like everyone else.
+		if (est >= w * CONTEXT_PAUSE_RATIO) {
+			return last == null || last < w * CONTEXT_PAUSE_RATIO;
+		}
 		return last == null || est >= last + w * COMPACT_RE_FIRE_MARGIN_RATIO;
 	}
 
@@ -3391,26 +3383,6 @@ class ChatStore {
 		}
 	}
 
-	/** The index where the kept tail starts: walk newest-back, skip superseded
-	 *  messages (out of the model context — they count neither toward the keep
-	 *  budget nor into the tail), stop at the keep budget. Always keeps at
-	 *  least the newest message, even over budget. applyCompact marks
-	 *  everything before it superseded; the paused-retry summarizes exactly
-	 *  this portion — the two must agree on the boundary. */
-	private keepFromIndex(conv: Conversation, window: number): number {
-		const keepBudgetChars = Math.floor(window * COMPACT_KEEP_RATIO * CHARS_PER_TOKEN);
-		let kept = 0;
-		let keepFrom = conv.messages.length;
-		for (let i = conv.messages.length - 1; i >= 0; i--) {
-			const m = conv.messages[i];
-			if (m.superseded) continue;
-			const len = m.content.length;
-			if (kept + len > keepBudgetChars && i < conv.messages.length - 1) break;
-			kept += len;
-			keepFrom = i;
-		}
-		return keepFrom;
-	}
 
 	/** ONE summary turn: streams the summary, applies it on a clean `done`,
 	 *  and reports how the attempt ended. `paused` = the backend paused the
@@ -3535,7 +3507,7 @@ class ChatStore {
 			// That payload sits ~keep-budget tokens under the one that just paused.
 			const summarizable =
 				smallerHistory && windowAtCompact > 0
-					? conv.messages.slice(0, this.keepFromIndex(conv, windowAtCompact))
+					? conv.messages.slice(0, keepFromIndex(conv.messages, windowAtCompact, COMPACT_KEEP_RATIO))
 					: conv.messages;
 			const history: ChatMessage[] = summarizable
 				.filter((m) => !m.failed && !m.superseded)
@@ -3544,12 +3516,26 @@ class ChatStore {
 					return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
 				});
 			if (history.length === 0) {
-				// Defensive net for the paused-retry only: the replaceable portion
-				// shrank to nothing (everything already superseded/failed). There
-				// is no summary to make — report failure instead of asking the
-				// model to summarize an empty payload.
 				this.closeStream(conv.id);
 				delete this.compactResolves[conv.id];
+				// The replaceable slice can still hold messages the model
+				// carries (failed turns keep their partial text in context):
+				// nothing worth a model summary, but real window pressure —
+				// supersede it with a canned one-liner instead of discarding
+				// the compaction (user decision 2026-12-17). Only a truly
+				// empty slice keeps the error.
+				const replaceable = conv.messages
+					.slice(0, keepFromIndex(conv.messages, windowAtCompact, COMPACT_KEEP_RATIO))
+					.filter((m) => !m.superseded);
+				if (replaceable.length > 0) {
+					compacted = this.applyCompact(
+						conv,
+						t('chat.compactCannedSummary'),
+						windowAtCompact
+					);
+					finalize(false);
+					return compacted ? 'success' : 'failed';
+				}
 				this.error = t('chat.compactNothingToReplace');
 				finalize(false);
 				return 'failed';
@@ -3654,7 +3640,7 @@ class ChatStore {
 			const boundary = Math.max(cut.lastIndexOf('\n\n'), cut.lastIndexOf('\n'));
 			trimmed = (boundary > 0 ? cut.slice(0, boundary + 1) : cut) + ' […]';
 		}
-		const keepFrom = this.keepFromIndex(conv, window);
+		const keepFrom = keepFromIndex(conv.messages, window, COMPACT_KEEP_RATIO);
 		if (keepFrom === 0) {
 			// Defensive net, not a live path: unreachable while compactDue() and
 			// compact()'s pre-check hold. Kept so a future invariant break

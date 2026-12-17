@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-17
+
+### Fixed
+
+- **Auto-compaction no longer misreads attachment-heavy histories** — the
+  keep-budget walk counted message text only while the trigger counted the
+  attachment payloads the wire really carries, so a history that was 87% full
+  (mostly pasted screenshots) "already fit the keep budget": the summary was
+  thrown away and the turn stopped with the misleading "nothing to replace"
+  line. One char count now serves trigger, pre-check and keep boundary, and a
+  replaceable portion that holds only failed messages is superseded by a
+  canned one-liner instead of aborting the compaction.
+- **Compaction retries are no longer suppressed where they are needed most** —
+  above the 85% pause ratio the 10% re-fire margin steps aside and the next
+  send compacts again (a cycle stop keeps an unrecoverable history from paying
+  a summary turn on every send), so a resume no longer lands on a turn that
+  runs over 100% context.
+- **The mid-turn pause guard no longer trusts a truncated server count** —
+  the enforced estimate is floored by the raw payload estimate, so a server
+  that under-counts or truncates the prompt cannot let a turn run over budget
+  on a degraded prompt.
+- **Stuck detection catches successful no-progress loops** — identical calls
+  returning identical results (180 polls of a finished background command,
+  each line rendered blank) now reach the self-analysis / user-decision path;
+  polling a still-running command stays a legitimate wait, and poll lines show
+  the polled command's id instead of blank text.
+
 ## [0.37.0] - 2026-12-15
 
 ### Added
