@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-17
+
+### Fixed
+
+- **Draft reply hints can no longer speak another language than the question
+  they answer** — the model kept appending German `<norn-reply>` drafts under
+  English questions despite the interface-language instruction (report
+  2026-12-17). A draft whose language plainly differs from the question's is
+  now dropped instead of shown as a wrong-language hint; same-language
+  drafts are untouched.
+
 ## [0.37.1] - 2026-12-17
 
 ### Fixed

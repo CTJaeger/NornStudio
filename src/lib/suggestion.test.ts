@@ -36,3 +36,21 @@ test('a tag in the middle is no proposal, nor is an empty or long one', () => {
 	assert.equal(findSuggestion('Gut? <norn-reply>Läuft. Passt das so?</norn-reply>'), null);
 	assert.equal(findSuggestion(`Gut? <norn-reply>${'x'.repeat(200)}</norn-reply>`), null);
 });
+
+test('a draft that speaks another language than the question is dropped', () => {
+	// The 2026-12-17 report: German draft hints under an English question
+	// despite the interface-language instruction in the system prompt.
+	assert.equal(
+		findSuggestion('Shall I start with L1?\n\n<norn-reply>Ja, leg mit L1 los</norn-reply>'),
+		null
+	);
+	// Same language on both sides stays.
+	assert.equal(
+		findSuggestion('Shall I start with L1?\n\n<norn-reply>Yes, start with L1</norn-reply>'),
+		'Yes, start with L1'
+	);
+	assert.equal(
+		findSuggestion('Soll ich mit L1 anfangen?\n\n<norn-reply>Ja, leg mit L1 los</norn-reply>'),
+		'Ja, leg mit L1 los'
+	);
+});
