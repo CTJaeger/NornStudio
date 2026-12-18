@@ -20,6 +20,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest as _, Sha256};
 use tauri::{AppHandle, Manager as _};
 
 use crate::providers::ToolSpec;
@@ -64,8 +65,11 @@ fn project_file(app: &AppHandle, root: &str) -> Result<PathBuf, String> {
 }
 
 /// Stable file key of a project root: the same folder however it is spelled
-/// (separator, trailing slash, and on Windows the letter case). FNV-1a:
-/// small and fixed across Rust releases, which `DefaultHasher` is not.
+/// (separator, trailing slash, and on Windows the letter case). SHA-256 of the
+/// normalised root, truncated to 8 bytes (16 hex chars): a fixed, collision-
+/// resistant digest, so two distinct roots cannot share a doc by hashing alike
+/// (a hand-rolled 64-bit hash could). `fold_case` is set on Windows, where the
+/// filesystem treats the letter case as equal.
 fn project_key(root: &str, fold_case: bool) -> String {
     let mut norm = root.trim().replace('\\', "/");
     while norm.len() > 1 && norm.ends_with('/') {
@@ -74,12 +78,8 @@ fn project_key(root: &str, fold_case: bool) -> String {
     if fold_case {
         norm = norm.to_lowercase();
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in norm.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    let digest = Sha256::digest(norm.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The doc a chat reads and writes: its project's, else its own. `None`
