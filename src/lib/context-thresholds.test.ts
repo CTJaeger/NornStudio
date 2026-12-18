@@ -61,3 +61,16 @@ test('the re-fire margin does not hold compaction above the pause ratio', () => 
 	assert.match(chatStore, /est >= w \* CONTEXT_PAUSE_RATIO/);
 	assert.match(chatStore, /last == null \|\| last < w \* CONTEXT_PAUSE_RATIO/);
 });
+
+test('a failed pause-resume continues below the pause level instead of ending', () => {
+	// The 2026-12-18 report: a turn paused at 85% on its in-memory tool
+	// traffic ended silently — the compact pre-check saw the persisted
+	// history (tool rounds are never messages) fit the keep budget and the
+	// failed outcome flushed the queue and returned, so no resume ever ran.
+	// A failed compaction with a fresh estimate below the pause level must
+	// resume WITHOUT compaction; the flush-and-stop path stays only for a
+	// still-near-limit estimate (the livelock guard).
+	assert.match(chatStore, /safeToResumeWithoutCompact\(\s*\n?\s*this\.estimateTokensOf\(conv\),/);
+	assert.doesNotMatch(chatStore, /outcome !== 'success'/);
+	assert.match(chatStore, /this\.error = errBeforeCompact;/);
+});

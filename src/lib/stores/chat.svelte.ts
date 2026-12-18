@@ -66,7 +66,8 @@ import {
 	CHARS_PER_TOKEN,
 	inContextChars,
 	keepFromIndex,
-	messageInContextChars
+	messageInContextChars,
+	safeToResumeWithoutCompact
 } from '../compaction';
 import { t } from '../i18n';
 import { notifyAway } from '../notify';
@@ -456,9 +457,11 @@ const COMPACTION_INSTRUCTION = [
 ].join(' ');
 
 /** The auto-resume turn after a context pause: continues the task where the
- *  pause stopped it, so long work does not wait for a manual "continue". */
+ *  pause stopped it, so long work does not wait for a manual "continue".
+ *  Truthful both when the history was compacted and when the pause pressure
+ *  was the paused turn's own tool traffic and no compaction was needed. */
 const AUTO_RESUME_TEXT =
-	'(system note: the previous turn paused because the estimated context reached the auto-compaction trigger; the history has just been compacted. Continue the task exactly where it stopped — re-check your last step and keep working until the task is complete.)';
+	'(system note: the previous turn was interrupted by the automatic context check and the conversation history is at a safe size. Continue the task exactly where it stopped — re-check your last step and keep working until the task is complete.)';
 
 function isProvider(v: unknown): v is Provider {
 	const p = v as Provider;
@@ -3253,27 +3256,53 @@ class ChatStore {
 			if (this.cancelIds[convId]) return;
 			const convWindow = await this.windowForConversation(conv, provider, model);
 			if (this.cancelIds[convId]) return;
+			// The error state BEFORE compact() runs: its pre-check may leave an
+			// informational "history already fits the keep budget" note, which
+			// the resume-below branch below clears again when the task continues.
+			const errBeforeCompact = this.error;
 			const outcome = await this.compact(conv, provider, model, convWindow);
-			if (outcome !== 'success') {
+			if (outcome === 'success') {
+				// Cycle guard: a compaction that STILL leaves the estimate at or above
+				// the backend pause level cannot free the resumed turn — it would pause
+				// again and re-enter this path forever (the system/rules section alone
+				// can eat the window; Phase 3a caps that). Stop; applyCompact already
+				// surfaced the persistent near-limit warning.
+				if (
+					convWindow > 0 &&
+					conv.lastCompactTokens != null &&
+					conv.lastCompactTokens >= convWindow * CONTEXT_PAUSE_RATIO
+				) {
+					// Same stranding guard as the failed compaction below.
+					this.flushQueueFor(convId);
+					return;
+				}
+			} else if (
+				outcome === 'failed' &&
+				safeToResumeWithoutCompact(
+					this.estimateTokensOf(conv),
+					convWindow,
+					CONTEXT_PAUSE_RATIO
+				)
+			) {
+				// The pause pressure lived in the paused turn's IN-MEMORY tool
+				// traffic — tool rounds are never persisted as messages, so the
+				// persisted history is far smaller than what the backend paused
+				// on — and the fresh estimate of that history sits below the
+				// pause level: a fresh turn cannot re-pause. Resume WITHOUT
+				// compaction instead of ending the task silently (user report
+				// 2026-12-18: a 61-round build turn paused at 85%, the
+				// persisted history fit the keep budget, compaction refused,
+				// and the phase stopped mid-work with no finishing message).
+				// A 'cancelled' outcome never reaches here — stop() owns it.
+				this.error = errBeforeCompact;
+			} else {
 				// The queue-stranding path: send() queued messages while the
 				// compaction stream was up ("the resume's done flushes them"),
 				// and a failed resume never sends. Flush now — each queued
 				// message becomes its own turn (it may pause and re-enter this
-				// path; bounded by the queue length and the cycle guard).
-				this.flushQueueFor(convId);
-				return;
-			}
-			// Cycle guard: a compaction that STILL leaves the estimate at or above
-			// the backend pause level cannot free the resumed turn — it would pause
-			// again and re-enter this path forever (the system/rules section alone
-			// can eat the window; Phase 3a caps that). Stop; applyCompact already
-			// surfaced the persistent near-limit warning.
-			if (
-				convWindow > 0 &&
-				conv.lastCompactTokens != null &&
-				conv.lastCompactTokens >= convWindow * CONTEXT_PAUSE_RATIO
-			) {
-				// Same stranding guard as the failed compaction above.
+				// path; bounded by the queue length and the cycle guard). The
+				// fresh estimate is still at/above the pause level (or the
+				// window is unknown): resuming would pause again and cycle.
 				this.flushQueueFor(convId);
 				return;
 			}

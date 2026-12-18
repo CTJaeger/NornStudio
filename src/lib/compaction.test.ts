@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inContextChars, keepFromIndex, messageInContextChars } from './compaction.ts';
+import {
+	inContextChars,
+	keepFromIndex,
+	messageInContextChars,
+	safeToResumeWithoutCompact
+} from './compaction.ts';
 
 /** The keep budget counts what the wire actually carries: text PLUS attachment
  *  payload. The 2026-12-16 failure: an attachment-heavy history (425k chars in
@@ -66,4 +71,20 @@ test('over budget means a replaceable slice, under budget means none', () => {
 test('messageInContextChars is content plus attachment payload', () => {
 	assert.equal(messageInContextChars({ content: 'abc', attachments: [{ data: 'de' }] }), 5);
 	assert.equal(messageInContextChars({ content: 'abc' }), 3);
+});
+
+test('a paused turn resumes without compaction only below the pause level', () => {
+	// The 2026-12-18 report: a 61-round turn paused at 85% on its in-memory
+	// tool traffic; the persisted history (tool rounds are never messages) fit
+	// the keep budget, compaction refused to resume, and the task ended with
+	// no finishing message. Below the pause level a fresh turn cannot
+	// re-pause, so resuming without compaction is safe.
+	const pauseRatio = 0.85;
+	assert.equal(safeToResumeWithoutCompact(4473, 250000, pauseRatio), true);
+	assert.equal(safeToResumeWithoutCompact(213288, 250000, pauseRatio), false);
+	// Exactly at the pause level is NOT below it — the turn would pause again.
+	assert.equal(safeToResumeWithoutCompact(212500, 250000, pauseRatio), false);
+	// An unknown or zero window cannot be judged: never resume on faith.
+	assert.equal(safeToResumeWithoutCompact(1000, null, pauseRatio), false);
+	assert.equal(safeToResumeWithoutCompact(1000, 0, pauseRatio), false);
 });

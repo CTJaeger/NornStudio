@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.3] - 2026-12-18
+
+### Fixed
+
+- **A turn that paused on context no longer ends mid-task without a
+  finishing message** — the backend pause guard counts the turn's whole
+  in-memory history (all tool rounds of the running turn), while the
+  persisted conversation only keeps text messages: tool traffic is never
+  stored. A long build turn paused at 85% on its tool output, then the
+  frontend compaction saw the persisted history "already fit the keep
+  budget", refused to resume, and the task simply stopped — the user had to
+  type "resume" by hand (report 2026-12-18, a 61-round phase). A failed
+  pause-resume now checks the fresh estimate of the persisted history:
+  below the pause level a fresh turn cannot re-pause, so the task continues
+  without compaction; at or above it the turn still stops (the livelock
+  guard). The resume note no longer claims the history was compacted when
+  it was not.
+
 ## [0.37.2] - 2026-12-17
 
 ### Fixed
