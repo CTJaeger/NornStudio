@@ -402,8 +402,9 @@ fn remember_key(argv: &[String]) -> String {
     command_guard::wide_grant(argv).map_or_else(|| argv_key(argv), |grant| grant.key())
 }
 
-/// Whether the conversation already allowed one of these.
-fn granted(ctx: &ApprovalCtx, scope: &str, keys: &[String]) -> bool {
+/// Whether the conversation, or the project for a machine, already allowed
+/// one of these.
+fn granted(ctx: &ApprovalCtx, scope: &str, cwd: &std::path::Path, keys: &[String]) -> bool {
     ctx.allowed
         .lock()
         .map(|m| {
@@ -411,6 +412,7 @@ fn granted(ctx: &ApprovalCtx, scope: &str, keys: &[String]) -> bool {
                 .is_some_and(|l| keys.iter().any(|k| l.contains(k)))
         })
         .unwrap_or(false)
+        || write_access::machine_granted(&ctx.app, cwd, keys)
 }
 
 fn argv_key(argv: &[String]) -> String {
@@ -1934,7 +1936,7 @@ async fn await_approval(
                 command_guard::Verdict::AskEveryTime => match command_guard::wide_grant(&argv) {
                     Some(grant) => (
                         true,
-                        granted(ctx, scope, &grant.keys()).then_some("remembered"),
+                        granted(ctx, scope, cwd, &grant.keys()).then_some("remembered"),
                     ),
                     None => (false, None),
                 },
@@ -1948,7 +1950,10 @@ async fn await_approval(
                 command_guard::Verdict::Ask => {
                     let keys = command_guard::wide_grant(&argv)
                         .map_or_else(|| vec![argv_key(&argv)], |grant| grant.keys());
-                    (true, granted(ctx, scope, &keys).then_some("remembered"))
+                    (
+                        true,
+                        granted(ctx, scope, cwd, &keys).then_some("remembered"),
+                    )
                 }
                 // Already returned above: the floor stopped it.
                 command_guard::Verdict::Blocked(_) => (false, None),
@@ -2071,7 +2076,14 @@ async fn await_approval(
                 }
                 ActionClass::Command => {
                     let key = remember_key(&argv);
-                    if can_always && let Ok(mut map) = ctx.allowed.lock() {
+                    // A machine is kept for the project, so the next chat
+                    // and the next start do not ask for it again; the rest
+                    // (and a machine outside a project) for the conversation.
+                    let kept = can_always && write_access::grant_machine(&ctx.app, cwd, &key);
+                    if can_always
+                        && !kept
+                        && let Ok(mut map) = ctx.allowed.lock()
+                    {
                         map.entry(scope.to_string()).or_default().push(key);
                     }
                 }

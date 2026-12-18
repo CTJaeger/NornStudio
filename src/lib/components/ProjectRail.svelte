@@ -18,6 +18,8 @@ import { ui } from '../stores/ui.svelte';
 import {
 	commandAccessGet,
 	listDir,
+	machineAccessList,
+	machineAccessRemove,
 	memoryDocExists,
 	rulesReport,
 	writeAccessGet,
@@ -49,6 +51,8 @@ interface RailDetail {
 	mems: { id: string; title: string }[];
 	write: boolean;
 	cmds: boolean;
+	/** Machines the project allowed for good, as grant keys. */
+	machines: string[];
 	autoCount: number;
 	sessionCount: number;
 }
@@ -164,12 +168,13 @@ async function loadDetail(
 	seq: number,
 	sessions: Conversation[]
 ): Promise<void> {
-	const [dirs, rep, write, cmds, mems] = await Promise.all([
+	const [dirs, rep, write, cmds, mems, machines] = await Promise.all([
 		listDir(root).catch(() => null),
 		rulesReport(root, null, rules.enabled).catch(() => null),
 		writeAccessGet(root).catch(() => null),
 		commandAccessGet(root).catch(() => null),
-		loadMems(sessions)
+		loadMems(sessions),
+		machineAccessList(root).catch(() => [])
 	]);
 	if (seq !== detailSeq) return;
 	detail = {
@@ -182,6 +187,7 @@ async function loadDetail(
 		mems,
 		write: write ?? false,
 		cmds: cmds ?? false,
+		machines,
 		autoCount: sessions.filter((c) => c.autoApprove === true).length,
 		sessionCount: sessions.length
 	};
@@ -193,6 +199,30 @@ async function loadMems(sessions: Conversation[]): Promise<{ id: string; title: 
 	const head = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
 	const flags = await Promise.all(head.map((c) => memoryDocExists(c.id).catch(() => false)));
 	return head.filter((_, i) => flags[i]).map((c) => ({ id: c.id, title: c.title || t('chat.newChat') }));
+}
+
+const MACHINE_LABELS: Record<string, string> = {
+	ssh: 'rail.machineSsh',
+	desktop: 'rail.machineDesktop',
+	'own-network': 'rail.machineRead',
+	'own-network-send': 'rail.machineSend'
+};
+
+function machineLabel(key: string): string {
+	const cut = key.indexOf(':');
+	const label = MACHINE_LABELS[key.slice(0, cut)];
+	return label ? t(label).replace('{host}', key.slice(cut + 1)) : key;
+}
+
+async function forgetMachine(key: string): Promise<void> {
+	const shown = detail;
+	if (shown === null) return;
+	try {
+		await machineAccessRemove(shown.root, key);
+		if (detail === shown) detail = { ...shown, machines: shown.machines.filter((m) => m !== key) };
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
 }
 
 async function undo(file: PanelFile): Promise<void> {
@@ -343,6 +373,15 @@ async function undo(file: PanelFile): Promise<void> {
 				{detail.cmds ? t('rail.free') : t('rail.asks')}
 			</span>
 		</div>
+		{#each detail.machines as machine (machine)}
+			<div class="plain">
+				<span class="change-name" title={machine}>{machineLabel(machine)}</span>
+				<span class="state good">{t('rail.free')}</span>
+				<button class="change-undo" onclick={() => void forgetMachine(machine)}
+					>{t('rail.forget')}</button
+				>
+			</div>
+		{/each}
 		<div class="plain">
 			<span class="change-name">{t('rail.auto')}</span>
 			<span class="state">

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **"Always allow" for a machine holds for the project** — ssh, Remote
+  Desktop and requests into the own network to one destination are kept
+  per project folder, so a new chat or a restart no longer asks for the
+  same machine again. The project rail lists them under Access, each with
+  a revoke. PowerShell as a whole and chats without a project stay
+  per conversation.
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed
