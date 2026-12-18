@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Creating the global rules file on the Rules page works on a fresh
+  machine** — it also creates the missing `~/.agents` folder, and a create
+  that fails says why instead of ending in "cannot resolve path".
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed

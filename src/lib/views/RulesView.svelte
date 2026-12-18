@@ -9,7 +9,13 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../i18n';
-import { fsCreateFile, readTextFile, rulesGlobalPath, type RuleScopeReport } from '../ipc';
+import {
+	fsCreateFile,
+	readTextFile,
+	rulesGlobalEnsure,
+	rulesGlobalPath,
+	type RuleScopeReport
+} from '../ipc';
 import { chat } from '../stores/chat.svelte';
 import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
@@ -62,11 +68,28 @@ async function openRule(path: string): Promise<void> {
 }
 
 /** Creates the file empty (race-free) and opens it; an already-existing
- *  file just opens. */
+ *  file just opens. The global file goes through Rust's ensure, which also
+ *  creates its folder: `~/.agents` is usually missing on a fresh machine,
+ *  and a plain file create there failed, so the open that followed showed
+ *  "cannot resolve path" (user report 2026-12-18). A create that really
+ *  failed is shown instead of swallowed. */
 async function createAndOpen(path: string): Promise<void> {
-	await fsCreateFile(path).catch(() => undefined);
-	missing = new Set([...missing].filter((p) => p !== path));
-	await openRule(path);
+	try {
+		const target =
+			path === globalPath
+				? await rulesGlobalEnsure()
+				: await fsCreateFile(path).then(
+						() => path,
+						async (err: unknown) => {
+							if (await readTextFile(path).then(() => true, () => false)) return path;
+							throw err;
+						}
+					);
+		missing = new Set([...missing].filter((p) => p !== path));
+		await openRule(target);
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
 }
 </script>
 
