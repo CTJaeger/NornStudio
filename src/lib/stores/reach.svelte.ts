@@ -7,6 +7,11 @@ import { chat } from './chat.svelte';
 export type Reach = 'unknown' | 'ok' | 'down';
 
 const EVERY_MS = 60_000;
+/** Cap on one check: the provider's list request has a connect timeout but no
+ *  read timeout, so a server that accepts the connection then stalls would
+ *  otherwise hang the check and leave the dot grey forever. */
+const CHECK_CAP_MS = 15_000;
+const CAP_MSG = 'no answer within 15 s';
 
 class ReachStore {
 	state = $state<Reach>('unknown');
@@ -44,7 +49,7 @@ class ReachStore {
 			return;
 		}
 		try {
-			await chat.testProvider(p);
+			await this.withCap(chat.testProvider(p));
 			if (seq !== this.seq) return;
 			this.state = 'ok';
 			this.detail = '';
@@ -53,6 +58,21 @@ class ReachStore {
 			this.state = 'down';
 			this.detail = String(err);
 		}
+	}
+
+	/** Runs the request but settles within CHECK_CAP_MS even if the backend
+	 *  stalls, so the dot never hangs on "checking". Rejects with the same plain
+	 *  string the backend errors arrive as, so the tooltip reads alike. The
+	 *  underlying request is left to finish on its own; the seq guard drops a
+	 *  stale result. */
+	private withCap<T>(promise: Promise<T>): Promise<T> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const cap = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(CAP_MSG), CHECK_CAP_MS);
+		});
+		return Promise.race([promise, cap]).finally(() => {
+			if (timer !== undefined) clearTimeout(timer);
+		});
 	}
 }
 
