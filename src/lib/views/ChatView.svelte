@@ -419,13 +419,14 @@ async function deleteCheckpointRow(id: string): Promise<void> {
 	if (await chat.deleteCheckpoint(convId, id)) void refreshCheckpoints();
 }
 
-/** Opens the conversation's memory doc in the code editor; the doc is a real
- *  file in the config dir, so the normal open/save flow applies. */
+/** Opens the chat's memory doc — its project's, or its own outside a
+ *  project — in the code editor; the doc is a real file in the config dir,
+ *  so the normal open/save flow applies. */
 async function openMemory(): Promise<void> {
 	const id = chat.active?.id;
 	if (!id) return;
 	try {
-		const path = await memoryPath(id);
+		const path = await memoryPath(id, chat.activeWorkspace);
 		await ui.openFile(path);
 	} catch (err) {
 		chat.error = `${t('chat.memoryFailed')}: ${String(err)}`;

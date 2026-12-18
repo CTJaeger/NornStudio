@@ -37,6 +37,7 @@ export default {
 	'rail.empty': 'Nichts hier.',
 	'rail.instructions': 'Anweisungen',
 	'rail.memory': 'Gedächtnis',
+	'rail.projectMemory': 'Für alle Chats des Projekts',
 	'rail.noMemory': 'Noch kein Gedächtnis-Dokument.',
 	'rail.scopeGlobal': 'Global',
 	'rail.scopeProject': 'Projekt',
