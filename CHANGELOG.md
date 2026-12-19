@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **One live line while the model works** — waiting for the model looks
+  like the thinking line (spinner, the same place) and its clock runs on
+  when the model starts thinking instead of restarting at 0:00.
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed
