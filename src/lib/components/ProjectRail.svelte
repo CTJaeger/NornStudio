@@ -18,7 +18,7 @@ import { ui } from '../stores/ui.svelte';
 import {
 	commandAccessGet,
 	listDir,
-	memoryDocExists,
+	memoryProjectMerge,
 	rulesReport,
 	writeAccessGet,
 	type DirEntry,
@@ -46,7 +46,8 @@ interface RailDetail {
 	dirs: DirEntry[];
 	dirTruncated: boolean;
 	scopes: RuleScopeReport[];
-	mems: { id: string; title: string }[];
+	/** The project keeps a memory doc. */
+	memory: boolean;
 	write: boolean;
 	cmds: boolean;
 	autoCount: number;
@@ -164,12 +165,15 @@ async function loadDetail(
 	seq: number,
 	sessions: Conversation[]
 ): Promise<void> {
-	const [dirs, rep, write, cmds, mems] = await Promise.all([
+	const [dirs, rep, write, cmds, memory] = await Promise.all([
 		listDir(root).catch(() => null),
 		rulesReport(root, null, rules.enabled).catch(() => null),
 		writeAccessGet(root).catch(() => null),
 		commandAccessGet(root).catch(() => null),
-		loadMems(sessions)
+		memoryProjectMerge(
+			root,
+			sessions.map((c) => c.id)
+		).catch(() => false)
 	]);
 	if (seq !== detailSeq) return;
 	detail = {
@@ -179,20 +183,12 @@ async function loadDetail(
 		// The provider scope carries no project file; the section is about the
 		// project's own steering.
 		scopes: rep?.scopes.filter((s) => s.scope !== 'provider') ?? [],
-		mems,
+		memory,
 		write: write ?? false,
 		cmds: cmds ?? false,
 		autoCount: sessions.filter((c) => c.autoApprove === true).length,
 		sessionCount: sessions.length
 	};
-}
-
-/** The project's sessions that keep a memory doc, newest first, a handful at
- *  a time: the docs are per session, so the rail names their sessions. */
-async function loadMems(sessions: Conversation[]): Promise<{ id: string; title: string }[]> {
-	const head = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
-	const flags = await Promise.all(head.map((c) => memoryDocExists(c.id).catch(() => false)));
-	return head.filter((_, i) => flags[i]).map((c) => ({ id: c.id, title: c.title || t('chat.newChat') }));
 }
 
 async function undo(file: PanelFile): Promise<void> {
@@ -317,13 +313,13 @@ async function undo(file: PanelFile): Promise<void> {
 			<p class="empty">{t('rail.empty')}</p>
 		{/each}
 		<p class="sub">{t('rail.memory')}</p>
-		{#each detail.mems as mem (mem.id)}
-			<div class="plain" title={mem.title}>
-				<span class="change-name">{mem.title}</span>
+		{#if detail.memory}
+			<div class="plain">
+				<span class="change-name">{t('rail.projectMemory')}</span>
 			</div>
 		{:else}
 			<p class="empty">{t('rail.noMemory')}</p>
-		{/each}
+		{/if}
 	{/if}
 {/snippet}
 
@@ -383,7 +379,7 @@ async function undo(file: PanelFile): Promise<void> {
 			none,
 			detail === null
 				? ''
-				: String(detail.scopes.length + detail.mems.length),
+				: String(detail.scopes.length + (detail.memory ? 1 : 0)),
 			rulesMemoryBody
 		)}
 		{@render secHead('access', t('rail.access'), none, '', accessBody)}

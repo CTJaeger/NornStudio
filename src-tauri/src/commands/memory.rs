@@ -1,10 +1,16 @@
-//! Per-conversation memory documents (Phase 3e). One markdown file per
-//! conversation in the config dir: the code editor opens and saves it through
+//! Memory documents (Phase 3e). One markdown file per project — a chat
+//! outside a project keeps one of its own — in the config dir: the code editor opens and saves it through
 //! the normal file flow (`memory_path` hands the editor the real path), while
 //! the runner injects it into chat turns' system section — best-effort, like
 //! skills: a read error warns and skips, never fails the turn. The doc is on
 //! by default and empty until written, so cost is zero until someone fills
 //! it in.
+//!
+//! Project memory (user ask 2026-12-18): what worked — how to reach a
+//! machine, how to build, test or start the project — belongs to the
+//! project, not to the one chat that found it out. Every chat in a project
+//! reads and writes the same doc; a chat doc from before folds into its
+//! project's doc on first use and is kept under `memory/merged/`.
 //!
 //! Phase 3f adds the write side: the `memory_note` tool lets the model append
 //! timestamped bullets under a `## Model notes` heading. Append-only from the
@@ -12,8 +18,9 @@
 //! writing a correction note), bounded in size, no approval card.
 
 use std::io::Read as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use sha2::{Digest as _, Sha256};
 use tauri::{AppHandle, Manager as _};
 
 use crate::providers::ToolSpec;
@@ -36,23 +43,198 @@ const MAX_NOTE_DOC_BYTES: usize = 256 * 1024;
 /// One note is a bullet, not an essay.
 const MAX_NOTE_CHARS: usize = 2000;
 
-fn memory_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
-    validate_entity_id(id)?;
+fn memory_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
         .map_err(|e| format!("cannot resolve config dir: {e}"))?;
-    Ok(dir.join("memory").join(format!("{id}.md")))
+    Ok(dir.join("memory"))
 }
 
-/// The editor path of a conversation's memory doc. The file is created empty
-/// on demand so the editor can open it like any other file; an empty doc
-/// injects nothing.
+fn memory_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    validate_entity_id(id)?;
+    Ok(memory_dir(app)?.join(format!("{id}.md")))
+}
+
+/// The project's doc, keyed by its root so it never lands inside the
+/// project itself (no git, no sharing by accident).
+fn project_file(app: &AppHandle, root: &str) -> Result<PathBuf, String> {
+    Ok(memory_dir(app)?
+        .join("projects")
+        .join(format!("{}.md", project_key(root, cfg!(windows)))))
+}
+
+/// Stable file key of a project root: the same folder however it is spelled
+/// (separator, trailing slash, and on Windows the letter case). SHA-256 of the
+/// normalised root, truncated to 8 bytes (16 hex chars): a fixed, collision-
+/// resistant digest, so two distinct roots cannot share a doc by hashing alike
+/// (a hand-rolled 64-bit hash could). `fold_case` is set on Windows, where the
+/// filesystem treats the letter case as equal.
+fn project_key(root: &str, fold_case: bool) -> String {
+    let mut norm = root.trim().replace('\\', "/");
+    while norm.len() > 1 && norm.ends_with('/') {
+        norm.pop();
+    }
+    if fold_case {
+        norm = norm.to_lowercase();
+    }
+    let digest = Sha256::digest(norm.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The doc a chat reads and writes: its project's, else its own. `None`
+/// when there is neither a project nor a conversation scope.
+pub fn doc_path(
+    app: &AppHandle,
+    conversation_id: Option<&str>,
+    project_root: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(root) = project_root.filter(|r| !r.trim().is_empty()) {
+        return project_file(app, root).ok();
+    }
+    memory_file(app, conversation_id?).ok()
+}
+
+/// Whether the conversation still has a doc of its own (a stat).
+pub fn chat_doc_exists(app: &AppHandle, conversation_id: &str) -> bool {
+    memory_file(app, conversation_id).is_ok_and(|p| p.exists())
+}
+
+/// Folds a chat's own doc into its project's doc, once: the user text is
+/// added above, the notes join the project's notes, and the chat doc moves
+/// to `memory/merged/` (kept, not deleted). `Ok(false)` when the chat has
+/// no doc of its own.
+pub fn merge_chat_into_project(
+    app: &AppHandle,
+    conversation_id: &str,
+    root: &str,
+) -> Result<bool, String> {
+    let chat = memory_file(app, conversation_id)?;
+    if !chat.exists() {
+        return Ok(false);
+    }
+    let project = project_file(app, root)?;
+    let parent = project
+        .parent()
+        .ok_or_else(|| "invalid memory path".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create memory dir: {e}"))?;
+    let _guard = crate::commands::fs::reserve_in_flight(vec![chat.clone(), project.clone()])?;
+    let chat_text = match std::fs::read_to_string(&chat) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot read memory doc: {e}")),
+    };
+    let project_text = match std::fs::read_to_string(&project) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read memory doc: {e}")),
+    };
+    let merged = merge_docs(&project_text, &chat_text);
+    let temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("cannot create temp file: {e}"))?;
+    std::fs::write(temp.path(), &merged).map_err(|e| format!("cannot write temp file: {e}"))?;
+    temp.persist(&project)
+        .map_err(|e| format!("cannot replace {}: {e}", project.display()))?;
+    let kept = memory_dir(app)?.join("merged");
+    std::fs::create_dir_all(&kept).map_err(|e| format!("cannot create memory dir: {e}"))?;
+    let (stamp, _) = crate::commands::audit::utc_stamp();
+    std::fs::rename(&chat, kept.join(format!("{conversation_id}-{stamp}.md")))
+        .map_err(|e| format!("cannot move the merged chat doc: {e}"))?;
+    Ok(true)
+}
+
+/// The project doc with a chat doc folded in: the chat's user text joins
+/// the project's (unless it is already there), its notes join the project's
+/// notes (exact repeats once), under one notes heading.
+fn merge_docs(project: &str, chat: &str) -> String {
+    let (project_user, project_notes) = split_doc(project);
+    let (chat_user, chat_notes) = split_doc(chat);
+    let mut out = project_user.trim().to_string();
+    let chat_user = chat_user.trim();
+    if !chat_user.is_empty() && !out.contains(chat_user) {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(chat_user);
+    }
+    let mut notes: Vec<&str> = project_notes
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    for line in chat_notes.lines().filter(|l| !l.trim().is_empty()) {
+        if !notes.contains(&line) {
+            notes.push(line);
+        }
+    }
+    if !notes.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(NOTE_HEADING);
+        out.push('\n');
+        for line in notes {
+            out.push_str(line);
+            out.push('\n');
+        }
+    } else if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+/// A doc's user part and its notes (the text after the notes heading line).
+fn split_doc(text: &str) -> (&str, &str) {
+    match heading_pos(text) {
+        Some(pos) => {
+            let after = &text[pos + NOTE_HEADING.len()..];
+            let notes = after.split_once('\n').map_or("", |(_, rest)| rest);
+            (&text[..pos], notes)
+        }
+        None => (text, ""),
+    }
+}
+
+/// Folds the given chats' own docs into the project's doc and says whether
+/// the project has one — the project rail asks this, so the old chat docs
+/// move over as soon as their project is opened.
 #[tauri::command]
-pub async fn memory_path(app: AppHandle, conversation_id: String) -> Result<String, String> {
+pub async fn memory_project_merge(
+    app: AppHandle,
+    workspace: String,
+    conversation_ids: Vec<String>,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        for id in &conversation_ids {
+            if let Err(e) = merge_chat_into_project(&app, id, &workspace) {
+                log::warn!("memory: cannot fold chat {id} into the project: {e}");
+            }
+        }
+        let path = project_file(&app, &workspace)?;
+        Ok(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The editor path of the chat's memory doc — its project's, or its own
+/// outside a project. The file is created empty on demand so the editor can
+/// open it like any other file; an empty doc injects nothing.
+#[tauri::command]
+pub async fn memory_path(
+    app: AppHandle,
+    conversation_id: String,
+    workspace: Option<String>,
+) -> Result<String, String> {
     let id = conversation_id.clone();
     tokio::task::spawn_blocking(move || {
-        let path = memory_file(&app, &id)?;
+        let root = workspace.filter(|w| !w.trim().is_empty());
+        if let Some(root) = root.as_deref()
+            && let Err(e) = merge_chat_into_project(&app, &id, root)
+        {
+            log::warn!("memory: cannot fold chat {id} into the project: {e}");
+        }
+        let path = doc_path(&app, Some(&id), root.as_deref())
+            .ok_or_else(|| "no memory doc for this chat".to_string())?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create memory dir: {e}"))?;
@@ -98,18 +280,10 @@ pub async fn memory_delete(app: AppHandle, conversation_id: String) -> Result<()
     .map_err(|e| e.to_string())?
 }
 
-/// Cheap existence check for the runner's early-out: the common chat turn has
-/// no memory doc (it is created on first editor open), so the turn should not
-/// pay a blocking-pool hop for a stat. Microseconds against a multi-second
-/// turn.
-pub fn doc_exists(app: &AppHandle, conversation_id: Option<&str>) -> bool {
-    let Some(id) = conversation_id else {
-        return false;
-    };
-    match memory_file(app, id) {
-        Ok(p) => p.exists(),
-        Err(_) => false,
-    }
+/// Existence check for the delete cleanup offer: does the conversation
+/// still keep a doc of its own?
+fn doc_exists(app: &AppHandle, conversation_id: Option<&str>) -> bool {
+    conversation_id.is_some_and(|id| chat_doc_exists(app, id))
 }
 
 /// The injection text for one chat turn: `None` when there is no doc, it is
@@ -122,13 +296,8 @@ pub fn doc_exists(app: &AppHandle, conversation_id: Option<&str>) -> bool {
 /// between the windows and inject head-only, hiding the newest notes. A doc
 /// past the cap is already in "trim it in the editor" territory: only its
 /// first budget bytes are read, and it injects head-only.
-pub fn load_for_turn(app: &AppHandle, conversation_id: Option<&str>) -> Option<String> {
-    let id = conversation_id?;
-    let path = match memory_file(app, id) {
-        Ok(p) => p,
-        Err(_) => return None,
-    };
-    let mut file = match std::fs::File::open(&path) {
+pub fn load_for_turn(path: &Path, project: bool) -> Option<String> {
+    let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
             log::warn!("memory: cannot read {}: {e}", path.display());
@@ -144,10 +313,13 @@ pub fn load_for_turn(app: &AppHandle, conversation_id: Option<&str>) -> Option<S
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let text = String::from_utf8_lossy(&buf).into_owned();
     let body = inject_body(&text, size > budget)?;
-    Some(format!(
-        "Conversation memory (user-curated, keep in mind for this conversation):\n{}",
-        body
-    ))
+    let title = if project {
+        "Project memory (what worked in this project before: reach machines, build, test \
+and start it the way written here before trying anything else):"
+    } else {
+        "Conversation memory (user-curated, keep in mind for this conversation):"
+    };
+    Some(format!("{title}\n{body}"))
 }
 
 /// Pure injection body: the capped copy of a memory doc. `truncated` means
@@ -238,15 +410,24 @@ fn cut_tail_bytes(text: &str, cap: usize) -> &str {
 /// The tool spec for model-written memory notes (Phase 3f). The description
 /// tells the model WHEN to use it — sparingly, for durable facts — so the
 /// doc does not fill with trivia, and states the append-only contract.
-pub fn memory_note_spec() -> ToolSpec {
-    ToolSpec {
-        name: "memory_note".into(),
-        description: "Append one durable note to the user-visible memory doc for this \
+pub fn memory_note_spec(project: bool) -> ToolSpec {
+    let description = if project {
+        "Append one durable note to this project's memory doc, which every chat in the \
+project reads first. Record what worked here, once it worked in this turn: how to reach a \
+machine (the exact ssh command, user and host), how to build, test or start the project, \
+paths, and pitfalls with their fix. Never record a guess, and never a password, key, token \
+or other secret. Notes are timestamped bullets under a \"Model notes\" heading; you cannot \
+edit or delete earlier notes — to correct one, append a new note saying what changed."
+    } else {
+        "Append one durable note to the user-visible memory doc for this \
 conversation. Use sparingly: record facts, decisions and preferences that future turns \
 of this conversation should remember. Notes are timestamped bullets under a \"Model notes\" \
 heading; you cannot edit or delete earlier notes — to correct one, append a new note \
 saying what changed."
-            .into(),
+    };
+    ToolSpec {
+        name: "memory_note".into(),
+        description: description.into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -319,18 +500,39 @@ fn parse_note_arguments(arguments: &str) -> Result<String, String> {
         .ok_or_else(|| "arguments need a \"text\" string".to_string())
 }
 
-/// Appends one model-written note to the conversation's memory doc
-/// (Phase 3f). The runner calls this from the `memory_note` tool branch;
-/// every refusal comes back as the tool result to the model, never as a
-/// failed turn. The write is atomic (temp + rename), like the checkpoints.
-pub fn append_note(
-    app: &AppHandle,
-    conversation_id: Option<&str>,
-    arguments: &str,
-) -> Result<(), String> {
-    let id = conversation_id.ok_or_else(|| "no conversation scope for memory notes".to_string())?;
+/// A note must not carry a secret: the doc rides along in every turn of the
+/// project, to whatever provider the chat uses.
+fn refuse_secret(text: &str) -> Result<(), String> {
+    const MARKS: [&str; 6] = [
+        "-----begin",
+        "private key",
+        "ghp_",
+        "github_pat_",
+        "sk-ant-",
+        "sk-proj-",
+    ];
+    let lower = text.to_lowercase();
+    if MARKS.iter().any(|m| lower.contains(m)) {
+        return Err(
+            "memory notes must not contain keys, tokens or other secrets; note where \
+the secret lives (a file name, a setting), never the secret itself"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Appends one model-written note to the chat's memory doc — its project's,
+/// or its own outside a project (Phase 3f). The runner calls this from the
+/// `memory_note` tool branch; every refusal comes back as the tool result to
+/// the model, never as a failed turn. The write is atomic (temp + rename),
+/// like the checkpoints.
+pub fn append_note(path: Option<&Path>, arguments: &str) -> Result<(), String> {
+    let path = path
+        .ok_or_else(|| "no conversation scope for memory notes".to_string())?
+        .to_path_buf();
     let text = parse_note_arguments(arguments)?;
-    let path = memory_file(app, id)?;
+    refuse_secret(&text)?;
     let parent = path
         .parent()
         .ok_or_else(|| "invalid memory path".to_string())?;
@@ -560,5 +762,53 @@ mod tests {
     fn build_note_trims_surrounding_whitespace_of_the_note() {
         let out = build_note("", "  spaced note  ").unwrap();
         assert!(out.ends_with("] spaced note\n"));
+    }
+
+    #[test]
+    fn a_project_keeps_its_key_however_the_root_is_spelled() {
+        let key = project_key("D:\\Work\\shop", true);
+        assert_eq!(key, project_key("d:/work/shop/", true));
+        assert_eq!(key, project_key("  D:/Work/shop//", true));
+        assert_ne!(key, project_key("D:/Work/shop2", true));
+        assert_eq!(key.len(), 16);
+        // Without case folding (Linux, macOS) the case tells folders apart.
+        assert_ne!(
+            project_key("/home/a/Shop", false),
+            project_key("/home/a/shop", false)
+        );
+    }
+
+    #[test]
+    fn a_chat_doc_folds_into_the_project_doc() {
+        let project = "Build with npm run build.\n\n## Model notes\n- [2026-12-17 10:00 UTC] tests: npm test\n";
+        let chat = "Answer in German.\n\n## Model notes\n- [2026-12-01 09:00 UTC] host: ssh -i ~/.ssh/id_box someone@10.0.0.5\n- [2026-12-17 10:00 UTC] tests: npm test\n";
+        let merged = merge_docs(project, chat);
+        assert_eq!(
+            merged,
+            "Build with npm run build.\n\nAnswer in German.\n\n## Model notes\n\
+- [2026-12-17 10:00 UTC] tests: npm test\n\
+- [2026-12-01 09:00 UTC] host: ssh -i ~/.ssh/id_box someone@10.0.0.5\n"
+        );
+        // Folding the same chat again changes nothing.
+        assert_eq!(merge_docs(&merged, chat), merged);
+    }
+
+    #[test]
+    fn a_chat_doc_starts_an_empty_project_doc() {
+        assert_eq!(
+            merge_docs("", "## Model notes\n- [x] one\n"),
+            "## Model notes\n- [x] one\n"
+        );
+        assert_eq!(merge_docs("", "only user text\n"), "only user text\n");
+        assert_eq!(merge_docs("", ""), "");
+    }
+
+    #[test]
+    fn notes_refuse_secrets_but_take_where_they_live() {
+        assert!(refuse_secret("ssh -i ~/.ssh/id_box someone@10.0.0.5 works").is_ok());
+        assert!(refuse_secret("the token is in Settings > Providers").is_ok());
+        assert!(refuse_secret("-----BEGIN OPENSSH PRIVATE KEY----- abc").is_err());
+        assert!(refuse_secret("use ghp_abcdef123 for the api").is_err());
+        assert!(refuse_secret("key sk-ant-api03-xyz").is_err());
     }
 }
