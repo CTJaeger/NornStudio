@@ -1601,6 +1601,31 @@ mod tests {
         assert_eq!(asked(&["wget", "http://10.0.0.5/"]), None);
     }
 
+    /// What the run_command description promises the model: a check
+    /// written to a file in the project counts as project work, the same
+    /// code inline never does (user report 2026-12-19: a syntax check as
+    /// `cmd /c "node -e …"` asked on every call).
+    #[test]
+    fn a_script_file_is_project_work_inline_code_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("check.js"), "x").unwrap();
+        let verdict = |words: &[&str]| classify(&argv(words), dir.path(), false);
+        assert!(matches!(
+            verdict(&["node", "check.js"]),
+            Verdict::Project(_)
+        ));
+        for words in [
+            &["node", "-e", "console.log(1)"][..],
+            &["cmd", "/c", "node -e \"console.log(1)\""],
+            &["python", "-c", "print(1)"],
+        ] {
+            assert!(
+                !matches!(verdict(words), Verdict::Project(_) | Verdict::Safe),
+                "{words:?}"
+            );
+        }
+    }
+
     #[test]
     fn work_inside_the_project_can_be_allowed() {
         let dir = tempfile::tempdir().unwrap();

@@ -19,8 +19,9 @@
 //!   headers and follows no redirects (a registered URL is contacted
 //!   exactly as typed); bodies are capped at 64 KiB via the shared
 //!   `read_capped`. An identified server may get ONE follow-up models
-//!   fetch, so the request count is bounded by the candidate count —
-//!   closed ports fail on connection-refused without a timeout wait.
+//!   fetch (ComfyUI two: its checkpoint and diffusion-model lists), so the
+//!   request count is bounded by the candidate count — closed ports fail
+//!   on connection-refused without a timeout wait.
 //! - API keys are never sent or stored here: discovery only. A registered
 //!   tool's key travels through the normal provider keyring flow when the
 //!   tool is used as a provider.
@@ -50,8 +51,8 @@ pub struct DiscoveredTool {
     pub tool: String,
     /// `text` (chat models) or `image` (generation tool).
     pub capability: String,
-    /// Served model ids (empty for generation tools), capped at
-    /// [`MAX_MODELS`].
+    /// Served model ids, capped at [`MAX_MODELS`]. ComfyUI: its diffusion
+    /// models, then its checkpoints; other generation tools: empty.
     pub models: Vec<String>,
     /// One-line server info (version, context window, device) or None.
     pub detail: Option<String>,
@@ -353,16 +354,24 @@ async fn probe_llamacpp(client: &reqwest::Client, base: &str) -> Option<Discover
 
 /// ComfyUI: `GET /system_stats` (shape verified live 2026-12-07:
 /// `{"system":{"comfyui_version":...},"devices":[{"name","vram_total"}]}`).
+/// Once identified, the same two loader lists `generate_image` reads name
+/// what the server holds, so the tools page shows its models instead of a
+/// bare "connected" (user ask 2026-12-19). A list that cannot be read only
+/// leaves it out: the server is still reported.
 async fn probe_comfyui(client: &reqwest::Client, base: &str) -> Option<DiscoveredTool> {
     let v = get_json(client, &format!("{base}/system_stats")).await?;
     if v.get("system").is_none() && v.get("devices").is_none() {
         return None;
     }
+    let (unets, checkpoints) = tokio::join!(
+        loader_names(client, base, "UNETLoader", "unet_name"),
+        loader_names(client, base, "CheckpointLoaderSimple", "ckpt_name")
+    );
     Some(DiscoveredTool {
         base_url: base.to_string(),
         tool: "comfyui".to_string(),
         capability: "image".to_string(),
-        models: vec![],
+        models: comfy_models(unets.unwrap_or_default(), checkpoints.unwrap_or_default()),
         detail: comfy_detail(&v),
         auth_required: false,
     })
@@ -482,6 +491,22 @@ fn normalize_base(raw: &str) -> Option<String> {
         return None;
     }
     Some(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// ComfyUI's model list for the tools page: diffusion models first, then
+/// checkpoints, deduped and capped like every other list (the view keys
+/// its chips by name).
+fn comfy_models(unets: Vec<String>, checkpoints: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in unets.into_iter().chain(checkpoints) {
+        if out.len() >= MAX_MODELS {
+            break;
+        }
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// Model ids from an OpenAI-shaped `{"data":[{"id":...}]}` response.
@@ -1590,6 +1615,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn comfy_models_list_diffusion_models_then_checkpoints() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            comfy_models(
+                names(&["z_image_turbo_bf16.safetensors", "", "shared.safetensors"]),
+                names(&["sdxl_base.safetensors", "shared.safetensors"])
+            ),
+            names(&[
+                "z_image_turbo_bf16.safetensors",
+                "shared.safetensors",
+                "sdxl_base.safetensors"
+            ])
+        );
+        let many: Vec<String> = (0..MAX_MODELS + 5).map(|i| format!("m{i}")).collect();
+        assert_eq!(comfy_models(many, names(&["late"])).len(), MAX_MODELS);
     }
 
     #[test]

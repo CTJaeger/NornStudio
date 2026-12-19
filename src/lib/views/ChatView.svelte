@@ -21,6 +21,7 @@ import {
 	type StreamSeg,
 	type ToolActivity
 } from '../stores/chat.svelte';
+import { reach } from '../stores/reach.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { advance } from '../smooth';
@@ -419,13 +420,14 @@ async function deleteCheckpointRow(id: string): Promise<void> {
 	if (await chat.deleteCheckpoint(convId, id)) void refreshCheckpoints();
 }
 
-/** Opens the conversation's memory doc in the code editor; the doc is a real
- *  file in the config dir, so the normal open/save flow applies. */
+/** Opens the chat's memory doc — its project's, or its own outside a
+ *  project — in the code editor; the doc is a real file in the config dir,
+ *  so the normal open/save flow applies. */
 async function openMemory(): Promise<void> {
 	const id = chat.active?.id;
 	if (!id) return;
 	try {
-		const path = await memoryPath(id);
+		const path = await memoryPath(id, chat.activeWorkspace);
 		await ui.openFile(path);
 	} catch (err) {
 		chat.error = `${t('chat.memoryFailed')}: ${String(err)}`;
@@ -670,6 +672,7 @@ const RULE_SCOPES: (keyof RulesEnabled)[] = ['global', 'project', 'provider'];
 
 onMount(() => {
 	chat.init();
+	reach.init();
 	// Preload the picker's slug set so hand-typed /name tokens resolve from
 	// the first turn; the open-transition refresh stays throttled.
 	refreshSkillOptions(true);
@@ -1771,7 +1774,13 @@ function newChat(): void {
 													: draftBody(draft.text)}</pre>
 										{/if}
 									{:else if !cardPending && !stream.autoContinueSecs && !stream.tools.some((tool) => tool.ok === undefined) && nowMs - stream.lastEventAt > SILENCE_SECS * 1000}
-										<p class="draft-wait">{t('chat.draft.wait')} … {elapsedLabel(stream.lastEventAt)}</p>
+										<!-- The same line as the draft's: spinner, label and
+										     clock in place, so waiting turns into thinking
+										     without a second look (user ask 2026-12-19). -->
+										<p class="draft-wait">
+											<span class="spin" aria-hidden="true"></span>
+											{t('chat.draft.wait')} · {elapsedLabel(stream.lastEventAt)}
+										</p>
 									{:else if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
 										<p class="seg-prose"><span class="cursor">▍</span></p>
 									{/if}
@@ -2243,6 +2252,14 @@ function newChat(): void {
 					{/if}
 				</div>
 				{#if chat.providers.length}
+					<span
+						class="reach {reach.state}"
+						role="img"
+						aria-label={t(`chat.reach.${reach.state}`)}
+						title={reach.state === 'down'
+							? `${t('chat.reach.down')}: ${reach.detail}`
+							: t(`chat.reach.${reach.state}`)}
+					></span>
 					<span class="select-wrap status-select">
 						<select
 							aria-label={t('chat.model')}
@@ -3605,6 +3622,24 @@ function newChat(): void {
 	.status-select::after {
 		right: 9px;
 		border-width: 4px 3.5px 0;
+	}
+	/* Whether the chosen model's server answers; grey until the first check. */
+	.reach {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		margin: 0 -4px 0 6px;
+		border-radius: 50%;
+		background: var(--fg-muted);
+		opacity: 0.5;
+	}
+	.reach.ok {
+		background: var(--fg-success);
+		opacity: 1;
+	}
+	.reach.down {
+		background: var(--fg-error);
+		opacity: 1;
 	}
 	.status-select:hover select {
 		background: var(--bg-hover);
