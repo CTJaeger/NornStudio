@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The tools page shows what a ComfyUI server holds** — its diffusion
   models and checkpoints, read from the same lists image generation
   uses, instead of only "connected".
+- **Work time per chat** — the project rail shows how long the model
+  worked in the open chat and on what: thinking and answering, writing
+  files, commands (with their failures), research, reading and searching,
+  the preview, and the time cards waited for you. Turns from before this
+  change count their calls only.
 
 ### Changed
 

@@ -25,6 +25,7 @@ import {
 	type RuleScopeReport
 } from '../ipc';
 import { sideFile } from '../stores/sidefile.svelte';
+import { WORK_KINDS, workDuration, workStats, type WorkKind } from '../workstats';
 
 interface PanelFile {
 	path: string;
@@ -94,6 +95,16 @@ function buildFiles(conv: Conversation): PanelFile[] {
  *  (welcome screen). The changes side is scoped to it, never to a project's
  *  whole history. */
 const activeConv = $derived(chat.conversations.find((c) => c.id === chat.activeId) ?? null);
+/** How long the model worked in the open chat, and on what. */
+const work = $derived(activeConv === null ? null : workStats(activeConv.messages));
+const WORK_LABELS: Record<WorkKind, string> = {
+	files: 'rail.workFiles',
+	commands: 'rail.workCommands',
+	research: 'rail.workResearch',
+	reading: 'rail.workReading',
+	preview: 'rail.workPreview',
+	other: 'rail.workOther'
+};
 const files = $derived(activeConv === null ? [] : buildFiles(activeConv));
 const totalAdded = $derived(files.reduce((sum, f) => sum + f.added, 0));
 const totalRemoved = $derived(files.reduce((sum, f) => sum + f.removed, 0));
@@ -350,6 +361,39 @@ async function undo(file: PanelFile): Promise<void> {
 	{/if}
 {/snippet}
 
+{#snippet workRow(label: string, ms: number | null, calls: number | null, failed: number)}
+	<div class="plain">
+		<span class="change-name">{label}</span>
+		{#if calls !== null}
+			<span class="state" class:bad={failed > 0}>
+				{failed > 0
+					? t('rail.workCallsFailed').replace('{n}', String(calls)).replace('{f}', String(failed))
+					: t('rail.workCalls').replace('{n}', String(calls))}
+			</span>
+		{/if}
+		<span class="state work-time">{ms === null ? '–' : workDuration(ms)}</span>
+	</div>
+{/snippet}
+
+{#snippet workBody()}
+	{#if work === null}
+		<p class="empty">{t('changes.noChat')}</p>
+	{:else}
+		{@const timed = work.measuredTurns > 0}
+		{@render workRow(t('rail.workTotal'), timed ? work.totalMs : null, null, 0)}
+		{@render workRow(t('rail.workThink'), timed ? work.thinkMs : null, null, 0)}
+		{#each WORK_KINDS as kind (kind)}
+			{@const row = work.kinds[kind]}
+			{#if row.calls > 0}
+				{@render workRow(t(WORK_LABELS[kind]), timed ? row.ms : null, row.calls, row.failed)}
+			{/if}
+		{/each}
+		{#if work.waitMs > 0}
+			{@render workRow(t('rail.workWait'), work.waitMs, null, 0)}
+		{/if}
+	{/if}
+{/snippet}
+
 <div class="rail">
 	{#if project}
 		<div class="proj">
@@ -358,6 +402,13 @@ async function undo(file: PanelFile): Promise<void> {
 		</div>
 	{/if}
 	{@render secHead('changes', t('changes.title'), liveBadge, `+${totalAdded} −${totalRemoved}`, changesBody)}
+	{@render secHead(
+		'work',
+		t('rail.work'),
+		none,
+		work !== null && work.measuredTurns > 0 ? workDuration(work.totalMs) : '',
+		workBody
+	)}
 	{#if project}
 		{@render secHead(
 			'outputs',
@@ -550,6 +601,10 @@ async function undo(file: PanelFile): Promise<void> {
 	}
 	.state.bad {
 		color: var(--fg-error);
+	}
+	.work-time {
+		min-width: 64px;
+		text-align: right;
 	}
 	.change.undone .change-name {
 		text-decoration: line-through;
