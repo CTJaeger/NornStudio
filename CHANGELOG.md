@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One live line while the model works** — waiting for the model looks
   like the thinking line (spinner, the same place) and its clock runs on
   when the model starts thinking instead of restarting at 0:00.
+- **"Always allow" for a machine holds for the project** — ssh, Remote
+  Desktop and requests into the own network to one destination are kept
+  per project folder, so a new chat or a restart no longer asks for the
+  same machine again. The project rail lists them under Access, each with
+  a revoke. PowerShell as a whole and chats without a project stay
+  per conversation.
 
 ### Fixed
 

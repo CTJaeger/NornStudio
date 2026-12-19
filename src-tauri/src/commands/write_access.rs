@@ -8,6 +8,13 @@
 //!
 //! Commands: a list of its own, for the folders where project work
 //! (see `command_guard::Verdict::Project`) runs without a card.
+//!
+//! Machines: per folder, the other computers the user allowed for good —
+//! ssh, Remote Desktop and requests into the own network, each to one
+//! destination. They were remembered per conversation only, so every new
+//! chat and every restart asked for the same machine again (user report
+//! 2026-12-18). PowerShell as a whole stays per conversation: it is no
+//! single destination.
 
 use std::path::{Path, PathBuf};
 
@@ -193,9 +200,14 @@ fn set_in(file: &Path, root: &Path, on: bool) -> Result<(), String> {
     if on {
         list.push(key);
     }
+    save(file, &list)
+}
+
+/// Replaces the file atomically: a crash mid-write never leaves half a list.
+fn save(file: &Path, value: &impl serde::Serialize) -> Result<(), String> {
     let dir = file.parent().ok_or("no config dir")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let bytes = serde_json::to_vec(&list).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let temp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|e| format!("cannot create temp file: {e}"))?;
     std::fs::write(temp.path(), bytes).map_err(|e| format!("cannot write temp file: {e}"))?;
@@ -204,8 +216,50 @@ fn set_in(file: &Path, root: &Path, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The grants a folder may keep for good: one destination each (see
+/// `command_guard::WideGrant::key`).
+fn machine_key_ok(key: &str) -> bool {
+    ["ssh:", "desktop:", "own-network:", "own-network-send:"]
+        .iter()
+        .any(|p| key.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+}
+
+type Machines = std::collections::BTreeMap<String, Vec<String>>;
+
+fn load_machines(file: &Path) -> Machines {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn machines_in(file: &Path, root: &Path) -> Vec<String> {
+    grant_key(root)
+        .and_then(|key| load_machines(file).remove(&key))
+        .unwrap_or_default()
+}
+
+fn set_machine_in(file: &Path, root: &Path, machine: &str, on: bool) -> Result<(), String> {
+    let key = grant_key(root)
+        .ok_or_else(|| "this folder is too broad to keep a machine for".to_string())?;
+    if on && !machine_key_ok(machine) {
+        return Err(format!("not a machine grant: {machine}"));
+    }
+    let mut all = load_machines(file);
+    let list = all.entry(key.clone()).or_default();
+    list.retain(|m| m != machine);
+    if on {
+        list.push(machine.to_string());
+    }
+    if list.is_empty() {
+        all.remove(&key);
+    }
+    save(file, &all)
+}
+
 const WRITE: &str = "write-access.json";
 const COMMANDS: &str = "command-access.json";
+const MACHINES: &str = "machine-access.json";
 
 fn grants_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let dir = app
@@ -229,6 +283,39 @@ pub fn commands_granted(app: &AppHandle, root: &Path) -> bool {
 
 pub fn grant_commands(app: &AppHandle, root: &Path) -> Result<(), String> {
     set_in(&grants_file(app, COMMANDS)?, root, true)
+}
+
+/// Whether the folder keeps one of these machine grants.
+pub fn machine_granted(app: &AppHandle, root: &Path, keys: &[String]) -> bool {
+    grants_file(app, MACHINES).is_ok_and(|f| {
+        let kept = machines_in(&f, root);
+        keys.iter().any(|k| kept.contains(k))
+    })
+}
+
+/// Keeps a machine grant for the folder; false when the grant or the folder
+/// does not qualify (the caller remembers it for the conversation then).
+pub fn grant_machine(app: &AppHandle, root: &Path, key: &str) -> bool {
+    if !machine_key_ok(key) || is_broad(root) {
+        return false;
+    }
+    match grants_file(app, MACHINES).and_then(|f| set_machine_in(&f, root, key, true)) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("the machine grant was not saved: {e}");
+            false
+        }
+    }
+}
+
+#[tauri::command]
+pub fn machine_access_list(app: AppHandle, root: String) -> Vec<String> {
+    grants_file(&app, MACHINES).map_or_else(|_| Vec::new(), |f| machines_in(&f, Path::new(&root)))
+}
+
+#[tauri::command]
+pub fn machine_access_remove(app: AppHandle, root: String, key: String) -> Result<(), String> {
+    set_machine_in(&grants_file(&app, MACHINES)?, Path::new(&root), &key, false)
 }
 
 #[tauri::command]
@@ -317,6 +404,47 @@ mod tests {
         assert!(!granted_in(&file, dir.path()));
         set_in(&file, &a, false).unwrap();
         assert!(!granted_in(&file, &a));
+    }
+
+    #[test]
+    fn machines_are_kept_per_folder_and_can_be_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cfg").join("machine-access.json");
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        set_machine_in(&file, &a, "ssh:user@10.0.0.5", true).unwrap();
+        set_machine_in(&file, &a, "ssh:user@10.0.0.5", true).unwrap();
+        set_machine_in(&file, &a, "desktop:10.0.0.6", true).unwrap();
+        assert_eq!(
+            machines_in(&file, &a),
+            vec!["ssh:user@10.0.0.5", "desktop:10.0.0.6"]
+        );
+        assert!(machines_in(&file, &b).is_empty());
+        set_machine_in(&file, &a, "ssh:user@10.0.0.5", false).unwrap();
+        assert_eq!(machines_in(&file, &a), vec!["desktop:10.0.0.6"]);
+        set_machine_in(&file, &a, "desktop:10.0.0.6", false).unwrap();
+        assert!(load_machines(&file).is_empty());
+    }
+
+    #[test]
+    fn only_single_destinations_are_kept_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("machine-access.json");
+        let a = dir.path().join("a");
+        std::fs::create_dir(&a).unwrap();
+        for key in ["program:powershell", "ssh:", "[\"rm\",\"x\"]", "tool:web"] {
+            assert!(set_machine_in(&file, &a, key, true).is_err(), "{key}");
+        }
+        for key in [
+            "ssh:user@10.0.0.5",
+            "desktop:10.0.0.6",
+            "own-network:10.0.0.7",
+            "own-network-send:10.0.0.7",
+        ] {
+            assert!(set_machine_in(&file, &a, key, true).is_ok(), "{key}");
+        }
     }
 
     #[test]

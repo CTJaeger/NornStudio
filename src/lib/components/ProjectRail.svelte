@@ -18,6 +18,8 @@ import { ui } from '../stores/ui.svelte';
 import {
 	commandAccessGet,
 	listDir,
+	machineAccessList,
+	machineAccessRemove,
 	memoryProjectMerge,
 	rulesReport,
 	writeAccessGet,
@@ -51,6 +53,8 @@ interface RailDetail {
 	memory: boolean;
 	write: boolean;
 	cmds: boolean;
+	/** Machines the project allowed for good, as grant keys. */
+	machines: string[];
 	autoCount: number;
 	sessionCount: number;
 }
@@ -176,7 +180,7 @@ async function loadDetail(
 	seq: number,
 	sessions: Conversation[]
 ): Promise<void> {
-	const [dirs, rep, write, cmds, memory] = await Promise.all([
+	const [dirs, rep, write, cmds, memory, machines] = await Promise.all([
 		listDir(root).catch(() => null),
 		rulesReport(root, null, rules.enabled).catch(() => null),
 		writeAccessGet(root).catch(() => null),
@@ -184,7 +188,8 @@ async function loadDetail(
 		memoryProjectMerge(
 			root,
 			sessions.map((c) => c.id)
-		).catch(() => false)
+		).catch(() => false),
+		machineAccessList(root).catch(() => [])
 	]);
 	if (seq !== detailSeq) return;
 	detail = {
@@ -197,9 +202,34 @@ async function loadDetail(
 		memory,
 		write: write ?? false,
 		cmds: cmds ?? false,
+		machines,
 		autoCount: sessions.filter((c) => c.autoApprove === true).length,
 		sessionCount: sessions.length
 	};
+}
+
+const MACHINE_LABELS: Record<string, string> = {
+	ssh: 'rail.machineSsh',
+	desktop: 'rail.machineDesktop',
+	'own-network': 'rail.machineRead',
+	'own-network-send': 'rail.machineSend'
+};
+
+function machineLabel(key: string): string {
+	const cut = key.indexOf(':');
+	const label = MACHINE_LABELS[key.slice(0, cut)];
+	return label ? t(label).replace('{host}', key.slice(cut + 1)) : key;
+}
+
+async function forgetMachine(key: string): Promise<void> {
+	const shown = detail;
+	if (shown === null) return;
+	try {
+		await machineAccessRemove(shown.root, key);
+		if (detail === shown) detail = { ...shown, machines: shown.machines.filter((m) => m !== key) };
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
 }
 
 async function undo(file: PanelFile): Promise<void> {
@@ -350,6 +380,15 @@ async function undo(file: PanelFile): Promise<void> {
 				{detail.cmds ? t('rail.free') : t('rail.asks')}
 			</span>
 		</div>
+		{#each detail.machines as machine (machine)}
+			<div class="plain">
+				<span class="change-name" title={machine}>{machineLabel(machine)}</span>
+				<span class="state good">{t('rail.free')}</span>
+				<button class="change-undo" onclick={() => void forgetMachine(machine)}
+					>{t('rail.forget')}</button
+				>
+			</div>
+		{/each}
 		<div class="plain">
 			<span class="change-name">{t('rail.auto')}</span>
 			<span class="state">

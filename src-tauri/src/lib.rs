@@ -120,6 +120,8 @@ pub fn run() {
             commands::write_access::write_access_set,
             commands::write_access::command_access_get,
             commands::write_access::command_access_set,
+            commands::write_access::machine_access_list,
+            commands::write_access::machine_access_remove,
             commands::file_backups::file_backup_list,
             commands::file_backups::file_backup_deleted,
             commands::file_backups::file_backup_undelete,

@@ -547,6 +547,16 @@ export function commandAccessSet(root: string, on: boolean): Promise<void> {
 	return invoke<void>('command_access_set', { root, on });
 }
 
+/** The other computers this folder allowed for good, as grant keys
+ *  (`ssh:user@host`, `desktop:host`, `own-network:host`, …). */
+export function machineAccessList(root: string): Promise<string[]> {
+	return invoke<string[]>('machine_access_list', { root });
+}
+
+export function machineAccessRemove(root: string, key: string): Promise<void> {
+	return invoke<void>('machine_access_remove', { root, key });
+}
+
 /** A kept file that is gone from the disk; `path` is relative to the folder. */
 export interface DeletedFile {
 	id: string;
