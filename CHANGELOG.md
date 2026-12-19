@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The tools page shows what a ComfyUI server holds** — its diffusion
+  models and checkpoints, read from the same lists image generation
+  uses, instead of only "connected".
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed

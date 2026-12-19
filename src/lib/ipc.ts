@@ -938,7 +938,8 @@ export interface DiscoveredTool {
 	/** `text` = chat models (can become a provider via "Use"); `image` =
 	 *  generation tool (capability for the skills/agent layer). */
 	capability: 'text' | 'image';
-	/** Served model ids (empty for generation tools), capped by the scanner. */
+	/** Served model ids, capped by the scanner. ComfyUI lists its diffusion
+	 *  models and checkpoints; other generation tools none. */
 	models: string[];
 	/** One-line server info (version, context window, device); null = none. */
 	detail: string | null;
