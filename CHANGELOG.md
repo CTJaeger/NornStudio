@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The model runs its own checks from a file** — the command tool's
+  description tells it to write a check or helper into the project and
+  run it by its path: inline code (`node -e`, `python -c`, a script in
+  `cmd /c`) asks on every call, a project file runs without a card once
+  the project's commands are allowed.
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed
