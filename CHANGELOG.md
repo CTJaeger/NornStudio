@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while checking. Checked when the pick changes, when the window comes back,
   and once a minute.
 
+### Changed
+
+- **Memory belongs to the project** — every chat in a project reads and
+  writes one memory doc, so what worked once (how to reach a machine, how to
+  build, test or start the project) is there in the next chat too. The model
+  notes only what worked, never a secret. A chat's own doc from before folds
+  into its project's doc on first use; a chat outside a project keeps its own.
+
 ## [0.37.3] - 2026-12-18
 
 ### Fixed
