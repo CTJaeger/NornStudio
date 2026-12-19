@@ -418,6 +418,28 @@ export function keyDelete(providerId: string): Promise<void> {
 	return invoke<void>('key_delete', { providerId });
 }
 
+/** Search services for web_search (mirrors Rust `SearchConfig`). */
+export interface SearchConfig {
+	/** All services, most wanted first. */
+	order: string[];
+	/** The services that may be asked. */
+	on: string[];
+	searxngUrl: string;
+}
+
+export function searchConfigGet(): Promise<SearchConfig> {
+	return invoke<SearchConfig>('search_config_get');
+}
+
+export function searchConfigSet(config: SearchConfig): Promise<SearchConfig> {
+	return invoke<SearchConfig>('search_config_set', { config });
+}
+
+/** One test search against one service: the number of results. */
+export function searchServiceTest(id: string): Promise<number> {
+	return invoke<number>('search_service_test', { id });
+}
+
 /** Whether a secret is stored for a provider (presence only, never the value). */
 export function keyPresent(providerId: string): Promise<boolean> {
 	return invoke<boolean>('key_present', { providerId });

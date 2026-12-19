@@ -10,6 +10,7 @@ import SettingsSection from './SettingsSection.svelte';
 import SettingGroup from './SettingGroup.svelte';
 import SettingRow from './SettingRow.svelte';
 import Toggle from './Toggle.svelte';
+import SearchServices from './SearchServices.svelte';
 </script>
 
 <SettingsSection
@@ -51,4 +52,7 @@ import Toggle from './Toggle.svelte';
 			/>
 		</SettingRow>
 	</SettingGroup>
+	{#if settings.webTools}
+		<SearchServices />
+	{/if}
 </SettingsSection>

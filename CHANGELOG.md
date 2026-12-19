@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Search services to choose from** — web search can ask Brave, Tavily,
+  Exa, an own SearXNG, DuckDuckGo, Marginalia and Wikipedia through their
+  APIs. Each one is switched on or off on its own and put in order under
+  Settings → Tools & Permissions, with a key or address where it needs one
+  and a Test button. A search takes the first service that returns results,
+  so a blocked or used-up one falls through to the next. DuckDuckGo and
+  Wikipedia are on from the start.
+
 ## [0.38.0] - 2026-12-19
 
 ### Added

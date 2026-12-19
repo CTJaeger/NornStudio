@@ -36,5 +36,6 @@ pub mod terminal;
 pub mod tools;
 pub mod watch;
 pub mod web;
+pub mod web_search;
 pub mod workflows;
 pub mod write_access;

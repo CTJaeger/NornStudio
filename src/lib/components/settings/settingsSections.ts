@@ -84,6 +84,7 @@ export function searchIndex(): SearchEntry[] {
 	add('general', t('settings.notifications'), t('settings.notificationsHint'));
 
 	add('tools', t('settings.webTools'), t('settings.webToolsHint'));
+	add('tools', t('settings.searchServices'));
 	add('tools', t('settings.commandTools'), t('settings.commandToolsHint'));
 
 	add('ai', t('settings.localServers'), t('settings.localServersHint'));

@@ -1577,9 +1577,9 @@ pub fn start_turn(
                         let arguments = call.arguments.clone();
                         crate::commands::tools::generate_image(&base, &arguments, &app_for_gen)
                             .await
-                    } else if web_tools_on
-                        && matches!(call.name.as_str(), "web_search" | "web_fetch")
-                    {
+                    } else if web_tools_on && call.name == "web_search" {
+                        crate::commands::web_search::search(&app_for_task, &call.arguments).await
+                    } else if web_tools_on && call.name == "web_fetch" {
                         web::execute(&call.name, &call.arguments).await
                     } else if exec_tools_on && call.name == "run_command" {
                         run_command_approved(
