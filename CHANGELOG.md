@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A tool call cut off at the output limit ends the turn at once** —
+  local servers send nothing while the model writes a call, so each of
+  the two silent retries could take minutes and write the same oversized
+  call again. The turn now ends on the first cut-off and says why, and
+  its Continue asks the model for smaller steps.
+
 ## [0.38.0] - 2026-12-19
 
 ### Added

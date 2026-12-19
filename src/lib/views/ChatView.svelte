@@ -88,6 +88,7 @@ function failLabel(reason: string): string {
 	if (reason === 'cancelled') return t('chat.cancelled');
 	if (reason === 'interrupted') return t('chat.interrupted');
 	if (reason === 'cut off') return t('chat.cutOff');
+	if (reason === 'cut off in a tool call') return t('chat.cutOffCall');
 	if (reason.includes('error sending request')) return t('chat.unreachable');
 	return `${t('chat.failed')}: ${reason}`;
 }
@@ -1353,12 +1354,25 @@ function newChat(): void {
 	{#if msg.failed}
 		<p
 			class="failed"
-			class:muted={['cancelled', 'interrupted', 'cut off'].includes(msg.failed)}
+			class:muted={['cancelled', 'interrupted', 'cut off', 'cut off in a tool call'].includes(msg.failed)}
 			title={msg.failed}
 		>
 			<span>{failLabel(msg.failed)}</span>
 			{#if index === (chat.active?.messages.length ?? 0) - 1 && !chat.busy}
-				<button class="resume" onclick={() => void chat.send(t('chat.resumePrompt'))}>
+				<!-- After a call cut off at the limit, a plain "continue" made
+				     the model write the same oversized call again: that resume
+				     asks for smaller steps (user report 2026-12-19). -->
+				<button
+					class="resume"
+					onclick={() =>
+						void chat.send(
+							t(
+								msg.failed === 'cut off in a tool call'
+									? 'chat.resumeSplitPrompt'
+									: 'chat.resumePrompt'
+							)
+						)}
+				>
 					{t('chat.resume')}
 				</button>
 			{/if}
