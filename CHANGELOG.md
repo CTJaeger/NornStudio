@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build, test or start the project) is there in the next chat too. The model
   notes only what worked, never a secret. A chat's own doc from before folds
   into its project's doc on first use; a chat outside a project keeps its own.
+- **The model runs its own checks from a file** — the command tool's
+  description tells it to write a check or helper into the project and
+  run it by its path: inline code (`node -e`, `python -c`, a script in
+  `cmd /c`) asks on every call, a project file runs without a card once
+  the project's commands are allowed.
 
 ### Fixed
 
