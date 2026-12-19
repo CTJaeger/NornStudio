@@ -101,6 +101,55 @@ fn is_prefix(name: &str) -> bool {
     )
 }
 
+/// The flag that hands an interpreter its code in the command line itself
+/// (`node -e`, `python -c`, …), also inside `cmd /c` or `sh -c`. Such a line
+/// is refused in manual mode instead of asking: a model checking its work
+/// ran one after the other, and every one raised a card that could never be
+/// allowed for good (user report 2026-12-19). A file in the project runs
+/// without a card once its commands are allowed. PowerShell stays out: its
+/// `-Command` is how the shell runs at all, with a grant of its own.
+pub fn inline_code(argv: &[String]) -> Option<String> {
+    inline_code_at(argv, 0)
+}
+
+fn inline_code_at(argv: &[String], depth: usize) -> Option<String> {
+    let (program, args) = argv.split_first()?;
+    let name = stem(program);
+    if matches!(name.as_str(), "powershell" | "pwsh") {
+        return None;
+    }
+    if is_shell(&name) {
+        if depth >= 2 {
+            return None;
+        }
+        return commands_in(&shell_script(args))
+            .iter()
+            .find_map(|words| inline_code_at(words, depth + 1));
+    }
+    if is_prefix(&name) {
+        return inline_code_at(args, depth);
+    }
+    if name == "deno" && args.first().is_some_and(|a| a == "eval") {
+        return Some("deno eval".to_string());
+    }
+    let flags: &[&str] = match name.as_str() {
+        "node" | "bun" => &["-e", "--eval", "-p", "--print"],
+        "python" | "python3" | "py" | "pythonw" => &["-c"],
+        "php" => &["-r"],
+        "ruby" | "perl" => &["-e", "-E"],
+        _ => return None,
+    };
+    // Only flags before the script count: `python t.py -c x` hands `-c` to
+    // the script.
+    args.iter()
+        .take_while(|a| a.starts_with('-'))
+        .find(|a| {
+            let flag = a.split('=').next().unwrap_or(a);
+            flags.contains(&flag)
+        })
+        .map(|a| format!("{name} {}", a.split('=').next().unwrap_or(a)))
+}
+
 /// Splits a shell script into its commands, each into words. Quotes group;
 /// the escape characters of cmd (`^`) and PowerShell (`` ` ``) are dropped so
 /// they cannot break a name apart.
@@ -1250,6 +1299,42 @@ mod tests {
 
     fn check(words: &[&str]) -> Verdict {
         classify(&argv(words), Path::new(CWD), false)
+    }
+
+    #[test]
+    fn inline_code_is_found_also_inside_a_shell() {
+        let found = |words: &[&str]| inline_code(&argv(words));
+        assert_eq!(
+            found(&["node", "-e", "console.log(1)"]).as_deref(),
+            Some("node -e")
+        );
+        assert_eq!(
+            found(&["node.exe", "--eval=1"]).as_deref(),
+            Some("node --eval")
+        );
+        assert_eq!(
+            found(&["python", "-c", "print(1)"]).as_deref(),
+            Some("python -c")
+        );
+        assert_eq!(
+            found(&["cmd", "/c", "node -e \"const fs=require('fs')\""]).as_deref(),
+            Some("node -e")
+        );
+        assert_eq!(
+            found(&["sh", "-c", "python3 -c 'print(1)'"]).as_deref(),
+            Some("python3 -c")
+        );
+        assert_eq!(found(&["deno", "eval", "1"]).as_deref(), Some("deno eval"));
+        for words in [
+            &["node", "check.js"][..],
+            &["node", ".norn/check.js", "-e"],
+            &["python", "t.py", "-c", "x"],
+            &["cmd", "/c", "npm run build"],
+            &["powershell", "-Command", "Get-ChildItem"],
+            &["npx", "vite", "build"],
+        ] {
+            assert_eq!(found(words), None, "{words:?}");
+        }
     }
 
     #[test]

@@ -1938,6 +1938,20 @@ async fn await_approval(
                      to do and why.{hint}"
                 ));
             }
+            if !ctx.command_auto
+                && let Some(how) = command_guard::inline_code(&argv)
+            {
+                ctx.journal.decided("blocked");
+                log::debug!("inline code refused in manual mode: {how}");
+                return Err(format!(
+                    "Norn Studio did not run this command: it hands code over inline \
+                     ({how}), and inline code is not run in manual mode. Write the code \
+                     into a file in the project (for example .norn/check.js or \
+                     .norn/check.py) and run that file by its path, e.g. [\"node\", \
+                     \".norn/check.js\"]: a file of the project runs without asking once \
+                     the user allows the project's commands."
+                ));
+            }
             if ctx.command_auto {
                 // Auto runs every command the floor let through, without a
                 // card — asking would make it manual again. The manual

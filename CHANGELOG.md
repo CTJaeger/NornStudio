@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Inline code is refused in manual mode** — `node -e`, `python -c` and the
+  like (also inside `cmd /c`) no longer raise an approval card that can
+  never be allowed for good: the model is told at once to put the code
+  into a project file and run that, which runs without asking once the
+  project's commands are allowed. Auto mode is unchanged.
+
 ## [0.38.0] - 2026-12-19
 
 ### Added
