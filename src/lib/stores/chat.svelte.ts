@@ -174,10 +174,19 @@ export interface ChatMsg {
 	attachments?: Attachment[];
 }
 
-/** Grows the live draft, starting a new one when the source changes. */
-function pushDraft(state: ChatStream, key: string, name: string | null, text: string): void {
+/** Grows the live draft, starting a new one when the source changes. A new
+ *  draft's clock starts at `since`, the last event before it: the wait line
+ *  counted from there, so the one live line runs on instead of restarting
+ *  at 0:00 when the model starts thinking (user ask 2026-12-19). */
+function pushDraft(
+	state: ChatStream,
+	key: string,
+	name: string | null,
+	text: string,
+	since: number
+): void {
 	if (state.draft?.key === key) state.draft.text += text;
-	else state.draft = { key, name, text, startedAt: Date.now() };
+	else state.draft = { key, name, text, startedAt: since };
 }
 
 /** Append streamed text to the trailing prose segment, starting a new one
@@ -2217,6 +2226,7 @@ class ChatStore {
 				this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
 					const state = this.streams[conv.id];
 					if (!state || state.channel !== channel) return;
+					const quietSince = state.lastEventAt;
 					state.lastEventAt = Date.now();
 					if (!['tool_draft', 'reasoning', 'context_size'].includes(event.payload.type)) {
 						state.draft = undefined;
@@ -2227,11 +2237,12 @@ class ChatStore {
 								state,
 								`tool:${event.payload.index}:${event.payload.name}`,
 								event.payload.name,
-								event.payload.text
+								event.payload.text,
+								quietSince
 							);
 							break;
 						case 'reasoning':
-							pushDraft(state, 'reasoning', null, event.payload.text);
+							pushDraft(state, 'reasoning', null, event.payload.text, quietSince);
 							break;
 						case 'context_size':
 							state.contextTokens = event.payload.tokens;

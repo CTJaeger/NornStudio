@@ -1774,7 +1774,13 @@ function newChat(): void {
 													: draftBody(draft.text)}</pre>
 										{/if}
 									{:else if !cardPending && !stream.autoContinueSecs && !stream.tools.some((tool) => tool.ok === undefined) && nowMs - stream.lastEventAt > SILENCE_SECS * 1000}
-										<p class="draft-wait">{t('chat.draft.wait')} … {elapsedLabel(stream.lastEventAt)}</p>
+										<!-- The same line as the draft's: spinner, label and
+										     clock in place, so waiting turns into thinking
+										     without a second look (user ask 2026-12-19). -->
+										<p class="draft-wait">
+											<span class="spin" aria-hidden="true"></span>
+											{t('chat.draft.wait')} · {elapsedLabel(stream.lastEventAt)}
+										</p>
 									{:else if stream.segments.length === 0 || stream.segments[stream.segments.length - 1].kind === 'prose'}
 										<p class="seg-prose"><span class="cursor">▍</span></p>
 									{/if}

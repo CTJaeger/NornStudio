@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run it by its path: inline code (`node -e`, `python -c`, a script in
   `cmd /c`) asks on every call, a project file runs without a card once
   the project's commands are allowed.
+- **One live line while the model works** — waiting for the model looks
+  like the thinking line (spinner, the same place) and its clock runs on
+  when the model starts thinking instead of restarting at 0:00.
 
 ### Fixed
 
