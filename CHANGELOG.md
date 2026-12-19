@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A dot beside the model shows whether it answers** — green when the chosen
+  model's server answers, red when it does not (the reason on hover), grey
+  while checking. Checked when the pick changes, when the window comes back,
+  and once a minute.
+
 ### Changed
 
 - **Memory belongs to the project** — every chat in a project reads and

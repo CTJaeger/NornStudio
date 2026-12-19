@@ -21,6 +21,7 @@ import {
 	type StreamSeg,
 	type ToolActivity
 } from '../stores/chat.svelte';
+import { reach } from '../stores/reach.svelte';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { advance } from '../smooth';
@@ -671,6 +672,7 @@ const RULE_SCOPES: (keyof RulesEnabled)[] = ['global', 'project', 'provider'];
 
 onMount(() => {
 	chat.init();
+	reach.init();
 	// Preload the picker's slug set so hand-typed /name tokens resolve from
 	// the first turn; the open-transition refresh stays throttled.
 	refreshSkillOptions(true);
@@ -2244,6 +2246,14 @@ function newChat(): void {
 					{/if}
 				</div>
 				{#if chat.providers.length}
+					<span
+						class="reach {reach.state}"
+						role="img"
+						aria-label={t(`chat.reach.${reach.state}`)}
+						title={reach.state === 'down'
+							? `${t('chat.reach.down')}: ${reach.detail}`
+							: t(`chat.reach.${reach.state}`)}
+					></span>
 					<span class="select-wrap status-select">
 						<select
 							aria-label={t('chat.model')}
@@ -3606,6 +3616,24 @@ function newChat(): void {
 	.status-select::after {
 		right: 9px;
 		border-width: 4px 3.5px 0;
+	}
+	/* Whether the chosen model's server answers; grey until the first check. */
+	.reach {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		margin: 0 -4px 0 6px;
+		border-radius: 50%;
+		background: var(--fg-muted);
+		opacity: 0.5;
+	}
+	.reach.ok {
+		background: var(--fg-success);
+		opacity: 1;
+	}
+	.reach.down {
+		background: var(--fg-error);
+		opacity: 1;
 	}
 	.status-select:hover select {
 		background: var(--bg-hover);
