@@ -403,13 +403,14 @@ async function undo(file: PanelFile): Promise<void> {
 {#snippet workRow(label: string, ms: number | null, calls: number | null, failed: number)}
 	<div class="plain">
 		<span class="change-name">{label}</span>
-		{#if calls !== null}
-			<span class="state" class:bad={failed > 0}>
-				{failed > 0
-					? t('rail.workCallsFailed').replace('{n}', String(calls)).replace('{f}', String(failed))
-					: t('rail.workCalls').replace('{n}', String(calls))}
-			</span>
-		{/if}
+		<!-- Fixed columns, only the failures in red: the label keeps its
+		     room (user report 2026-12-19: "Dateien schre…"). -->
+		<span class="state work-calls">
+			{calls === null ? '' : t('rail.workCalls').replace('{n}', String(calls))}
+		</span>
+		<span class="state work-failed" class:bad={failed > 0}>
+			{failed > 0 ? t('rail.workFailed').replace('{n}', String(failed)) : ''}
+		</span>
 		<span class="state work-time">{ms === null ? '–' : workDuration(ms)}</span>
 	</div>
 {/snippet}
@@ -641,9 +642,19 @@ async function undo(file: PanelFile): Promise<void> {
 	.state.bad {
 		color: var(--fg-error);
 	}
+	.work-calls,
+	.work-failed,
 	.work-time {
-		min-width: 64px;
 		text-align: right;
+	}
+	.work-calls {
+		width: 34px;
+	}
+	.work-failed {
+		width: 64px;
+	}
+	.work-time {
+		width: 64px;
 	}
 	.change.undone .change-name {
 		text-decoration: line-through;
