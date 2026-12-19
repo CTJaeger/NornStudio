@@ -146,7 +146,16 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                       .exe) the same way, directly with `background`, not through \
                       `start`, `Start-Process` or `open`: those return at once and \
                       hide a crash, while here a program that ends within those \
-                      seconds comes back with its exit code and error output."
+                      seconds comes back with its exit code and error output. \
+                      Code you want to run (a check, a test, a helper) goes into \
+                      a file in the project first, run by its path \
+                      ([\"node\", \"check.js\"], [\"python\", \"check.py\"]): \
+                      inline code (`node -e`, `python -c`, a script inside \
+                      `cmd /c` or `powershell -Command`) asks the user every \
+                      time and can never be allowed for good, while the \
+                      project's own files run without a card once the user \
+                      allows the project's commands. Wrap in `cmd /c` only what \
+                      needs cmd (built-ins, npm, npx)."
             .to_string(),
         input_schema: json!({
             "type": "object",

@@ -151,6 +151,9 @@ export interface ChatMsg {
 	/** Workspace file tool runs this turn produced (shown as a log line per
 	 *  call: name, target path, outcome). */
 	tools?: ToolActivity[];
+	/** How long the turn ran, from send to its end (work statistics); absent
+	 *  on older messages. */
+	workMs?: number;
 	/** The turn ended with ZERO tool calls while tools were available
 	 *  (fabrication guard, user report 2026-12-13): the bubble carries a
 	 *  subtle "no tool use" mark, so a narrated-but-never-run task is
@@ -174,10 +177,19 @@ export interface ChatMsg {
 	attachments?: Attachment[];
 }
 
-/** Grows the live draft, starting a new one when the source changes. */
-function pushDraft(state: ChatStream, key: string, name: string | null, text: string): void {
+/** Grows the live draft, starting a new one when the source changes. A new
+ *  draft's clock starts at `since`, the last event before it: the wait line
+ *  counted from there, so the one live line runs on instead of restarting
+ *  at 0:00 when the model starts thinking (user ask 2026-12-19). */
+function pushDraft(
+	state: ChatStream,
+	key: string,
+	name: string | null,
+	text: string,
+	since: number
+): void {
 	if (state.draft?.key === key) state.draft.text += text;
-	else state.draft = { key, name, text, startedAt: Date.now() };
+	else state.draft = { key, name, text, startedAt: since };
 }
 
 /** Append streamed text to the trailing prose segment, starting a new one
@@ -208,6 +220,12 @@ export interface ToolActivity {
 	answer?: string;
 	/** Set when the call wrote a file. */
 	change?: FileChange;
+	/** Work statistics (user ask 2026-12-19), absent on older calls: ms the
+	 *  model spent writing this call's arguments, ms it ran, and ms an
+	 *  approval card or question waited for the user (not part of runMs). */
+	genMs?: number;
+	runMs?: number;
+	waitMs?: number;
 }
 
 /** One live-turn segment: prose blocks, tool rows and mid-turn user lines in
@@ -684,6 +702,10 @@ export interface ChatStream {
 	/** Wall-clock ms of the last backend event: the status line counts how
 	 *  long the model has been silent from this. */
 	lastEventAt: number;
+	/** When the turn started: its length goes into the work statistics. */
+	startedAt: number;
+	/** Set while an approval card or question waits for the user. */
+	waitSince?: number;
 	/** Context fill the backend reported last. */
 	contextTokens?: number;
 	/** The backend's FIRST ANCHORED ContextSize estimate of this turn — the
@@ -1413,6 +1435,7 @@ class ChatStore {
 		const approval = stream?.approval;
 		if (!stream || !approval) return;
 		stream.approval = undefined;
+		ChatStore.noteWaited(stream);
 		void chatToolDecision(approval.id, decision, reason).catch(() => undefined);
 		if (decision === 'always' && approval.forFolder) {
 			if (approval.class === 'write') this.writeAccess = true;
@@ -1462,6 +1485,16 @@ class ChatStore {
 		await this.refreshWriteAccess(this.activeWorkspace);
 	}
 
+	/** Books the time an approval card or question waited on the call it
+	 *  belongs to: the oldest still-running one (work statistics). */
+	private static noteWaited(stream: ChatStream): void {
+		if (stream.waitSince === undefined) return;
+		const waited = Date.now() - stream.waitSince;
+		stream.waitSince = undefined;
+		const running = stream.tools.find((tool) => tool.ok === undefined);
+		if (running) running.waitMs = (running.waitMs ?? 0) + waited;
+	}
+
 	/** Answers a parked ask_user question with the chosen option's text or
 	 *  the free-text line; the card clears immediately, like resolveApproval
 	 *  — a failed IPC just means the answer never arrived. */
@@ -1470,6 +1503,7 @@ class ChatStore {
 		const question = stream?.question;
 		if (!stream || !question) return;
 		stream.question = undefined;
+		ChatStore.noteWaited(stream);
 		// The transcript keeps the answer next to the question.
 		const asked = stream.tools.find((tool) => tool.name === 'ask_user' && tool.ok === undefined);
 		if (asked) asked.answer = answer;
@@ -2202,6 +2236,7 @@ class ChatStore {
 					tools: [],
 					segments: [],
 					lastEventAt: Date.now(),
+					startedAt: Date.now(),
 					// The blended strip value: the calibrated estimate at turn
 					// start is the base; the backend's first ANCHORED ContextSize
 					// event (est0) becomes the growth reference (see turnEstimate).
@@ -2217,7 +2252,11 @@ class ChatStore {
 				this.unlistens[conv.id] = await listen<ChatEvent>(`chat://${channel}`, (event) => {
 					const state = this.streams[conv.id];
 					if (!state || state.channel !== channel) return;
+					const quietSince = state.lastEventAt;
 					state.lastEventAt = Date.now();
+					// The call's arguments streamed as this draft: its start
+					// dates the call's generation (work statistics).
+					const draftBefore = state.draft;
 					if (!['tool_draft', 'reasoning', 'context_size'].includes(event.payload.type)) {
 						state.draft = undefined;
 					}
@@ -2227,11 +2266,12 @@ class ChatStore {
 								state,
 								`tool:${event.payload.index}:${event.payload.name}`,
 								event.payload.name,
-								event.payload.text
+								event.payload.text,
+								quietSince
 							);
 							break;
 						case 'reasoning':
-							pushDraft(state, 'reasoning', null, event.payload.text);
+							pushDraft(state, 'reasoning', null, event.payload.text, quietSince);
 							break;
 						case 'context_size':
 							state.contextTokens = event.payload.tokens;
@@ -2263,10 +2303,14 @@ class ChatStore {
 							appendProseSeg(state, event.payload.text);
 							break;
 						case 'tool_call': {
+							const now = Date.now();
 							const tool: ToolActivity = {
 								name: event.payload.name,
 								arguments: event.payload.arguments,
-								at: Date.now()
+								at: now,
+								...(draftBefore?.name === event.payload.name
+									? { genMs: now - draftBefore.startedAt }
+									: {})
 							};
 							state.tools.push(tool);
 							state.segments.push({ kind: 'tool', tool });
@@ -2284,6 +2328,10 @@ class ChatStore {
 							if (pending) {
 								pending.ok = result.ok;
 								pending.detail = result.detail;
+								pending.runMs = Math.max(
+									0,
+									Date.now() - (pending.at ?? Date.now()) - (pending.waitMs ?? 0)
+								);
 								if (result.change) pending.change = result.change;
 							}
 							break;
@@ -2348,6 +2396,7 @@ class ChatStore {
 						case 'approval_request':
 							// The turn is parked in Rust until the user answers;
 							// the card renders from this state (Phase 1f).
+							state.waitSince = Date.now();
 							state.approval = {
 								id: event.payload.id,
 								class: event.payload.class,
@@ -2366,6 +2415,7 @@ class ChatStore {
 						case 'question_request':
 							// The turn is parked in Rust until the user answers
 							// with an option or free text (ask_user).
+							state.waitSince = Date.now();
 							state.question = {
 								id: event.payload.id,
 								title: event.payload.title ?? null,
@@ -2388,8 +2438,9 @@ class ChatStore {
 								tools.length,
 								event.payload.held_without_tools
 							);
+							const workMs = Date.now() - state.startedAt;
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools);
+							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools, workMs);
 							if (tools.some((tool) => tool.change)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
@@ -2406,8 +2457,9 @@ class ChatStore {
 							const chars = state.historyChars;
 							const tools = state.tools;
 							const segments = state.segments;
+							const workMs = Date.now() - state.startedAt;
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools, segments);
+							void this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools, segments, undefined, workMs);
 							this.flushQueueFor(conv.id);
 							break;
 						}
@@ -2545,6 +2597,7 @@ class ChatStore {
 		// Claim finalization synchronously *before* awaiting: a `done` event or a
 		// second Stop click must not write over this result.
 		const { text, conversationId: streamConvId, assistantIndex, mode, segments } = state;
+		const workMs = Date.now() - state.startedAt;
 		const tools = state.tools.map((tool) =>
 			tool.ok === undefined ? { ...tool, ok: false, detail: 'cancelled' } : tool
 		);
@@ -2582,7 +2635,8 @@ class ChatStore {
 		// re-indexed the history; indexOf -1 = the slot was replaced away —
 		// nothing left to finalize.
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
-		if (idx !== -1) void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments);
+		if (idx !== -1)
+			void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments, undefined, workMs);
 	}
 
 	/** Detaches one stream's event listener and marks it finished. The
@@ -2652,7 +2706,8 @@ class ChatStore {
 		historyChars?: number,
 		tools?: ToolActivity[],
 		segments?: StreamSeg[],
-		noTools?: boolean
+		noTools?: boolean,
+		workMs?: number
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
 		const suggestion = failure ? null : findSuggestion(text);
@@ -2666,6 +2721,7 @@ class ChatStore {
 						...(suggestion ? { suggestion } : {}),
 						...(tools?.length ? { tools } : {}),
 						...(noTools ? { noTools: true } : {}),
+						...(workMs !== undefined && workMs > 0 ? { workMs } : {}),
 						...(segs ? { segs } : {})
 					}
 				: m
@@ -3439,7 +3495,8 @@ class ChatStore {
 				historyChars: 0,
 				tools: [],
 				segments: [],
-				lastEventAt: Date.now()
+				lastEventAt: Date.now(),
+				startedAt: Date.now()
 			}
 		};
 		// Name the operation in the status bar from the moment the summary turn

@@ -20,13 +20,14 @@ import {
 	listDir,
 	machineAccessList,
 	machineAccessRemove,
-	memoryDocExists,
+	memoryProjectMerge,
 	rulesReport,
 	writeAccessGet,
 	type DirEntry,
 	type RuleScopeReport
 } from '../ipc';
 import { sideFile } from '../stores/sidefile.svelte';
+import { WORK_KINDS, workDuration, workStats, type WorkKind } from '../workstats';
 
 interface PanelFile {
 	path: string;
@@ -48,7 +49,8 @@ interface RailDetail {
 	dirs: DirEntry[];
 	dirTruncated: boolean;
 	scopes: RuleScopeReport[];
-	mems: { id: string; title: string }[];
+	/** The project keeps a memory doc. */
+	memory: boolean;
 	write: boolean;
 	cmds: boolean;
 	/** Machines the project allowed for good, as grant keys. */
@@ -97,6 +99,16 @@ function buildFiles(conv: Conversation): PanelFile[] {
  *  (welcome screen). The changes side is scoped to it, never to a project's
  *  whole history. */
 const activeConv = $derived(chat.conversations.find((c) => c.id === chat.activeId) ?? null);
+/** How long the model worked in the open chat, and on what. */
+const work = $derived(activeConv === null ? null : workStats(activeConv.messages));
+const WORK_LABELS: Record<WorkKind, string> = {
+	files: 'rail.workFiles',
+	commands: 'rail.workCommands',
+	research: 'rail.workResearch',
+	reading: 'rail.workReading',
+	preview: 'rail.workPreview',
+	other: 'rail.workOther'
+};
 const files = $derived(activeConv === null ? [] : buildFiles(activeConv));
 const totalAdded = $derived(files.reduce((sum, f) => sum + f.added, 0));
 const totalRemoved = $derived(files.reduce((sum, f) => sum + f.removed, 0));
@@ -168,12 +180,15 @@ async function loadDetail(
 	seq: number,
 	sessions: Conversation[]
 ): Promise<void> {
-	const [dirs, rep, write, cmds, mems, machines] = await Promise.all([
+	const [dirs, rep, write, cmds, memory, machines] = await Promise.all([
 		listDir(root).catch(() => null),
 		rulesReport(root, null, rules.enabled).catch(() => null),
 		writeAccessGet(root).catch(() => null),
 		commandAccessGet(root).catch(() => null),
-		loadMems(sessions),
+		memoryProjectMerge(
+			root,
+			sessions.map((c) => c.id)
+		).catch(() => false),
 		machineAccessList(root).catch(() => [])
 	]);
 	if (seq !== detailSeq) return;
@@ -184,21 +199,13 @@ async function loadDetail(
 		// The provider scope carries no project file; the section is about the
 		// project's own steering.
 		scopes: rep?.scopes.filter((s) => s.scope !== 'provider') ?? [],
-		mems,
+		memory,
 		write: write ?? false,
 		cmds: cmds ?? false,
 		machines,
 		autoCount: sessions.filter((c) => c.autoApprove === true).length,
 		sessionCount: sessions.length
 	};
-}
-
-/** The project's sessions that keep a memory doc, newest first, a handful at
- *  a time: the docs are per session, so the rail names their sessions. */
-async function loadMems(sessions: Conversation[]): Promise<{ id: string; title: string }[]> {
-	const head = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
-	const flags = await Promise.all(head.map((c) => memoryDocExists(c.id).catch(() => false)));
-	return head.filter((_, i) => flags[i]).map((c) => ({ id: c.id, title: c.title || t('chat.newChat') }));
 }
 
 const MACHINE_LABELS: Record<string, string> = {
@@ -347,13 +354,13 @@ async function undo(file: PanelFile): Promise<void> {
 			<p class="empty">{t('rail.empty')}</p>
 		{/each}
 		<p class="sub">{t('rail.memory')}</p>
-		{#each detail.mems as mem (mem.id)}
-			<div class="plain" title={mem.title}>
-				<span class="change-name">{mem.title}</span>
+		{#if detail.memory}
+			<div class="plain">
+				<span class="change-name">{t('rail.projectMemory')}</span>
 			</div>
 		{:else}
 			<p class="empty">{t('rail.noMemory')}</p>
-		{/each}
+		{/if}
 	{/if}
 {/snippet}
 
@@ -393,6 +400,39 @@ async function undo(file: PanelFile): Promise<void> {
 	{/if}
 {/snippet}
 
+{#snippet workRow(label: string, ms: number | null, calls: number | null, failed: number)}
+	<div class="plain">
+		<span class="change-name">{label}</span>
+		{#if calls !== null}
+			<span class="state" class:bad={failed > 0}>
+				{failed > 0
+					? t('rail.workCallsFailed').replace('{n}', String(calls)).replace('{f}', String(failed))
+					: t('rail.workCalls').replace('{n}', String(calls))}
+			</span>
+		{/if}
+		<span class="state work-time">{ms === null ? '–' : workDuration(ms)}</span>
+	</div>
+{/snippet}
+
+{#snippet workBody()}
+	{#if work === null}
+		<p class="empty">{t('changes.noChat')}</p>
+	{:else}
+		{@const timed = work.measuredTurns > 0}
+		{@render workRow(t('rail.workTotal'), timed ? work.totalMs : null, null, 0)}
+		{@render workRow(t('rail.workThink'), timed ? work.thinkMs : null, null, 0)}
+		{#each WORK_KINDS as kind (kind)}
+			{@const row = work.kinds[kind]}
+			{#if row.calls > 0}
+				{@render workRow(t(WORK_LABELS[kind]), timed ? row.ms : null, row.calls, row.failed)}
+			{/if}
+		{/each}
+		{#if work.waitMs > 0}
+			{@render workRow(t('rail.workWait'), work.waitMs, null, 0)}
+		{/if}
+	{/if}
+{/snippet}
+
 <div class="rail">
 	{#if project}
 		<div class="proj">
@@ -401,6 +441,13 @@ async function undo(file: PanelFile): Promise<void> {
 		</div>
 	{/if}
 	{@render secHead('changes', t('changes.title'), liveBadge, `+${totalAdded} −${totalRemoved}`, changesBody)}
+	{@render secHead(
+		'work',
+		t('rail.work'),
+		none,
+		work !== null && work.measuredTurns > 0 ? workDuration(work.totalMs) : '',
+		workBody
+	)}
 	{#if project}
 		{@render secHead(
 			'outputs',
@@ -422,7 +469,7 @@ async function undo(file: PanelFile): Promise<void> {
 			none,
 			detail === null
 				? ''
-				: String(detail.scopes.length + detail.mems.length),
+				: String(detail.scopes.length + (detail.memory ? 1 : 0)),
 			rulesMemoryBody
 		)}
 		{@render secHead('access', t('rail.access'), none, '', accessBody)}
@@ -593,6 +640,10 @@ async function undo(file: PanelFile): Promise<void> {
 	}
 	.state.bad {
 		color: var(--fg-error);
+	}
+	.work-time {
+		min-width: 64px;
+		text-align: right;
 	}
 	.change.undone .change-name {
 		text-decoration: line-through;

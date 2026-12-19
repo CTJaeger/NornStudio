@@ -132,6 +132,17 @@ function offlineBadge(reg: RegisteredTool): string {
 							<span class="muted">{t('tools.noModels')}</span>
 						{/if}
 					</div>
+				{:else if tool.models.length > 0}
+					<div class="models">
+						{#each tool.models.slice(0, 6) as model (model)}
+							<span class="chip" title={model}>{model}</span>
+						{/each}
+						{#if tool.models.length > 6}
+							<span class="chip" title={tool.models.slice(6).join('\n')}
+								>+{tool.models.length - 6}</span
+							>
+						{/if}
+					</div>
 				{/if}
 			</div>
 			<div class="row-actions">

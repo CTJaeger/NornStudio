@@ -595,6 +595,8 @@ pub fn start_turn(
     // task registration below.
     let exec_scope_for_mem = exec_scope.clone();
     let kind_for_mem = kind.clone();
+    // The project the memory doc belongs to (user ask 2026-12-18).
+    let memory_root = workspace_root.clone().filter(|r| !r.trim().is_empty());
     let inflight = state.inflight.clone();
     let cancels = state.cancels.clone();
     let cancels_for_task = cancels.clone();
@@ -728,18 +730,39 @@ pub fn start_turn(
                     }
                 }
             };
-            // Memory (Phase 3e): chat turns carry the conversation's memory
-            // doc. The doc only exists once the user opened the editor, so the
-            // common turn early-outs on a stat instead of a blocking-pool
-            // hop; when it does exist, the load is best-effort like skills —
-            // the load itself warns and skips.
-            let memory_text = if kind_for_mem == "chat"
-                && crate::commands::memory::doc_exists(&app_for_task, exec_scope_for_mem.as_deref())
-            {
-                let app_for_mem = app_for_task.clone();
-                let scope = exec_scope_for_mem.clone();
+            // Memory (Phase 3e): chat turns carry their project's memory doc
+            // (a chat outside a project keeps its own). A chat doc from
+            // before project memory folds into the project's doc first. The
+            // doc only exists once written, so the common turn early-outs on
+            // a stat instead of a blocking-pool hop; when it does exist, the
+            // load is best-effort like skills — it warns and skips.
+            let memory_doc = if kind_for_mem == "chat" {
+                if let (Some(id), Some(root)) = (exec_scope_for_mem.clone(), memory_root.clone())
+                    && crate::commands::memory::chat_doc_exists(&app_for_task, &id)
+                {
+                    let app_for_merge = app_for_task.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        crate::commands::memory::merge_chat_into_project(&app_for_merge, &id, &root)
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => log::warn!("memory: cannot fold the chat doc in: {e}"),
+                        Err(e) => log::warn!("memory: merge task failed: {e}"),
+                    }
+                }
+                crate::commands::memory::doc_path(
+                    &app_for_task,
+                    exec_scope_for_mem.as_deref(),
+                    memory_root.as_deref(),
+                )
+            } else {
+                None
+            };
+            let memory_text = if let Some(path) = memory_doc.clone().filter(|p| p.exists()) {
+                let project = memory_root.is_some();
                 tokio::task::spawn_blocking(move || {
-                    crate::commands::memory::load_for_turn(&app_for_mem, scope.as_deref())
+                    crate::commands::memory::load_for_turn(&path, project)
                 })
                 .await
                 .ok()
@@ -909,10 +932,10 @@ pub fn start_turn(
                 .or_else(crate::paths::home_dir)
                 .unwrap_or_default();
             // Phase 3f: chat turns can write memory notes. The tool needs a
-            // conversation scope — the memory doc is per conversation — so
-            // a scopeless chat turn (should not exist, but the type allows
-            // it) does not offer the tool.
-            let memory_note_on = kind_for_mem == "chat" && exec_scope_for_mem.is_some();
+            // doc — the project's, or the conversation's outside a project —
+            // so a chat turn with neither (should not exist, but the type
+            // allows it) does not offer the tool.
+            let memory_note_on = kind_for_mem == "chat" && memory_doc.is_some();
             let tools_enabled = (file_tools_on
                 || web_tools_on
                 || exec_tools_on
@@ -1168,7 +1191,7 @@ pub fn start_turn(
                     specs.push(workflows::report_finding_spec());
                 }
                 if memory_note_on {
-                    specs.push(crate::commands::memory::memory_note_spec());
+                    specs.push(crate::commands::memory::memory_note_spec(memory_root.is_some()));
                 }
                 if tools_enabled {
                     // Decision questions (user ask 2026-12-10): the model can
@@ -1531,13 +1554,11 @@ pub fn start_turn(
                         // append-only, user-visible — no approval card (the
                         // design decision); every refusal goes back to the
                         // model as the tool result, like report_finding's.
-                        let app_for_note = app_for_task.clone();
-                        let scope_for_note = exec_scope_for_mem.clone();
+                        let doc_for_note = memory_doc.clone();
                         let arguments = call.arguments.clone();
                         tokio::task::spawn_blocking(move || {
                             crate::commands::memory::append_note(
-                                &app_for_note,
-                                scope_for_note.as_deref(),
+                                doc_for_note.as_deref(),
                                 &arguments,
                             )
                         })
