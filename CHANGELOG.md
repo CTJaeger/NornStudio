@@ -7,11 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A dot beside the model shows whether it answers** — green when the chosen
+  model's server answers, red when it does not (the reason on hover), grey
+  while checking. Checked when the pick changes, when the window comes back,
+  and once a minute.
+- **The tools page shows what a ComfyUI server holds** — its diffusion
+  models and checkpoints, read from the same lists image generation
+  uses, instead of only "connected".
+
 ### Changed
 
+- **Memory belongs to the project** — every chat in a project reads and
+  writes one memory doc, so what worked once (how to reach a machine, how to
+  build, test or start the project) is there in the next chat too. The model
+  notes only what worked, never a secret. A chat's own doc from before folds
+  into its project's doc on first use; a chat outside a project keeps its own.
+- **The model runs its own checks from a file** — the command tool's
+  description tells it to write a check or helper into the project and
+  run it by its path: inline code (`node -e`, `python -c`, a script in
+  `cmd /c`) asks on every call, a project file runs without a card once
+  the project's commands are allowed.
 - **One live line while the model works** — waiting for the model looks
   like the thinking line (spinner, the same place) and its clock runs on
   when the model starts thinking instead of restarting at 0:00.
+
+### Fixed
+
+- **Creating the global rules file on the Rules page works on a fresh
+  machine** — it also creates the missing `~/.agents` folder, and a create
+  that fails says why instead of ending in "cannot resolve path".
 
 ## [0.37.3] - 2026-12-18
 
