@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model's server answers, red when it does not (the reason on hover), grey
   while checking. Checked when the pick changes, when the window comes back,
   and once a minute.
+- **The tools page shows what a ComfyUI server holds** — its diffusion
+  models and checkpoints, read from the same lists image generation
+  uses, instead of only "connected".
 
 ### Changed
 
