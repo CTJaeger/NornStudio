@@ -748,10 +748,17 @@ export function conversationsSetAside(): Promise<void> {
 	return invoke<void>('conversations_set_aside');
 }
 
-/** The code-editor path of a conversation's memory doc (created empty on
- *  demand; the runner injects it into chat turns' system section). */
-export function memoryPath(conversationId: string): Promise<string> {
-	return invoke<string>('memory_path', { conversationId });
+/** The code-editor path of a chat's memory doc: its project's, or its own
+ *  outside a project (created empty on demand; the runner injects it into
+ *  chat turns' system section). */
+export function memoryPath(conversationId: string, workspace: string | null): Promise<string> {
+	return invoke<string>('memory_path', { conversationId, workspace });
+}
+
+/** Folds the given chats' own memory docs into the project's doc and says
+ *  whether the project has one (the project rail). */
+export function memoryProjectMerge(workspace: string, conversationIds: string[]): Promise<boolean> {
+	return invoke<boolean>('memory_project_merge', { workspace, conversationIds });
 }
 
 /** Whether a conversation's memory doc exists (the delete cleanup offer). */
