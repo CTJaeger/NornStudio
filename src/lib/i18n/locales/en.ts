@@ -43,7 +43,7 @@ export default {
 	'rail.workOther': 'Other',
 	'rail.workWait': 'Waiting for you',
 	'rail.workCalls': '{n}×',
-	'rail.workCallsFailed': '{n}×, {f} failed',
+	'rail.workFailed': '{n} failed',
 	'rail.loading': 'Reading…',
 	'rail.more': '… and more',
 	'rail.empty': 'Nothing here.',

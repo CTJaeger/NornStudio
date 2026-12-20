@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Work time rows stay readable** — the calls, the failures and the time
+  sit in fixed columns, so a long label such as "Writing files" is no longer
+  cut off, and only the failure count is red, not the whole row.
+
 ## [0.38.0] - 2026-12-19
 
 ### Added
