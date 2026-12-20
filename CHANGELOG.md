@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the two silent retries could take minutes and write the same oversized
   call again. The turn now ends on the first cut-off and says why, and
   its Continue asks the model for smaller steps.
+- **Inline code is refused in manual mode** — `node -e`, `python -c` and the
+  like (also inside `cmd /c`) no longer raise an approval card that can
+  never be allowed for good: the model is told at once to put the code
+  into a project file and run that, which runs without asking once the
+  project's commands are allowed. Auto mode is unchanged.
 
 ### Fixed
 
