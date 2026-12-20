@@ -348,6 +348,29 @@ fn is_tool_call_parse_error(e: &str) -> bool {
 /// knows it by this name.
 const CUT_OFF: &str = "cut off";
 
+/// Failure of a turn whose tool call broke off at the output limit — the
+/// model tried to write too much in one call. Its own name, so the frontend
+/// can say so and offer a resume that asks for smaller steps.
+const CUT_OFF_CALL: &str = "cut off in a tool call";
+
+/// How a reply that reached the output limit ends the turn, if it does.
+/// A broken call ends it on the FIRST time: local servers do not stream a
+/// call's arguments, so every retry was minutes of a silent "waiting" line
+/// that wrote the same oversized call again (user report 2026-12-19: three
+/// attempts of ~10 min each, then the turn failed anyway). Whole calls still
+/// run; plain text without calls keeps the plain cut-off.
+fn cut_off_failure(cut_off: bool, has_calls: bool, broken_call: bool) -> Option<&'static str> {
+    if !cut_off {
+        None
+    } else if broken_call {
+        Some(CUT_OFF_CALL)
+    } else if !has_calls {
+        Some(CUT_OFF)
+    } else {
+        None
+    }
+}
+
 /// The user's answer to a command approval card.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1303,27 +1326,15 @@ pub fn start_turn(
                 let broken_call = outcome.tool_calls.iter().any(|c| {
                     serde_json::from_str::<serde_json::Value>(&c.arguments).is_err()
                 });
-                if outcome.cut_off && (outcome.tool_calls.is_empty() || broken_call) {
-                    if !broken_call || parse_retries >= MAX_PARSE_RETRIES {
-                        return Err(CUT_OFF.to_string());
+                if let Some(failure) = cut_off_failure(
+                    outcome.cut_off,
+                    !outcome.tool_calls.is_empty(),
+                    broken_call,
+                ) {
+                    if broken_call {
+                        log::warn!("tool call cut off at the output limit — turn ended");
                     }
-                    parse_retries += 1;
-                    log::warn!(
-                        "tool call cut off at the output limit (retry {parse_retries}/{MAX_PARSE_RETRIES})"
-                    );
-                    history.push(ChatMessage {
-                        role: "user".to_string(),
-                        content: "(system note: your last message reached the output limit in \
-                                  the middle of a tool call, so none of its calls ran. Send \
-                                  them again in smaller parts; write a long file in several \
-                                  steps.)"
-                            .to_string(),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        attachments: None,
-                    });
-                    rounds += 1;
-                    continue;
+                    return Err(failure.to_string());
                 }
                 if outcome.tool_calls.is_empty() {
                     // Self-healing tail: the model wants to end with a summary
@@ -2673,6 +2684,16 @@ async fn write_file_approved(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_call_cut_off_at_the_limit_ends_the_turn_at_once() {
+        use super::{CUT_OFF, CUT_OFF_CALL, cut_off_failure};
+        assert_eq!(cut_off_failure(true, true, true), Some(CUT_OFF_CALL));
+        assert_eq!(cut_off_failure(true, false, false), Some(CUT_OFF));
+        // Whole calls still run; a reply under the limit never fails here.
+        assert_eq!(cut_off_failure(true, true, false), None);
+        assert_eq!(cut_off_failure(false, true, true), None);
+    }
+
     use super::{
         IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate, attached_image,
         cap_system_section, claims_work, enforced_estimate, estimate_history_tokens,
