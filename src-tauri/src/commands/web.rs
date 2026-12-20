@@ -257,7 +257,7 @@ fn client_for(g: &Guarded) -> Result<reqwest::Client, String> {
 /// not force a large allocation before the cap fires, so the stream is
 /// drained chunk by chunk and refused the moment it would exceed `cap`.
 /// Shared by fetch() and search() so the cap logic lives in one place.
-async fn read_capped_stream(
+pub(crate) async fn read_capped_stream(
     resp: reqwest::Response,
     cap: usize,
     ctx: &str,
@@ -685,13 +685,14 @@ fn walk(node: &ego_tree::NodeRef<'_, scraper::Node>, out: &mut String, depth: us
 // ---------------------------------------------------------------------------
 
 /// One parsed search result.
-struct SearchResult {
-    title: String,
-    url: String,
-    snippet: String,
+pub(crate) struct SearchResult {
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) snippet: String,
 }
 
-async fn search(args: &Value) -> Result<String, String> {
+/// The model's search text, checked: present, not empty, within the cap.
+pub(crate) fn query_arg(args: &Value) -> Result<&str, String> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
@@ -703,6 +704,31 @@ async fn search(args: &Value) -> Result<String, String> {
     if query.chars().count() > MAX_QUERY_CHARS {
         return Err(format!("query exceeds the {MAX_QUERY_CHARS} character cap"));
     }
+    Ok(query)
+}
+
+/// Numbered result list as the model reads it.
+pub(crate) fn format_results(results: &[SearchResult]) -> String {
+    let mut out = String::new();
+    for (i, r) in results.iter().enumerate() {
+        out.push_str(&format!("{}.\n   {}\n", i + 1, r.url));
+        out.push_str(&format!("   {}\n", r.title));
+        if !r.snippet.is_empty() {
+            out.push_str(&format!("   {}\n", r.snippet));
+        }
+        out.push('\n');
+    }
+    out.push_str("Cite the URLs above when you use these results.");
+    out
+}
+
+async fn search(args: &Value) -> Result<String, String> {
+    let query = query_arg(args)?;
+    Ok(format_results(&duckduckgo(query).await?))
+}
+
+/// The keyless DuckDuckGo search; an error when nothing parseable came back.
+pub(crate) async fn duckduckgo(query: &str) -> Result<Vec<SearchResult>, String> {
     // The endpoint itself goes through the same guard as fetched pages.
     let endpoint = Url::parse(SEARCH_ENDPOINT).map_err(|e| format!("endpoint URL: {e}"))?;
     let guarded = guard_url(&endpoint).await?;
@@ -730,17 +756,7 @@ async fn search(args: &Value) -> Result<String, String> {
                 .to_string(),
         );
     }
-    let mut out = String::new();
-    for (i, r) in results.iter().enumerate() {
-        out.push_str(&format!("{}.\n   {}\n", i + 1, r.url));
-        out.push_str(&format!("   {}\n", r.title));
-        if !r.snippet.is_empty() {
-            out.push_str(&format!("   {}\n", r.snippet));
-        }
-        out.push('\n');
-    }
-    out.push_str("Cite the URLs above when you use these results.");
-    Ok(out)
+    Ok(results)
 }
 
 /// Parses DDG's HTML result list into `(title, url, snippet)` rows. Kept
