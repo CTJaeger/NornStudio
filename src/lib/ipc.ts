@@ -1038,6 +1038,14 @@ export interface ComfyCatalog {
 		params: ComfyParam[];
 		files: { key: string; label: string; kind: string }[];
 	}[];
+	/** Checked templates that do not run on this server, and why. */
+	skipped?: {
+		name: string;
+		title: string;
+		media: string;
+		reason: 'models' | 'unsupported' | 'fixed' | 'unreadable';
+		detail: string;
+	}[];
 	off: string[];
 }
 

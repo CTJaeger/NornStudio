@@ -52,6 +52,15 @@ async function toggle(name: string): Promise<void> {
 	}
 }
 
+const skipped = $derived(catalog?.skipped ?? []);
+
+function why(s: NonNullable<ComfyCatalog['skipped']>[number]): string {
+	if (s.reason === 'models') return t('tools.workflowsMissing').replace('{files}', s.detail);
+	if (s.reason === 'fixed') return t('tools.workflowsFixed');
+	if (s.reason === 'unreadable') return t('tools.workflowsUnreadable');
+	return t('tools.workflowsUnsupported');
+}
+
 function hint(w: ComfyCatalog['workflows'][number]): string {
 	const fields = [...w.params.map((p) => p.label), ...w.files.map((f) => `${f.label} (${f.kind})`)];
 	return `${w.title}\n${fields.join(', ')}`;
@@ -90,6 +99,19 @@ function hint(w: ComfyCatalog['workflows'][number]): string {
 				</button>
 			{/each}
 		</div>
+	{/if}
+	{#if skipped.length > 0}
+		<details class="skipped">
+			<summary>{t('tools.workflowsSkipped').replace('{n}', String(skipped.length))}</summary>
+			<ul>
+				{#each skipped as s (s.name)}
+					<li title={s.detail || s.title}>
+						<span class="media">{s.media}</span><span class="what">{s.title}</span>
+						<span class="why">{why(s)}</span>
+					</li>
+				{/each}
+			</ul>
+		</details>
 	{/if}
 </div>
 
@@ -145,6 +167,38 @@ function hint(w: ComfyCatalog['workflows'][number]): string {
 		background: transparent;
 		color: var(--fg-muted);
 		text-decoration: line-through;
+	}
+	.skipped {
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.skipped summary {
+		cursor: pointer;
+	}
+	.skipped ul {
+		list-style: none;
+		margin: 4px 0 0;
+		padding: 0;
+		max-height: 220px;
+		overflow-y: auto;
+	}
+	.skipped li {
+		display: flex;
+		gap: 6px;
+		line-height: 18px;
+		white-space: nowrap;
+	}
+	.what {
+		flex: 0 0 240px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--fg);
+	}
+	.why {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.media {
 		color: var(--fg-muted);

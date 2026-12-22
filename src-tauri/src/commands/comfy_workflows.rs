@@ -124,6 +124,40 @@ pub struct Workflow {
     pub files: Vec<FileInput>,
 }
 
+/// An open-source template that does not run here, and why.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    pub name: String,
+    pub title: String,
+    pub media: String,
+    /// models | unsupported | fixed | unreadable
+    pub reason: String,
+    /// The missing model files, or what the conversion did not understand.
+    pub detail: String,
+}
+
+const SKIP_DETAIL_CHARS: usize = 200;
+
+/// Why a template is no tool on this server; None when it runs.
+fn skip_reason(
+    ui: &Value,
+    oi: &Value,
+    have: &HashMap<String, HashSet<String>>,
+) -> Option<(&'static str, String)> {
+    let missing = missing_models(&required_models(ui), have);
+    if !missing.is_empty() {
+        return Some(("models", missing.join(", ")));
+    }
+    if let Err(e) = convert(ui, oi) {
+        return Some(("unsupported", e));
+    }
+    let (params, files) = inputs_of(ui, oi);
+    // A workflow the model could not steer is no tool.
+    let steerable = params.iter().any(|p| p.kind == "text") || !files.is_empty();
+    (!steerable).then(|| ("fixed", String::new()))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
@@ -134,6 +168,9 @@ pub struct Catalog {
     /// Open-source templates looked at.
     pub checked: usize,
     pub workflows: Vec<Workflow>,
+    /// The checked templates that do not run here.
+    #[serde(default)]
+    pub skipped: Vec<Skipped>,
     /// Names the user switched off; kept across scans.
     #[serde(default)]
     pub off: Vec<String>,
@@ -467,18 +504,25 @@ async fn scan(base: &str) -> Result<Catalog, String> {
     let have = &have;
     let oi = &oi;
     let http = &http;
-    let mut workflows = futures_util::stream::iter(candidates)
+    let results = futures_util::stream::iter(candidates)
         .map(|(name, title, description, media)| async move {
             let url = format!("{base}/templates/{}.json", url_segment(&name));
-            let ui = get_json(http, &url, TEMPLATE_CAP).await.ok()?;
-            if !missing_models(&required_models(&ui), have).is_empty() {
-                return None;
+            let skip = |reason: &str, detail: String| Skipped {
+                name: name.clone(),
+                title: title.clone(),
+                media: media.clone(),
+                reason: reason.to_string(),
+                detail: detail.chars().take(SKIP_DETAIL_CHARS).collect(),
+            };
+            let ui = match get_json(http, &url, TEMPLATE_CAP).await {
+                Ok(ui) => ui,
+                Err(e) => return Err(skip("unreadable", e)),
+            };
+            if let Some((reason, detail)) = skip_reason(&ui, oi, have) {
+                return Err(skip(reason, detail));
             }
-            convert(&ui, oi).ok()?;
             let (params, files) = inputs_of(&ui, oi);
-            // A workflow the model could not steer is no tool.
-            let steerable = params.iter().any(|p| p.kind == "text") || !files.is_empty();
-            steerable.then_some(Workflow {
+            Ok(Workflow {
                 name,
                 title,
                 description,
@@ -488,10 +532,18 @@ async fn scan(base: &str) -> Result<Catalog, String> {
             })
         })
         .buffer_unordered(SCAN_CONCURRENCY)
-        .filter_map(|w| async move { w })
-        .collect::<Vec<Workflow>>()
+        .collect::<Vec<Result<Workflow, Skipped>>>()
         .await;
+    let mut workflows = Vec::new();
+    let mut skipped = Vec::new();
+    for result in results {
+        match result {
+            Ok(w) => workflows.push(w),
+            Err(s) => skipped.push(s),
+        }
+    }
     workflows.sort_by(|a, b| a.media.cmp(&b.media).then(a.title.cmp(&b.title)));
+    skipped.sort_by(|a, b| a.media.cmp(&b.media).then(a.title.cmp(&b.title)));
     Ok(Catalog {
         base: base.to_string(),
         comfy_version,
@@ -502,6 +554,7 @@ async fn scan(base: &str) -> Result<Catalog, String> {
             .unwrap_or(0),
         checked,
         workflows,
+        skipped,
         off: Vec::new(),
     })
 }
@@ -2034,6 +2087,26 @@ mod tests {
         // The bypassed sampler passes the subgraph's output straight on.
         assert_eq!(out["5"]["inputs"]["x"], json!(["3:8", 0]));
         assert!(!out.contains_key("4"));
+    }
+
+    #[test]
+    fn a_template_that_does_not_run_says_why() {
+        let have = HashMap::from([(
+            "checkpoints".to_string(),
+            HashSet::from(["a.safetensors".to_string()]),
+        )]);
+        let mut needs = node(1, "Loader", json!([]), json!(["b.safetensors"]));
+        needs["properties"] =
+            json!({ "models": [{ "directory": "checkpoints", "name": "b.safetensors" }] });
+        let ui = json!({ "nodes": [needs], "links": [] });
+        let (reason, detail) = skip_reason(&ui, &oi(), &have).unwrap();
+        assert_eq!(reason, "models");
+        assert!(detail.contains("b.safetensors"), "{detail}");
+
+        let unknown = json!({ "nodes": [node(1, "Mystery", json!([]), json!([]))], "links": [] });
+        let (reason, detail) = skip_reason(&unknown, &oi(), &have).unwrap();
+        assert_eq!(reason, "unsupported");
+        assert!(detail.contains("Mystery"));
     }
 
     #[test]

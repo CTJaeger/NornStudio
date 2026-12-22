@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switched on or off. The model can run the ones left on: video from text
   or an image, segmentation, depth, 3D and more, with the fields each
   template exposes and image, video or audio files from the project. The
-  results land next to generated images.
+  results land next to generated images. Templates that do not run are
+  listed with the reason, such as the model file that is missing.
 
 ## [0.39.0] - 2026-12-20
 

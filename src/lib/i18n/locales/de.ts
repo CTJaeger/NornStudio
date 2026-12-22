@@ -675,6 +675,11 @@ export default {
 	'tools.workflowsChecking': 'Prüfe…',
 	'tools.workflowsCount': '{n} lauffähig, {on} an',
 	'tools.workflowsNone': 'Keiner lauffähig',
+	'tools.workflowsSkipped': '{n} nicht lauffähig',
+	'tools.workflowsMissing': 'fehlt: {files}',
+	'tools.workflowsUnsupported': 'nicht umsetzbar',
+	'tools.workflowsFixed': 'nichts einstellbar',
+	'tools.workflowsUnreadable': 'nicht lesbar',
 	'tools.use': 'Im Chat nutzen',
 	'tools.inChat': 'Im Chat',
 	'tools.inChatHint':
