@@ -10,6 +10,7 @@
 //! surface the message to the user. No panics, no unwrap on network paths.
 
 pub mod anthropic;
+pub(crate) mod attachment_text;
 pub mod draft;
 pub mod gemini;
 pub mod openai_compat;
@@ -71,8 +72,9 @@ pub struct Attachment {
     pub kind: String,
     /// File name (clipboard screenshots arrive as `screenshot.jpg`).
     pub name: String,
-    /// Mime type; the `chat_stream` boundary validates it against the
-    /// allowlist (image/*, application/pdf, text/*, application/json).
+    /// Mime type. Any file is accepted; a picture rides as an image only
+    /// with one of the image types every provider takes (`chat_stream`
+    /// checks), everything else as `attachment_text` renders it.
     pub mime: String,
     /// Base64 payload. `None` = placeholder chip (payload not stored this
     /// session): the frontend never puts those on the wire, and the boundary
@@ -167,22 +169,10 @@ pub(crate) fn picture_order_note(atts: &[Attachment]) -> Option<String> {
     })
 }
 
-pub(crate) fn decode_attachment_text(data: &str) -> Option<String> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The text-file block content shared by all three wire shapes: a header
-/// naming file and mime, the content fenced. One grammar so a file attached
-/// in a Claude chat reads the same as in a llama.cpp chat.
-pub(crate) fn fenced_file_text(name: &str, mime: &str, data: &str) -> String {
-    match decode_attachment_text(data) {
-        Some(text) => format!("Attached file {name} ({mime}):\n```\n{text}\n```"),
-        None => format!("Attached file {name} ({mime}): payload could not be decoded."),
-    }
+/// The text block of an attached file, shared by all three wire shapes so
+/// a file attached in a Claude chat reads the same as in a llama.cpp chat.
+pub(crate) fn fenced_file_text(a: &Attachment) -> String {
+    attachment_text::attachment_text(a).as_str().to_string()
 }
 
 /// A tool call the model requested during a streamed turn.

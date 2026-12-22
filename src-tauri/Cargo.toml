@@ -81,6 +81,12 @@ ignore = "0.4"
 regex = "1"
 # Explorer deletions go to the system trash.
 trash = "5"
+# Chat attachments: spreadsheets (xlsx, xls, ods) and Office/OpenDocument
+# text (docx, pptx, odt, odp) reach the model as text. zip and quick-xml are
+# the versions calamine already uses.
+calamine = "0.40"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
 
 # Two windows would share one chat store and overwrite each other. Windows only:
 # macOS starts an app once anyway, and the Linux side needs a session bus.

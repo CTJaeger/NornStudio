@@ -18,11 +18,9 @@ struct PendingToolCall {
 /// Maps one attachment to its OpenAI content part(s): images become
 /// `image_url` parts carrying a data URL (the form every OpenAI-compatible
 /// server — OpenAI, Ollama, llama.cpp with mmproj, LM Studio — accepts);
-/// text files decode into fenced, named text parts. PDFs have no part shape
-/// on this protocol this phase: the send boundary rejects them with a clear
-/// error before they reach here, and the warn-and-skip below only guards a
-/// path that check makes unreachable. Payload-less placeholders are skipped
-/// for the same reason as in the Anthropic mapper.
+/// every other file, PDFs included, becomes the text part `attachment_text`
+/// renders. Payload-less placeholders are skipped for the same reason as in
+/// the Anthropic mapper.
 fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut out = Vec::new();
@@ -38,15 +36,10 @@ fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
                 "type": "image_url",
                 "image_url": { "url": format!("data:{};base64,{data}", a.mime) },
             }));
-        } else if a.mime == "application/pdf" {
-            log::warn!(
-                "openai_compat: PDF attachment dropped (no wire shape this phase): {}",
-                a.name
-            );
         } else {
             out.push(json!({
                 "type": "text",
-                "text": fenced_file_text(&a.name, &a.mime, data),
+                "text": fenced_file_text(a),
             }));
         }
     }

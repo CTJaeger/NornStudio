@@ -9,13 +9,39 @@ import assert from 'node:assert/strict';
 import {
 	base64ToBytes,
 	bytesToBase64,
+	attachmentFromBytes,
 	mimeFromName,
 	modelSupportsVision,
+	sniffMime,
 	textToBase64,
 	visionSupported
 } from './attachments.ts';
 
-test('mime sniffing covers images, pdf and text, refuses the rest', () => {
+test('files the extension does not name are read by their bytes', () => {
+	assert.equal(sniffMime(new TextEncoder().encode('Dim x = 1 ' + 'ü')), 'text/plain');
+	assert.equal(sniffMime(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00])), 'application/octet-stream');
+	assert.equal(sniffMime(new Uint8Array([0xff, 0xfe, 0x41])), 'application/octet-stream');
+});
+
+test('every file is accepted', async () => {
+	const xlsx = await attachmentFromBytes(
+		new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00]),
+		'umsatz.xlsx',
+		'application/octet-stream'
+	);
+	assert.equal(xlsx.kind, 'file');
+	assert.equal(xlsx.mime, 'application/octet-stream');
+	const pdf = await attachmentFromBytes(new Uint8Array([1, 2]), 'a.pdf', 'application/pdf');
+	assert.equal(pdf.mime, 'application/pdf');
+	// A big text file rides as a file instead of being refused.
+	const big = await attachmentFromBytes(new Uint8Array(300 * 1024).fill(97), 'log.txt', 'text/plain');
+	assert.equal(big.kind, 'file');
+	await assert.rejects(
+		attachmentFromBytes(new Uint8Array(9 * 1024 * 1024), 'huge.bin', 'application/octet-stream')
+	);
+});
+
+test('mime sniffing covers images, pdf and text by name', () => {
 	assert.equal(mimeFromName('shot.png'), 'image/png');
 	assert.equal(mimeFromName('photo.JPG'), 'image/jpeg');
 	assert.equal(mimeFromName('doc.pdf'), 'application/pdf');

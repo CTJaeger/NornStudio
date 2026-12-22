@@ -33,7 +33,7 @@ fn attachment_blocks(atts: &[Attachment]) -> Vec<serde_json::Value> {
         } else {
             out.push(json!({
                 "type": "text",
-                "text": fenced_file_text(&a.name, &a.mime, data),
+                "text": fenced_file_text(a),
             }));
         }
     }

@@ -218,7 +218,6 @@ export default {
 	'skills.previewFailed': 'Vorschau fehlgeschlagen',
 	'attach.tooLarge': '{name} ist zu groß (höchstens {limit})',
 	'attach.unreadable': '{name} ist kein lesbares Bild',
-	'attach.unsupported': '{name}: Dateityp wird nicht unterstützt',
 	'image.close': 'Schließen',
 	'image.closeHint': 'Schließen und zurück',
 	'image.zoomOut': 'Verkleinern',

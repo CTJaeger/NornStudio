@@ -90,11 +90,10 @@ fn content_for(m: &ChatMessage) -> serde_json::Value {
 }
 
 /// Maps one attachment to Gemini `inlineData` parts (Phase 1g): images ride
-/// as base64 inline data with their mime; text files decode into fenced,
-/// named text parts. PDFs are Anthropic-only this phase — the send boundary
-/// rejects them elsewhere with a clear error, and the warn-and-skip below
-/// only guards a path that check makes unreachable. Payload-less placeholders
-/// are skipped (the boundary rejects them before they get this far).
+/// as base64 inline data with their mime, PDFs too (Gemini reads them
+/// itself); every other file becomes the text part `attachment_text`
+/// renders. Payload-less placeholders are skipped (the boundary rejects them
+/// before they get this far).
 fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut out = Vec::new();
@@ -110,12 +109,12 @@ fn attachment_parts(atts: &[Attachment]) -> Vec<serde_json::Value> {
                 "inlineData": { "mimeType": a.mime, "data": data },
             }));
         } else if a.mime == "application/pdf" {
-            log::warn!(
-                "gemini: PDF attachment dropped (Anthropic-only this phase): {}",
-                a.name
-            );
+            // Gemini reads PDFs itself.
+            out.push(json!({
+                "inlineData": { "mimeType": a.mime, "data": data },
+            }));
         } else {
-            out.push(json!({ "text": fenced_file_text(&a.name, &a.mime, data) }));
+            out.push(json!({ "text": fenced_file_text(a) }));
         }
     }
     out

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Any file can be attached to a chat** — text and code of any
+  extension reach the model as text, Excel and OpenDocument spreadsheets
+  as one table per sheet, Word, PowerPoint and OpenDocument documents as
+  their text, PDFs as before on Claude and Gemini. Any other file is
+  announced with its name and size, and the model can save it into the
+  project to work on it with commands. Up to 8 MB per file.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

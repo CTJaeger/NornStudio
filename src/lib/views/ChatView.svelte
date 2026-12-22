@@ -46,7 +46,14 @@ import {
 import { composer } from '../stores/composer.svelte';
 import { terminal } from '../stores/terminal.svelte';
 import { RUN_MARK } from '../markdown';
-import { AttachmentError, attachmentFromBytes, mimeFromName, visionSupported } from '../attachments';
+import {
+	AttachmentError,
+	MAX_FILE_BYTES,
+	attachmentFromBytes,
+	mimeFromName,
+	sniffMime,
+	visionSupported
+} from '../attachments';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
@@ -1053,9 +1060,18 @@ async function loadAttachments(
 	const failed: string[] = [];
 	for (const { name, read } of files) {
 		try {
-			const mime = mimeFromName(name);
-			if (!mime) throw new AttachmentError('unsupported', name);
-			ok.push(await attachmentFromBytes(new Uint8Array(await read()), name, mime));
+			let bytes: Uint8Array;
+			try {
+				bytes = new Uint8Array(await read());
+			} catch (err) {
+				// The reader refuses files far past any limit before reading.
+				if (String(err).includes('too large')) {
+					throw new AttachmentError('tooLarge', name, `${MAX_FILE_BYTES >> 20} MiB`);
+				}
+				throw err;
+			}
+			const mime = mimeFromName(name) ?? sniffMime(bytes);
+			ok.push(await attachmentFromBytes(bytes, name, mime));
 		} catch (err) {
 			failed.push(attachError(err));
 		}
