@@ -12,6 +12,7 @@
 import { onMount } from 'svelte';
 import { t } from '../i18n';
 import type { DiscoveredTool } from '../ipc';
+import ComfyWorkflows from '../components/tools/ComfyWorkflows.svelte';
 import { settings } from '../stores/settings.svelte';
 import {
 	flavorForTool,
@@ -143,6 +144,9 @@ function offlineBadge(reg: RegisteredTool): string {
 							>
 						{/if}
 					</div>
+				{/if}
+				{#if tool.tool === 'comfyui' && !tool.auth_required}
+					<ComfyWorkflows base={tool.base_url} />
 				{/if}
 			</div>
 			<div class="row-actions">

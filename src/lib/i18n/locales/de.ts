@@ -670,6 +670,11 @@ export default {
 	'tools.noModels': 'Keine Modelle gemeldet',
 	'tools.authRequired': 'Zugriffsschlüssel erforderlich',
 	'tools.imageTool': 'Generator',
+	'tools.workflows': 'ComfyUI-Abläufe',
+	'tools.workflowsCheck': 'Abläufe prüfen',
+	'tools.workflowsChecking': 'Prüfe…',
+	'tools.workflowsCount': '{n} lauffähig, {on} an',
+	'tools.workflowsNone': 'Keiner lauffähig',
 	'tools.use': 'Im Chat nutzen',
 	'tools.inChat': 'Im Chat',
 	'tools.inChatHint':
