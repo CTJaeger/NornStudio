@@ -16,6 +16,7 @@ export default {
 	'diff.cut': 'cut short',
 	'common.copy': 'Copy',
 	'chat.copyCode': 'Copy',
+	'chat.regenerate': 'Regenerate',
 	'chat.copied': 'Copied',
 	'chat.undo': 'Undo',
 	'chat.undone': 'Undone',

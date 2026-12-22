@@ -61,6 +61,7 @@ import {
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
 import { noToolsFlag, turnEstimate } from '../turn-fidelity';
+import { regenerateFrom } from '../regenerate';
 import { isImageMime, visionSupported } from '../attachments';
 import {
 	CHARS_PER_TOKEN,
@@ -2034,6 +2035,29 @@ class ChatStore {
 	/** Sends a user turn; resolves when the stream finished or failed.
 	 *  `attachments` (Phase 1g) ride with the turn: images/PDFs/text files the
 	 *  composer collected. An attachment-only turn (no text) is valid. */
+	/** Whether the active conversation's last answer can be produced again. */
+	get canRegenerate(): boolean {
+		const conv = this.active;
+		return (
+			!!conv &&
+			!this.isBusy(conv.id) &&
+			!this.queued.some((q) => q.conversationId === conv.id) &&
+			regenerateFrom(conv.messages) !== null
+		);
+	}
+
+	/** Drops the last answer of the active conversation and sends its user
+	 *  message again. What the dropped turn did to files stays as it is. */
+	async regenerate(): Promise<void> {
+		const conv = this.active;
+		if (!conv || !this.canRegenerate) return;
+		const from = regenerateFrom(conv.messages);
+		if (from === null) return;
+		const user = conv.messages[from];
+		conv.messages = conv.messages.slice(0, from);
+		await this.send(user.content, user.attachments ?? [], conv.id);
+	}
+
 	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<void> {
 		const trimmed = text.trim();
 		if (!trimmed && attachments.length === 0) return;

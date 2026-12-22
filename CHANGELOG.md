@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Regenerate the last answer** — a button under the last answer drops
+  it and sends the message before it again. What the dropped turn changed
+  in files stays as it is.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
