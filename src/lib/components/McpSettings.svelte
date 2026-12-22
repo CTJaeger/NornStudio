@@ -55,6 +55,10 @@ let message = $state('');
  *  autosave overwrite the config with an empty list. */
 let loaded = $state(false);
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** A text field holds an edit that is not saved yet. Text is saved when the
+ *  field is left, not while typing: a save probes the servers, and a
+ *  half-typed command or address must not be started or called. */
+let typed = false;
 /** Every config write goes through one promise chain: an autosave and a
  *  remove() click must never interleave, or the removed server resurrects. */
 let writing: Promise<void> = Promise.resolve();
@@ -129,8 +133,8 @@ onMount(() => {
 	const flush = (): void => {
 		// A write pending in the debounce timer OR queued/running in the
 		// chain: closing the window must not silently drop either.
-		if (saveTimer !== null) {
-			clearTimeout(saveTimer);
+		if (saveTimer !== null || typed) {
+			if (saveTimer !== null) clearTimeout(saveTimer);
 			saveTimer = null;
 			void writeConfig();
 			return;
@@ -182,10 +186,11 @@ function parseSecrets(text: string): Record<string, string> | null {
 	return map;
 }
 
-/** Debounced config write: typing a name or flipping a server queues one
- *  save instead of one file write per keystroke. Rows without a name are not
+/** Debounced config write: leaving a text field or flipping a server queues
+ *  one save. Rows without a name are not
  *  servers yet and stay out of the config. */
 function queueSave(): void {
+	typed = false;
 	if (saveTimer) clearTimeout(saveTimer);
 	saveTimer = setTimeout(() => {
 		saveTimer = null;
@@ -368,7 +373,8 @@ async function check(): Promise<void> {
 					spellcheck="false"
 					placeholder={t('mcp.name')}
 					bind:value={row.name}
-					oninput={queueSave}
+					oninput={() => (typed = true)}
+					onchange={queueSave}
 				/>
 				<span class="select-wrap">
 					<select bind:value={row.kind} onchange={queueSave}>
@@ -398,7 +404,8 @@ async function check(): Promise<void> {
 						spellcheck="false"
 						placeholder="npx"
 						bind:value={row.command}
-						oninput={queueSave}
+						oninput={() => (typed = true)}
+						onchange={queueSave}
 					/>
 				</div>
 				<div class="field">
@@ -408,7 +415,8 @@ async function check(): Promise<void> {
 						rows="2"
 						spellcheck="false"
 						bind:value={row.argsText}
-						oninput={queueSave}></textarea>
+						oninput={() => (typed = true)}
+						onchange={queueSave}></textarea>
 				</div>
 			{:else}
 				<div class="field">
@@ -419,7 +427,8 @@ async function check(): Promise<void> {
 						spellcheck="false"
 						placeholder="https://"
 						bind:value={row.url}
-						oninput={queueSave}
+						oninput={() => (typed = true)}
+						onchange={queueSave}
 					/>
 				</div>
 			{/if}
