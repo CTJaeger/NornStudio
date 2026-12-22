@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A merge conflict can be finished in the app** — conflicted files
+  can be staged once they are resolved, also when the resolution is to
+  delete the file; the commit then concludes the merge.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

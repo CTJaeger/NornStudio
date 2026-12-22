@@ -222,9 +222,10 @@ fn stage_blocking(raw: &str, files: &[String]) -> Result<(), String> {
                 .add_path(&rel)
                 .map_err(|e| format!("staging `{f}` failed: {e}"))?;
         } else {
-            // stage 0: the deletion lives in the plain (non-conflict) entry.
+            // Every stage of the path: a conflict settled by deleting the
+            // file has no plain entry, only the sides of the conflict.
             index
-                .remove(&rel, 0)
+                .remove_path(&rel)
                 .map_err(|e| format!("staging `{f}` failed: {e}"))?;
         }
     }
@@ -1030,6 +1031,49 @@ mod tests {
         assert_eq!(head.message().unwrap().trim(), "second");
         assert!(commit_blocking(&root_str(&root), "   ").is_err());
         assert!(commit_blocking(&root_str(&root), &"x".repeat(4001)).is_err());
+    }
+
+    /// Leaves the fixture in a merge whose tracked.txt and gone.txt conflict.
+    fn conflicted_merge(repo: &Repository, root: &Path) {
+        let raw = root_str(root);
+        fs::write(root.join("gone.txt"), "base\n").unwrap();
+        stage_blocking(&raw, &["gone.txt".to_string()]).unwrap();
+        commit_blocking(&raw, "base").unwrap();
+        let base = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("other", &base, false).unwrap();
+        for (branch, text) in [("other", "theirs\n"), ("main", "ours\n")] {
+            checkout_blocking(&raw, branch).unwrap();
+            fs::write(root.join("tracked.txt"), text).unwrap();
+            fs::write(root.join("gone.txt"), text).unwrap();
+            stage_blocking(&raw, &["tracked.txt".to_string(), "gone.txt".to_string()]).unwrap();
+            commit_blocking(&raw, branch).unwrap();
+        }
+        let other = repo.find_reference("refs/heads/other").unwrap();
+        let theirs = repo.reference_to_annotated_commit(&other).unwrap();
+        repo.merge(&[&theirs], None, None).unwrap();
+        assert!(repo.index().unwrap().has_conflicts());
+    }
+
+    #[test]
+    fn a_conflicted_merge_is_finished_by_staging_and_committing() {
+        let (_dir, repo, root) = fixture();
+        conflicted_merge(&repo, &root);
+        let raw = root_str(&root);
+        assert!(commit_blocking(&raw, "too early").is_err());
+
+        // One conflict is settled by editing the file, one by deleting it.
+        fs::write(root.join("tracked.txt"), "both\n").unwrap();
+        fs::remove_file(root.join("gone.txt")).unwrap();
+        stage_blocking(&raw, &["tracked.txt".to_string(), "gone.txt".to_string()]).unwrap();
+        let mut index = repo.index().unwrap();
+        index.read(true).unwrap();
+        assert!(!index.has_conflicts());
+
+        commit_blocking(&raw, "merged").unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 2);
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        assert!(head.tree().unwrap().get_name("gone.txt").is_none());
     }
 
     #[test]
