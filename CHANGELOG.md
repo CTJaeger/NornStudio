@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Existing files are edited where they are** — a project file at the
+  root whose name starts with debug, tmp, probe or scratch is no longer
+  redirected into `.norn/`; only new scratch files park there.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
