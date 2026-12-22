@@ -494,6 +494,7 @@ export default {
 	'journal.decision.safe': 'Harmlos',
 	'journal.decision.auto': 'Auto-Freigabe',
 	'journal.decision.remembered': 'Dauerfreigabe',
+	'journal.decision.new': 'Neue Datei',
 	'journal.decision.user': 'Dich',
 	'journal.decision.denied': 'Abgelehnt',
 	'journal.decision.timeout': 'Keine Antwort',

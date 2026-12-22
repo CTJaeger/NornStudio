@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **New files no longer ask** — a file the model creates in the project
+  is written without a card; overwriting a file still asks. Files that
+  run or configure code (scripts, build and tool configs, dotfiles,
+  `.git`, `.vscode`) ask as before, new or not.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
