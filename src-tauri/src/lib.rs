@@ -143,6 +143,7 @@ pub fn run() {
             commands::scm::git_diff,
             commands::scm::git_stage,
             commands::scm::git_unstage,
+            commands::scm::git_discard,
             commands::scm::git_commit,
             commands::scm::git_branches,
             commands::scm::git_checkout,

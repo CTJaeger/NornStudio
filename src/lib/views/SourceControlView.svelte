@@ -26,6 +26,11 @@ const GLYPHS: Record<string, string> = {
 const staged = $derived(scm.changed.filter((e) => e.staged));
 const unstaged = $derived(scm.changed.filter((e) => !e.staged));
 
+function discard(path: string): void {
+	if (!window.confirm(t('scm.discardConfirm').replace('{file}', path))) return;
+	void scm.discard(path);
+}
+
 onMount(() => {
 	void scm.refreshBranches();
 });
@@ -69,7 +74,18 @@ onMount(() => {
 		{/if}
 
 		{#if unstaged.length > 0}
-			<span class="scm-sub">{t('scm.changesTitle')} ({unstaged.length})</span>
+			<div class="sub-row">
+				<span class="scm-sub">{t('scm.changesTitle')} ({unstaged.length})</span>
+				<button
+					class="op"
+					disabled={scm.busy !== null}
+					title={t('scm.stageAll')}
+					aria-label={t('scm.stageAll')}
+					onclick={() => void scm.stageAll(unstaged.map((e) => e.path))}
+				>
+					<Icon name="plus" size={12} />
+				</button>
+			</div>
 			<ul>
 				{#each unstaged as entry (entry.path)}
 					<li class:selected={scm.selected === entry.path}>
@@ -80,6 +96,15 @@ onMount(() => {
 						>
 							<span class="glyph">{GLYPHS[entry.status] ?? '•'}</span>
 							<span class="path">{entry.path}</span>
+						</button>
+						<button
+							class="op"
+							disabled={scm.busy !== null || entry.status === 'conflicted'}
+							title={t('scm.discard')}
+							aria-label={t('scm.discard')}
+							onclick={() => discard(entry.path)}
+						>
+							<Icon name="trash" size={12} />
 						</button>
 						<button
 							class="op"
@@ -172,6 +197,12 @@ onMount(() => {
 	.scm-sub {
 		color: var(--fg-muted);
 		font-size: 11px;
+	}
+	.sub-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding-right: 2px;
 	}
 	.scm-sub.conflict {
 		color: var(--fg-error);

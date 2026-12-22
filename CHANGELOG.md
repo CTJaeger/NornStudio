@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Stage all and discard in source control** — one button stages every
+  change; a file's unstaged changes can be discarded after a question
+  (an untracked file goes to the system trash).
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

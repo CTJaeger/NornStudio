@@ -1469,6 +1469,12 @@ export function gitStage(path: string, files: string[]): Promise<void> {
 	return invoke<void>('git_stage', { path, files });
 }
 
+/** Drops the unstaged changes of the files: tracked ones return to the
+ *  index state, untracked ones go to the system trash. */
+export function gitDiscard(path: string, files: string[]): Promise<void> {
+	return invoke<void>('git_discard', { path, files });
+}
+
 export function gitUnstage(path: string, files: string[]): Promise<void> {
 	return invoke<void>('git_unstage', { path, files });
 }
