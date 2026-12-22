@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cloning over https works** — the git library was built without TLS, so
+  every https clone failed with "there is no TLS stream available".
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

@@ -1730,6 +1730,15 @@ mod tests {
         let ssh = dir.path().join("ssh");
         clone_blocking(None, "git@github.com:octocat/Hello-World.git", &ssh).unwrap();
         assert!(ssh.join(".git").is_dir());
+        live_clone_over_https();
+    }
+
+    /// The https half alone, runnable without an ssh key: libgit2 needs
+    /// its `https` feature for TLS (user report 2026-12-19).
+    #[test]
+    #[ignore]
+    fn live_clone_over_https() {
+        let dir = tempfile::tempdir().unwrap();
         let https = dir.path().join("https");
         clone_blocking(None, "https://github.com/octocat/Hello-World.git", &https).unwrap();
         assert!(https.join(".git").is_dir());
