@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A request to a computer of the own network may be allowed once** —
+  also when the model wraps it in `cmd /c` or saves the answer in the
+  project's `.norn` folder; before, such a request asked every time.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

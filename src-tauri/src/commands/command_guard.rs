@@ -920,10 +920,10 @@ fn argument_stays(arg: &str, base: &Path, root: &Path) -> bool {
 /// same words can do something else next time, so "always" is not offered.
 /// The computer a request of `curl` goes to, when it is this one or one of
 /// its own network, and whether the request sends something there. `curl`
-/// by its bare name, one address written as numbers, and no flag that saves,
-/// follows elsewhere or reads a file. The user may allow reading from that
-/// computer, or sending to it, for the conversation; anything else of curl
-/// asks every time.
+/// by its bare name, one address written as numbers, and no flag that saves
+/// outside Norn's own `.norn` folder, follows elsewhere or reads a file. The
+/// user may allow reading from that computer, or sending to it, for the
+/// conversation; anything else of curl asks every time.
 pub fn own_network_request(argv: &[String]) -> Option<(String, bool)> {
     let (program, args) = argv.split_first()?;
     if !matches!(program.as_str(), "curl" | "curl.exe") {
@@ -942,9 +942,12 @@ pub fn own_network_request(argv: &[String]) -> Option<(String, bool)> {
                     return None;
                 }
             }
-            // The answer thrown away: only the nowhere-file, nothing saved.
+            // The answer thrown away, or kept in Norn's own folder of the
+            // project (user report 2026-12-19: every request that saved its
+            // answer to `.norn` asked again).
             "-o" | "--output" => {
-                if !matches!(words.next()?, "NUL" | "nul" | "/dev/null") {
+                let file = words.next()?;
+                if !matches!(file, "NUL" | "nul" | "/dev/null") && !in_norn_folder(file) {
                     return None;
                 }
             }
@@ -980,6 +983,70 @@ pub fn own_network_request(argv: &[String]) -> Option<(String, bool)> {
         }
     }
     host.map(|host| (host, sends))
+}
+
+/// A file named relative to the project inside its `.norn` folder: no
+/// drive, no root, no step up, nothing a shell would expand.
+fn in_norn_folder(file: &str) -> bool {
+    let mut parts = file.split(['/', '\\']);
+    parts.next() == Some(".norn")
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | '\\'))
+        && parts.clone().count() > 0
+        && parts.all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// `cmd /c` around one single request of `curl`: the request inside, when
+/// the line holds nothing cmd would read differently from the words seen
+/// here — no second command, no redirection, no escape, no variable. A `%`
+/// only opens curl's own `%{name}` of `-w`.
+fn curl_inside_cmd(args: &[String]) -> Option<Vec<String>> {
+    let (switch, rest) = args.split_first()?;
+    if !switch.eq_ignore_ascii_case("/c") {
+        return None;
+    }
+    let script = shell_script(rest);
+    let percent_ok = script
+        .match_indices('%')
+        .all(|(i, _)| script[i + 1..].starts_with('{'));
+    if !percent_ok || !only_write_out_braces(&script) {
+        return None;
+    }
+    let mut commands = commands_in(&script);
+    if commands.len() != 1 {
+        return None;
+    }
+    let inner = commands.pop()?;
+    matches!(inner.first()?.as_str(), "curl" | "curl.exe").then_some(inner)
+}
+
+/// The braces of the line are only those of curl's `%{name}` and the line
+/// has none of the other characters cmd reads by itself.
+fn only_write_out_braces(script: &str) -> bool {
+    if script.contains([
+        '&', '|', ';', '<', '>', '^', '!', '`', '(', ')', '\n', '\r', '\'',
+    ]) {
+        return false;
+    }
+    let mut rest = script;
+    while let Some(i) = rest.find(['{', '}']) {
+        if !rest[..=i].ends_with("%{") {
+            return false;
+        }
+        let tail = &rest[i + 1..];
+        let Some(end) = tail.find('}') else {
+            return false;
+        };
+        if !tail[..end]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return false;
+        }
+        rest = &tail[end + 1..];
+    }
+    true
 }
 
 /// What "always" may cover for a command that asks: more than its exact
@@ -1046,6 +1113,9 @@ pub fn wide_grant(argv: &[String]) -> Option<WideGrant> {
         return None;
     }
     match stem(program).as_str() {
+        // The model often wraps its request in `cmd /c`; the request inside
+        // is what the grant is about.
+        "cmd" => curl_inside_cmd(args).and_then(|inner| wide_grant(&inner)),
         "curl" => own_network_request(argv).map(|(host, sends)| {
             if sends {
                 WideGrant::Send(host)
@@ -1623,6 +1693,63 @@ mod tests {
             &["mstsc", "/v:a", "/v:b"],
             &["mstsc"],
             &["cmd", "/c", "ssh", "host1"],
+        ] {
+            assert_eq!(grant(words), None, "{words:?}");
+        }
+    }
+
+    /// The request of the user's report (2026-12-19), wrapped in `cmd /c`
+    /// and saving its answer to `.norn`, may be allowed for the computer;
+    /// anything cmd could read as more than this one request may not.
+    #[test]
+    fn a_request_inside_cmd_may_be_allowed_for_its_computer() {
+        let grant =
+            |words: &[&str]| wide_grant(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let read = Some(WideGrant::Read("10.0.0.5".to_string()));
+        assert_eq!(
+            grant(&[
+                "cmd",
+                "/c",
+                "curl -s -m 5 http://10.0.0.5:8188/history/3b6 -o .norn\\hist.json -w \"%{http_code}\""
+            ]),
+            read
+        );
+        assert_eq!(
+            grant(&[
+                "cmd",
+                "/C",
+                "curl",
+                "-s",
+                "http://10.0.0.5:8188/system_stats"
+            ]),
+            read
+        );
+        assert_eq!(
+            grant(&["curl", "-s", "http://10.0.0.5/", "-o", ".norn/sub/a.json"]),
+            read
+        );
+        for words in [
+            &["cmd", "/c", "curl http://10.0.0.5/ & del x"][..],
+            &["cmd", "/c", "curl http://10.0.0.5/ | more"],
+            &["cmd", "/c", "curl http://10.0.0.5/ > out.txt"],
+            &["cmd", "/c", "curl http://%HOST%/"],
+            &["cmd", "/c", "curl http://10.0.0.5/ -w %{a}%{b}%"],
+            &["cmd", "/c", "curl http://10.0.0.5/ -w {x}"],
+            &["cmd", "/c", "cu^rl http://10.0.0.5/"],
+            &["cmd", "/c", "curl http://10.0.0.5/ -o ..\\x.json"],
+            &["cmd", "/c", "curl http://10.0.0.5/ -o .norn\\..\\x.json"],
+            &["cmd", "/c", "curl http://10.0.0.5/ -o src\\main.rs"],
+            &["cmd", "/k", "curl http://10.0.0.5/"],
+            &["cmd", "/c", "wget http://10.0.0.5/"],
+            &[
+                "cmd",
+                "/c",
+                "curl http://10.0.0.5/ && curl http://10.0.0.6/",
+            ],
+            &["curl", "http://10.0.0.5/", "-o", ".norn"],
+            &["curl", "http://10.0.0.5/", "-o", ".norn/"],
+            &["curl", "http://10.0.0.5/", "-o", "C:\\x\\.norn\\a"],
+            &["curl", "http://10.0.0.5/", "-o", ".norn/%TEMP%"],
         ] {
             assert_eq!(grant(words), None, "{words:?}");
         }
