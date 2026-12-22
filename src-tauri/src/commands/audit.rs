@@ -258,6 +258,20 @@ fn read_capped_stream<R: std::io::Read + Send + 'static>(reader: R) -> mpsc::Rec
 }
 
 fn run_stage(stage: &StageDef, cwd: &str, stopped: &dyn Fn() -> bool) -> StageRun {
+    // On Windows npm, pnpm and yarn are .cmd scripts: found on PATH by their
+    // full name and run through cmd, or they count as not installed.
+    #[cfg(windows)]
+    let mut cmd = {
+        let (exe, script) = crate::commands::mcp::resolve(stage.program);
+        if script {
+            let mut c = Command::new("cmd");
+            c.arg("/d").arg("/c").arg(&exe);
+            c
+        } else {
+            Command::new(&exe)
+        }
+    };
+    #[cfg(not(windows))]
     let mut cmd = Command::new(stage.program);
     cmd.args(stage.args)
         .current_dir(cwd)
@@ -1215,6 +1229,33 @@ mod tests {
         assert_eq!(f[0].line, 10);
         // The column segment must not leak into the message.
         assert_eq!(f[0].description, "printf argument mismatch");
+    }
+
+    /// npm, pnpm and yarn are .cmd scripts on Windows: a stage must start
+    /// them instead of reporting the tool as missing.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_script_runs_as_a_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tool.cmd"), "@echo ran %1\r\n").unwrap();
+        let program: &'static str = Box::leak(
+            dir.path()
+                .join("tool")
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        let stage = StageDef {
+            id: "tool",
+            label: "tool",
+            program,
+            args: &["audit"],
+            parse: ParseKind::Raw,
+            timeout: Duration::from_secs(30),
+        };
+        let run = run_stage(&stage, &dir.path().to_string_lossy(), &|| false);
+        assert_eq!(run.code, Some(0));
+        assert!(run.tail.contains("ran audit"), "{}", run.tail);
     }
 
     #[test]

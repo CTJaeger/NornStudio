@@ -236,7 +236,7 @@ static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync
 
 /// A command as Windows starts it: npx means npx.cmd, which runs in cmd.
 #[cfg(windows)]
-fn resolve(command: &str) -> (PathBuf, bool) {
+pub(crate) fn resolve(command: &str) -> (PathBuf, bool) {
     let path = PathBuf::from(command);
     let exts: Vec<String> = std::env::var("PATHEXT")
         .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())

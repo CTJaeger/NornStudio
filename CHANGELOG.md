@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Audit runs npm, pnpm and yarn on Windows** — the stages were
+  skipped as "tool not installed" although the tools were there.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
