@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fetched pages keep their tables** — table rows reached the model
+  empty; they now arrive one row per line with their cells.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
