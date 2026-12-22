@@ -125,6 +125,7 @@ export default {
 	'mcp.kindStdio': 'Program',
 	'mcp.kindHttp': 'Address',
 	'mcp.remove': 'Remove',
+	'mcp.restart': 'Restart',
 	'mcp.command': 'Command',
 	'mcp.args': 'Arguments (one per line)',
 	'mcp.url': 'Address',

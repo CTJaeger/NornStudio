@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MCP servers say why they did not start** — the settings show the
+  server's own last error lines next to the reason, and each server has
+  a restart button, also for picking up changed keys.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
