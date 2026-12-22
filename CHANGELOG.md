@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Switching branches keeps local changes** — a changed file that is
+  the same on both branches is no longer reset by the switch.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

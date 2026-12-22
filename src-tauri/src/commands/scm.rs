@@ -496,16 +496,22 @@ fn checkout_blocking(raw: &str, branch: &str) -> Result<(), String> {
             conflicts.join(", ")
         ));
     }
+    let target = repo
+        .find_branch(branch, BranchType::Local)
+        .map_err(|e| format!("`{branch}` is not a local branch: {e}"))?
+        .get()
+        .peel_to_commit()
+        .map_err(|e| format!("`{branch}` does not point at a commit: {e}"))?;
+    // The worktree moves first, HEAD after: a safe checkout compares against
+    // the HEAD it leaves, so it rewrites only the files the branch changes
+    // and keeps every local change to a file both branches share. A refusal
+    // leaves HEAD where it was.
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.safe();
+    repo.checkout_tree(target.as_object(), Some(&mut checkout))
+        .map_err(|e| format!("checking out `{branch}` failed: {e}"))?;
     repo.set_head(&format!("refs/heads/{branch}"))
         .map_err(|e| format!("switching to `{branch}` failed: {e}"))?;
-    // Force, not safe: libgit2's safe strategy refuses to move a worktree
-    // whose index differs from HEAD (exactly the state right after set_head),
-    // so it silently updates nothing. The pre-check above is the safety net —
-    // every locally-changed or colliding path was refused before this point.
-    let mut checkout = git2::build::CheckoutBuilder::new();
-    checkout.force();
-    repo.checkout_head(Some(&mut checkout))
-        .map_err(|e| format!("checking out `{branch}` failed: {e}"))?;
     Ok(())
 }
 
@@ -1078,6 +1084,34 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("tracked.txt")).unwrap(),
             "feature\n"
+        );
+
+        // A local change to a file both branches share survives the switch,
+        // staged or not.
+        fs::write(root.join("shared.txt"), "shared\n").unwrap();
+        stage_blocking(&root_str(&root), &["shared.txt".to_string()]).unwrap();
+        commit_blocking(&root_str(&root), "shared").unwrap();
+        checkout_blocking(&root_str(&root), "main").unwrap();
+        assert!(!root.join("shared.txt").exists());
+        checkout_blocking(&root_str(&root), "feature").unwrap();
+        repo.branch(
+            "twin",
+            &repo.head().unwrap().peel_to_commit().unwrap(),
+            false,
+        )
+        .unwrap();
+        fs::write(root.join("shared.txt"), "my work\n").unwrap();
+        fs::write(root.join("tracked.txt"), "staged work\n").unwrap();
+        stage_blocking(&root_str(&root), &["tracked.txt".to_string()]).unwrap();
+        checkout_blocking(&root_str(&root), "twin").unwrap();
+        assert_eq!(repo.head().unwrap().shorthand().unwrap(), "twin");
+        assert_eq!(
+            fs::read_to_string(root.join("shared.txt")).unwrap(),
+            "my work\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "staged work\n"
         );
     }
 
