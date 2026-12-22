@@ -86,8 +86,11 @@ fn wire_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
                 }));
             }
         }
+        // A turn stopped before its first word leaves an answer with
+        // nothing in it. The API refuses an empty text block, and with it
+        // every later request of the conversation: the turn is left out.
         if blocks.is_empty() {
-            blocks.push(json!({ "type": "text", "text": "" }));
+            continue;
         }
         out.push(json!({ "role": m.role, "content": blocks }));
     }
@@ -474,6 +477,27 @@ mod tests {
         let blocks = out[0]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["type"], "text");
+    }
+
+    #[test]
+    fn an_empty_answer_is_left_out() {
+        let turn = |role: &str, content: &str| ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: None,
+        };
+        let out = wire_messages(&[
+            turn("user", "first"),
+            turn("assistant", "  "),
+            turn("user", "second"),
+        ]);
+        assert_eq!(out.len(), 2);
+        for m in &out {
+            assert_eq!(m["role"], "user");
+            assert_ne!(m["content"][0]["text"], "");
+        }
     }
 
     /// A turn WITHOUT attachments keeps the plain single-text-block shape —

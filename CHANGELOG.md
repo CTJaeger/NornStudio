@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A turn stopped before its first word no longer breaks the
+  conversation on Claude** — the empty answer it left made every later
+  request fail.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
