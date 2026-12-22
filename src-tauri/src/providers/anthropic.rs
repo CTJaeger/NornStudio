@@ -1,8 +1,8 @@
 //! Anthropic Messages API (streaming SSE).
 
 use super::{
-    Attachment, ChatEvent, ChatMessage, MAX_429_RETRIES, ProviderConfig, StreamOutcome, ToolCall,
-    ToolSpec, error_message, fenced_file_text, sse::SseReader,
+    Attachment, ChatEvent, ChatMessage, ProviderConfig, StreamOutcome, ToolCall, ToolSpec,
+    error_message, fenced_file_text, sse::SseReader,
 };
 
 /// Maps one attachment to its Anthropic content block(s): images become
@@ -212,40 +212,20 @@ pub async fn stream(
     if !system_blocks.is_empty() {
         body["system"] = serde_json::Value::Array(system_blocks);
     }
-    // 429s are retried with backoff (honouring `retry-after` when present):
-    // burst limits clear in seconds, and the user's first subscription turn
-    // hit one.
+    // A rate limit or an overloaded service is retried with backoff
+    // (honouring `retry-after` when present): burst limits clear in seconds,
+    // and the user's first subscription turn hit one.
     let url = format!("{}/v1/messages", base(config));
-    let mut attempt = 0u32;
-    let response = loop {
-        let sent = with_auth(
+    let response = super::send_patiently("anthropic", || {
+        with_auth(
             client
                 .post(&url)
                 .header("anthropic-version", ANTHROPIC_VERSION)
                 .json(&body),
             key,
         )
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
-        if sent.status().as_u16() == 429 && attempt < MAX_429_RETRIES {
-            let retry_after = sent
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok());
-            let text = sent.text().await.unwrap_or_default();
-            log::warn!(
-                "anthropic rate limited (429), attempt {attempt}: {}",
-                super::cap_error_body(text)
-            );
-            attempt += 1;
-            let wait = retry_after.unwrap_or(3 * 4u64.pow(attempt - 1)).min(30);
-            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-            continue;
-        }
-        break sent;
-    };
+    })
+    .await?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();

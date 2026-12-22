@@ -464,6 +464,49 @@ pub fn cap_error_body(text: String) -> String {
 /// Automatic retry budget for 429 responses (backoff lives in the provider).
 pub const MAX_429_RETRIES: u32 = 2;
 
+/// How long to wait before sending a refused request again, or None when
+/// the answer is final. A rate limit (429), an overloaded service (529, 503)
+/// and a gateway that lost its backend (502, 504) clear in seconds; ending a
+/// long turn over one of them throws its work away.
+fn retry_wait(status: u16, retry_after: Option<u64>, attempt: u32) -> Option<u64> {
+    if attempt >= MAX_429_RETRIES || !matches!(status, 429 | 502 | 503 | 504 | 529) {
+        return None;
+    }
+    Some(retry_after.unwrap_or(3 * 4u64.pow(attempt)).min(30))
+}
+
+/// Sends the request `build` makes, again after a pause while the service
+/// is only busy (`retry_wait`). The last answer comes back as it is, for the
+/// caller's own error handling.
+pub(crate) async fn send_patiently(
+    provider: &str,
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    let mut attempt = 0u32;
+    loop {
+        let sent = build()
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
+        let retry_after = sent
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let status = sent.status().as_u16();
+        let Some(wait) = retry_wait(status, retry_after, attempt) else {
+            return Ok(sent);
+        };
+        let text = sent.text().await.unwrap_or_default();
+        log::warn!(
+            "{provider} busy ({status}), attempt {attempt}: {}",
+            cap_error_body(text)
+        );
+        attempt += 1;
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+}
+
 /// User-facing backend error: raw status plus capped body, and — for the case
 /// that bit the first subscription turn — a hint that Anthropic
 /// is rate-limiting the subscription rather than the app misbehaving.
@@ -533,6 +576,21 @@ pub async fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_busy_service_is_asked_again() {
+        for status in [429, 502, 503, 504, 529] {
+            assert_eq!(retry_wait(status, None, 0), Some(3), "{status}");
+        }
+        for status in [200, 400, 401, 403, 404, 500] {
+            assert_eq!(retry_wait(status, None, 0), None, "{status}");
+        }
+        // The pause grows, follows the service's own hint and stays short.
+        assert_eq!(retry_wait(429, None, 1), Some(12));
+        assert_eq!(retry_wait(429, Some(7), 0), Some(7));
+        assert_eq!(retry_wait(429, Some(600), 0), Some(30));
+        assert_eq!(retry_wait(429, None, MAX_429_RETRIES), None);
+    }
 
     #[test]
     fn several_pictures_are_named_in_their_order() {

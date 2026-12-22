@@ -310,16 +310,16 @@ pub async fn stream(
         );
     }
 
-    let mut request = client
-        .post(format!("{}/chat/completions", base(config)))
-        .json(&body);
-    if let Some(auth) = auth_header(api_key) {
-        request = request.header("Authorization", auth);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
+    let url = format!("{}/chat/completions", base(config));
+    let auth = auth_header(api_key);
+    let response = super::send_patiently("openai-compatible", || {
+        let request = client.post(&url).json(&body);
+        match &auth {
+            Some(auth) => request.header("Authorization", auth),
+            None => request,
+        }
+    })
+    .await?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();

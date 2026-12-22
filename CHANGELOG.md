@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A busy model service is asked again** — a rate limit or an
+  overloaded service (429, 502, 503, 504, 529) no longer ends the turn:
+  the request is repeated after a short pause, for every provider.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
