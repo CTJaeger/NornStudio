@@ -131,7 +131,9 @@ const STAGES: &[StageDef] = &[
         id: "ruff",
         label: "ruff check",
         program: "ruff",
-        args: &["check", "."],
+        // The line format is pinned: newer ruff versions print a multi-line
+        // "full" report by default, which the colon parser reads as nothing.
+        args: &["check", ".", "--output-format=concise"],
         parse: ParseKind::TextColons,
         timeout: TIMEOUT_BUILD,
     },
@@ -139,6 +141,8 @@ const STAGES: &[StageDef] = &[
         id: "pip-audit",
         label: "pip-audit",
         program: "pip-audit",
+        // Bare, pip-audit checks the Python environment it is installed in,
+        // not the project; detect_stages points it at requirements.txt.
         args: &[],
         parse: ParseKind::Raw,
         timeout: TIMEOUT_AUDIT,
@@ -177,6 +181,101 @@ fn detect_stages(root: &str) -> Vec<StageDef> {
         push("ruff");
         push("pip-audit");
     }
+    if has("requirements.txt")
+        && let Some(stage) = out.iter_mut().find(|s| s.id == "pip-audit")
+    {
+        stage.args = &["-r", "requirements.txt"];
+    }
+    out
+}
+
+/// One stage of a run: the tool, and the folder below the workspace root it
+/// runs in ("" = the root itself).
+#[derive(Clone)]
+struct PlannedStage {
+    def: StageDef,
+    dir: String,
+}
+
+impl PlannedStage {
+    /// The wire id: the stage id, plus the folder for a sub-folder stage.
+    fn id(&self) -> String {
+        if self.dir.is_empty() {
+            self.def.id.to_string()
+        } else {
+            format!("{}@{}", self.def.id, self.dir)
+        }
+    }
+
+    fn label(&self) -> String {
+        if self.dir.is_empty() {
+            self.def.label.to_string()
+        } else {
+            format!("{} ({})", self.def.label, self.dir)
+        }
+    }
+
+    fn cwd(&self, root: &str) -> String {
+        if self.dir.is_empty() {
+            root.to_string()
+        } else {
+            std::path::Path::new(root)
+                .join(&self.dir)
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+}
+
+/// Sub-folders never looked into for toolchain markers: dependency and
+/// build trees carry manifests of their own that are not the project's.
+const SUB_SKIP_DIRS: [&str; 5] = ["node_modules", "target", "dist", "build", "vendor"];
+/// At most this many sub-folders contribute stages.
+const MAX_SUB_DIRS: usize = 8;
+
+/// The stages of a workspace: the root's chains, then those of its direct
+/// sub-folders — a project with `package.json` on top and the Rust side in a
+/// folder below would otherwise never get clippy or cargo audit. A
+/// sub-folder adds only chains the root does not run itself (a workspace
+/// manifest on top already covers its members). Symlinked folders are not
+/// followed.
+fn plan_stages(root: &str) -> Vec<PlannedStage> {
+    let mut out: Vec<PlannedStage> = detect_stages(root)
+        .into_iter()
+        .map(|def| PlannedStage {
+            def,
+            dir: String::new(),
+        })
+        .collect();
+    let root_ids: Vec<&'static str> = out.iter().map(|p| p.def.id).collect();
+    let mut dirs: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|name| !name.starts_with('.') && !SUB_SKIP_DIRS.contains(&name.as_str()))
+        .collect();
+    dirs.sort();
+    let mut used = 0usize;
+    for dir in dirs {
+        let sub = std::path::Path::new(root).join(&dir);
+        let stages: Vec<StageDef> = detect_stages(&sub.to_string_lossy())
+            .into_iter()
+            .filter(|s| !root_ids.contains(&s.id))
+            .collect();
+        if stages.is_empty() {
+            continue;
+        }
+        if used == MAX_SUB_DIRS {
+            break;
+        }
+        used += 1;
+        out.extend(stages.into_iter().map(|def| PlannedStage {
+            def,
+            dir: dir.clone(),
+        }));
+    }
     out
 }
 
@@ -205,11 +304,11 @@ pub fn audit_plan(root: Option<String>) -> AuditPlan {
         };
     }
     AuditPlan {
-        stages: detect_stages(&root)
+        stages: plan_stages(&root)
             .into_iter()
             .map(|s| AuditStageInfo {
-                id: s.id.into(),
-                label: s.label.into(),
+                id: s.id(),
+                label: s.label(),
             })
             .collect(),
         report_exists: std::path::Path::new(&root)
@@ -353,6 +452,18 @@ fn run_stage(stage: &StageDef, cwd: &str, stopped: &dyn Fn() -> bool) -> StageRu
     }
 }
 
+/// The line of a failed stage's output that says the tool itself is not
+/// there: `cargo audit` without cargo-audit installed and `cargo clippy`
+/// without the component both start fine (cargo is there) and then exit
+/// non-zero. Deliberately narrow — only these two wordings count, so a real
+/// failure is never read as "not installed".
+fn missing_tool_line(tail: &str) -> Option<&str> {
+    tail.lines().map(str::trim).find(|line| {
+        let lower = line.to_lowercase();
+        lower.contains("no such command") || lower.contains("is not installed for the toolchain")
+    })
+}
+
 /// Maps a finished stage to the wire status + one-line detail.
 fn finalize(run: &StageRun) -> (&'static str, String) {
     match &run.outcome {
@@ -365,6 +476,15 @@ fn finalize(run: &StageRun) -> (&'static str, String) {
             } else {
                 ("warn", format!("exit 0, {} finding(s)", run.findings.len()))
             }
+        }
+        // A missing tool is a skip, like a missing binary — not a failed
+        // check the report would count as a failing stage.
+        StageOutcome::Ran if run.findings.is_empty() && missing_tool_line(&run.tail).is_some() => {
+            let line = missing_tool_line(&run.tail).unwrap_or_default();
+            (
+                "skipped",
+                format!("tool not installed: {}", clip_desc(line)),
+            )
         }
         StageOutcome::Ran => (
             "fail",
@@ -695,11 +815,51 @@ fn fresh_report_path(root: &str) -> std::path::PathBuf {
     let (suffix, _) = utc_stamp();
     let mut path = std::path::Path::new(root).join(format!("audit-findings-{suffix}.md"));
     let mut n = 2;
-    while path.exists() {
+    while occupied(&path) {
         path = std::path::Path::new(root).join(format!("audit-findings-{suffix}-{n}.md"));
         n += 1;
     }
     path
+}
+
+/// Whether anything sits at `path` — a dangling symlink included, which
+/// `exists()` reports as free.
+fn occupied(path: &std::path::Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+fn is_symlink(path: &std::path::Path) -> bool {
+    path.symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Writes the report through a temp file in the same folder and a rename:
+/// a crash or a full disk mid-write leaves the old report whole instead of
+/// a truncated one.
+fn write_report_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let (suffix, _) = utc_stamp();
+    let temp = dir.join(format!(
+        ".audit-findings-{suffix}-{}.tmp",
+        std::process::id()
+    ));
+    let written = (|| {
+        // create_new: never writes through something already sitting there.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 /// Writes (or appends) the report. Append keeps the old runs as dated
@@ -716,7 +876,10 @@ fn write_findings_file(
     // First run lands on the plain name; "fresh" with the base already
     // there (or a same-second rerun) gets a timestamped sibling, so an
     // existing report is never overwritten silently.
-    let mut path = if matches!(mode, Some("append")) || !base.exists() {
+    // A symlink at the report's name is never read or written through (a
+    // repository can ship one pointing outside the project): the run goes
+    // to a fresh file instead.
+    let mut path = if (matches!(mode, Some("append")) || !occupied(&base)) && !is_symlink(&base) {
         base.clone()
     } else {
         fresh_report_path(root)
@@ -732,7 +895,14 @@ fn write_findings_file(
         String::new()
     } else {
         match std::fs::read_to_string(&path) {
-            Err(_) => String::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            // There, but not readable as text (another encoding, locked):
+            // treating that as "empty" would replace every earlier run with
+            // this one. Divert like an oversized report.
+            Err(_) => {
+                path = fresh_report_path(root);
+                String::new()
+            }
             Ok(s) if s.len() as u64 <= MAX_REPORT_BYTES => s,
             // Grew between the check and the read: divert the same way.
             Ok(_) => {
@@ -746,7 +916,7 @@ fn write_findings_file(
     } else {
         format!("{existing}\n{section}")
     };
-    std::fs::write(&path, content).map_err(|e| format!("writing the report failed: {e}"))?;
+    write_report_atomic(&path, &content).map_err(|e| format!("writing the report failed: {e}"))?;
     Ok(path.display().to_string())
 }
 
@@ -793,18 +963,18 @@ pub async fn audit_start(
     if !std::path::Path::new(&root).is_dir() {
         return Err("no workspace open".into());
     }
-    let detected = detect_stages(&root);
+    let detected = plan_stages(&root);
     // stage_ids is the user's explicit selection: empty means "no deterministic
     // stages" (a reviews-only run), never "all detected". Duplicates are
     // collapsed so a stage is never run twice from one selection.
-    let mut stages: Vec<StageDef> = Vec::new();
+    let mut stages: Vec<PlannedStage> = Vec::new();
     for id in &stage_ids {
         let stage = detected
             .iter()
-            .find(|s| s.id == *id)
+            .find(|s| s.id() == *id)
             .cloned()
             .ok_or_else(|| format!("unknown stage: {id}"))?;
-        if !stages.iter().any(|s| s.id == stage.id) {
+        if !stages.iter().any(|s| s.id() == stage.id()) {
             stages.push(stage);
         }
     }
@@ -842,21 +1012,23 @@ pub async fn audit_start(
             if task_stopped(&agents, &channel) {
                 break;
             }
+            let stage_id = stage.id();
+            let stage_label = stage.label();
             push_stage(
                 &agents,
                 &app,
                 &channel,
                 AuditStage {
-                    id: stage.id.into(),
-                    label: stage.label.into(),
+                    id: stage_id.clone(),
+                    label: stage_label.clone(),
                     status: "running",
-                    detail: format!("{} {}", stage.program, stage.args.join(" ")),
+                    detail: format!("{} {}", stage.def.program, stage.def.args.join(" ")),
                     findings: Vec::new(),
                     tail: String::new(),
                 },
             );
-            let stage_def = stage.clone();
-            let root_for_run = root.clone();
+            let stage_def = stage.def.clone();
+            let root_for_run = stage.cwd(&root);
             let agents_for_stop = agents.clone();
             let channel_for_stop = channel.clone();
             let mut run = tokio::task::spawn_blocking(move || {
@@ -873,10 +1045,10 @@ pub async fn audit_start(
                 &agents,
                 &app,
                 &channel,
-                stage.id,
+                &stage_id,
                 AuditStage {
-                    id: stage.id.into(),
-                    label: stage.label.into(),
+                    id: stage_id.clone(),
+                    label: stage_label,
                     status,
                     detail,
                     findings,
@@ -1281,5 +1453,145 @@ mod tests {
         assert_ne!(p4, p1);
         assert!(std::fs::read_to_string(&p4).unwrap().contains("## Run "));
         assert_eq!(std::fs::read_to_string(&p1).unwrap(), before_fresh);
+    }
+
+    fn audit_task(stages: Vec<AuditStage>) -> crate::commands::agents::AgentTask {
+        crate::commands::agents::AgentTask {
+            id: "t".into(),
+            parent: None,
+            conversation: None,
+            kind: "audit".into(),
+            label: "Audit pipeline".into(),
+            status: TaskStatus::Done,
+            detail: String::new(),
+            cancel_channel: None,
+            started_ms: 0,
+            tools: Vec::new(),
+            findings: Vec::new(),
+            audit_stages: stages,
+        }
+    }
+
+    fn ran(code: i32, tail: &str) -> StageRun {
+        StageRun {
+            outcome: StageOutcome::Ran,
+            code: Some(code),
+            findings: Vec::new(),
+            tail: tail.into(),
+        }
+    }
+
+    #[test]
+    fn missing_subcommand_is_a_skip_not_a_failed_check() {
+        let (status, detail) = finalize(&ran(
+            101,
+            "error: no such command: `audit`\n\n\tView all installed commands with `cargo --list`\n",
+        ));
+        assert_eq!(status, "skipped");
+        assert!(detail.contains("no such command"));
+        let (status, _) = finalize(&ran(
+            1,
+            "error: 'cargo-clippy' is not installed for the toolchain 'stable'\n",
+        ));
+        assert_eq!(status, "skipped");
+        // A real failure stays one.
+        let (status, _) = finalize(&ran(101, "error: could not compile `demo`\n"));
+        assert_eq!(status, "fail");
+        // And findings always win over the wording of the tail.
+        let mut with_findings = ran(101, "error: no such command: `x`\n");
+        with_findings.findings = vec![finding(Severity::Warning, "src/lib.rs", 1)];
+        assert_eq!(finalize(&with_findings).0, "fail");
+    }
+
+    #[test]
+    fn pip_audit_checks_the_projects_requirements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("pyproject.toml"), "").unwrap();
+        let args = |root: &str| {
+            detect_stages(root)
+                .into_iter()
+                .find(|s| s.id == "pip-audit")
+                .unwrap()
+                .args
+                .to_vec()
+        };
+        assert!(args(root).is_empty());
+        std::fs::write(dir.path().join("requirements.txt"), "").unwrap();
+        assert_eq!(args(root), vec!["-r", "requirements.txt"]);
+    }
+
+    #[test]
+    fn sub_folder_chains_join_the_plan_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("package.json"), "").unwrap();
+        std::fs::write(dir.path().join("package-lock.json"), "").unwrap();
+        for sub in ["backend", "node_modules", ".hidden", "web"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        std::fs::write(dir.path().join("backend").join("Cargo.toml"), "").unwrap();
+        std::fs::write(dir.path().join("node_modules").join("Cargo.toml"), "").unwrap();
+        std::fs::write(dir.path().join(".hidden").join("Cargo.toml"), "").unwrap();
+        // The root already runs npm audit: the sub-folder does not repeat it.
+        std::fs::write(dir.path().join("web").join("package.json"), "").unwrap();
+        std::fs::write(dir.path().join("web").join("package-lock.json"), "").unwrap();
+        let plan = plan_stages(root);
+        let ids: Vec<String> = plan.iter().map(PlannedStage::id).collect();
+        assert_eq!(
+            ids,
+            vec!["npm-audit", "cargo-clippy@backend", "cargo-audit@backend"]
+        );
+        assert_eq!(plan[1].label(), "cargo clippy (-D warnings) (backend)");
+        assert_eq!(plan[0].cwd(root), root);
+        assert_eq!(
+            std::path::Path::new(&plan[1].cwd(root)),
+            dir.path().join("backend")
+        );
+    }
+
+    #[test]
+    fn append_never_replaces_a_report_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let base = dir.path().join("audit-findings.md");
+        // Not UTF-8 (saved by hand in another encoding).
+        let old: &[u8] = &[0xff, 0xfe, b'o', 0, b'l', 0, b'd', 0];
+        std::fs::write(&base, old).unwrap();
+        let task = audit_task(Vec::new());
+        let written = write_findings_file(root, Some("append"), &task).unwrap();
+        assert_ne!(std::path::Path::new(&written), base);
+        assert_eq!(std::fs::read(&base).unwrap(), old);
+        assert!(
+            std::fs::read_to_string(&written)
+                .unwrap()
+                .contains("## Run ")
+        );
+        // No temp file is left behind.
+        let leftovers = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn report_is_not_written_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let target = outside.path().join("elsewhere.md");
+        std::fs::write(&target, "untouched").unwrap();
+        let base = dir.path().join("audit-findings.md");
+        std::os::unix::fs::symlink(&target, &base).unwrap();
+        let task = audit_task(Vec::new());
+        for mode in [Some("append"), None] {
+            let written = write_findings_file(root, mode, &task).unwrap();
+            assert_ne!(std::path::Path::new(&written), base);
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert!(is_symlink(&base));
     }
 }

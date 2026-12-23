@@ -191,6 +191,13 @@ function resolveThemeNow(mode: ThemeMode): 'light' | 'dark' {
 		: mode;
 }
 
+/** Language resolution without the store, for the first render: starting at
+ *  'en' and resolving only in init() showed a German setup in English for
+ *  one frame. */
+function resolveLanguageNow(mode: PersistedSettings['language']): string {
+	return mode === 'system' ? (navigator.language.startsWith('de') ? 'de' : 'en') : mode;
+}
+
 class SettingsStore {
 	theme = $state<PersistedSettings['theme']>(persisted.theme);
 	language = $state<PersistedSettings['language']>(persisted.language);
@@ -219,7 +226,7 @@ class SettingsStore {
 	 *  the document attribute. */
 	resolvedTheme = $state<'light' | 'dark'>(browser ? resolveThemeNow(persisted.theme) : 'light');
 	/** Resolved locale code after applying the 'system' override. */
-	resolvedLanguage = $state<string>('en');
+	resolvedLanguage = $state<string>(browser ? resolveLanguageNow(persisted.language) : 'en');
 
 	private mediaQuery: MediaQueryList | null = null;
 	/** Pending debounced write (P3); null when nothing is queued. */
@@ -251,10 +258,7 @@ class SettingsStore {
 			String(CHAT_SCALES[this.chatTextSize])
 		);
 
-		this.resolvedLanguage =
-			this.language === 'system'
-				? (navigator.language.startsWith('de') ? 'de' : 'en')
-				: this.language;
+		this.resolvedLanguage = resolveLanguageNow(this.language);
 	}
 
 	/** Queues a debounced write (P3): settings changes are cheap state flips

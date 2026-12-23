@@ -21,6 +21,7 @@ import {
 	type RulesEnabled,
 	type RulesReport
 } from '../ipc';
+import { saveLocal } from './storage';
 import { ui } from './ui.svelte';
 
 const RULES_KEY = 'ai-studio.rules';
@@ -67,7 +68,7 @@ class RulesStore {
 	private migrationAnnounced = false;
 
 	private persist(): void {
-		if (browser) localStorage.setItem(RULES_KEY, JSON.stringify(this.enabled));
+		if (browser) saveLocal(RULES_KEY, JSON.stringify(this.enabled));
 	}
 
 	/** Toggles one scope; persists and refreshes the report. */
@@ -109,7 +110,7 @@ class RulesStore {
 			// this (or an earlier) report: say so once per app run.
 			if (report.global_migrated && !this.migrationAnnounced) {
 				this.migrationAnnounced = true;
-				ui.setStatus(t('rules.migrated'));
+				ui.setStatus(t('rules.migrated'), 'ok');
 			}
 		} catch {
 			// Keep the last good report: a transient IPC failure must not wipe

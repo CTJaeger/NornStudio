@@ -15,6 +15,9 @@ import { listen } from '@tauri-apps/api/event';
  *  so watcher-driven refreshes coalesce on their own, longer debounce than
  *  the tree's 400 ms. */
 const REFRESH_DEBOUNCE_MS = 800;
+/** A steady stream of changes (a long build) restarts the debounce every
+ *  time; past this long the refresh runs anyway. */
+const REFRESH_MAX_WAIT_MS = 3000;
 
 class GitStore {
 	status = $state<GitStatus | null>(null);
@@ -43,6 +46,8 @@ class GitStore {
 	/** Latest-wins guard: a slow status must not overwrite a newer one. */
 	private seq = 0;
 	private timer: ReturnType<typeof setTimeout> | null = null;
+	/** When the pending refresh was first asked for (the max-wait anchor). */
+	private timerSince = 0;
 
 	constructor() {
 		// Filesystem changes anywhere in the workspace also change git
@@ -61,11 +66,17 @@ class GitStore {
 
 	/** Coalesced refresh for watcher-driven updates. */
 	refreshSoon(): void {
+		const now = Date.now();
 		if (this.timer) clearTimeout(this.timer);
+		else this.timerSince = now;
+		const wait = Math.max(
+			0,
+			Math.min(REFRESH_DEBOUNCE_MS, this.timerSince + REFRESH_MAX_WAIT_MS - now)
+		);
 		this.timer = setTimeout(() => {
 			this.timer = null;
 			void this.refresh();
-		}, REFRESH_DEBOUNCE_MS);
+		}, wait);
 	}
 
 	/** Best-effort by contract: a failed refresh keeps the last status (a

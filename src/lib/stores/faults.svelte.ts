@@ -11,6 +11,9 @@ import { ui } from './ui.svelte';
 
 /** Faults come in bursts while a page loads: this long after the last one. */
 const SETTLE_MS = 1500;
+/** A page that keeps failing (a request retried every second) never goes
+ *  quiet: this long after the first new fault the hand-over runs anyway. */
+const MAX_WAIT_MS = 5000;
 /** A page whose faults read differently every time must not keep the model
  *  turning: this many hand-overs per opened preview, then the user decides. */
 const MAX_TURNS = 3;
@@ -23,6 +26,9 @@ class FaultStore {
 	private had = new Set<string>();
 	private turns = 0;
 	private started = false;
+	/** When the pending hand-over was first scheduled (the max-wait anchor);
+	 *  null while none is pending. */
+	private waitingSince: number | null = null;
 
 	setAuto(on: boolean): void {
 		settings.setFaultsToModel(on);
@@ -37,6 +43,7 @@ class FaultStore {
 				if (preview.state.open) return;
 				this.had.clear();
 				this.turns = 0;
+				this.waitingSince = null;
 			});
 			$effect(() => {
 				const lines = preview.problems;
@@ -47,16 +54,26 @@ class FaultStore {
 				// own steps, these faults are part of its turn.
 				if (busy) {
 					for (const line of lines) this.had.add(line);
+					this.waitingSince = null;
 					return;
 				}
-				if (!this.auto || loading) return;
-				const timer = setTimeout(() => void this.hand(), SETTLE_MS);
+				if (!this.auto || loading) {
+					this.waitingSince = null;
+					return;
+				}
+				// Nothing new: no hand-over to wait for, and no anchor to age.
+				if (lines.every((line) => this.had.has(line))) return;
+				const now = Date.now();
+				this.waitingSince ??= now;
+				const wait = Math.max(0, Math.min(SETTLE_MS, this.waitingSince + MAX_WAIT_MS - now));
+				const timer = setTimeout(() => void this.hand(), wait);
 				return () => clearTimeout(timer);
 			});
 		});
 	}
 
 	private async hand(): Promise<void> {
+		this.waitingSince = null;
 		if (!this.auto || chat.busy || !chat.active || !ui.workspacePath) return;
 		const fresh = [...new Set(preview.problems)].filter((line) => !this.had.has(line));
 		if (fresh.length === 0 || this.turns >= MAX_TURNS) return;

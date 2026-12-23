@@ -1,6 +1,7 @@
 /** The web preview beside the chat (see commands/preview.rs). */
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { saveLocal } from './storage';
 import { ui } from './ui.svelte';
 
 export interface PreviewState {
@@ -56,7 +57,7 @@ class PreviewStore {
 		const key = ui.workspacePath ?? '';
 		if (!url || url === 'about:blank' || this.last[key] === url) return;
 		this.last[key] = url;
-		localStorage.setItem(LAST_KEY, JSON.stringify(this.last));
+		saveLocal(LAST_KEY, JSON.stringify(this.last));
 	}
 
 	async init(): Promise<void> {
@@ -89,7 +90,7 @@ class PreviewStore {
 	}
 
 	saveWidth(): void {
-		localStorage.setItem(WIDTH_KEY, String(Math.round(this.width)));
+		saveLocal(WIDTH_KEY, String(Math.round(this.width)));
 	}
 
 	async openUrl(url: string): Promise<void> {

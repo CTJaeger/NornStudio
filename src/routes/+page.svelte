@@ -28,6 +28,7 @@ import { workspaces } from '../lib/stores/workspaces.svelte';
 import { noteVisit, switchBack } from '../lib/sessions';
 import { appInfo, type AppInfo } from '../lib/ipc';
 import { preview } from '../lib/stores/preview.svelte';
+import { saveLocal } from '../lib/stores/storage';
 import { terminal } from '../lib/stores/terminal.svelte';
 import FilePanel from '../lib/components/FilePanel.svelte';
 import Icon from '../lib/components/Icon.svelte';
@@ -292,12 +293,12 @@ const terminalBad = $derived(terminal.running === 0 && terminal.failed);
 const previewBad = $derived(!preview.state.loading && preview.problems.length > 0);
 function foldSide(folded: boolean): void {
 	sideFolded = folded;
-	localStorage.setItem(SIDE_FOLDED_KEY, folded ? '1' : '0');
+	saveLocal(SIDE_FOLDED_KEY, folded ? '1' : '0');
 }
 function showSide(tab: SideTab): void {
 	sideChoice = tab;
 	sideTabOf[ui.workspacePath ?? ''] = tab;
-	localStorage.setItem(SIDE_TAB_KEY, JSON.stringify(sideTabOf));
+	saveLocal(SIDE_TAB_KEY, JSON.stringify(sideTabOf));
 }
 /** From the rail: the page, with the column open. */
 function openSide(tab: SideTab): void {
@@ -394,7 +395,7 @@ async function restoreView(): Promise<void> {
 
 $effect(() => {
 	const view = { sidebar: ui.sidebarView, main: ui.mainView };
-	if (viewRestored) localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+	if (viewRestored) saveLocal(VIEW_KEY, JSON.stringify(view));
 });
 
 // Module names come from the shared helper (settingsSections) so the
@@ -632,7 +633,7 @@ $effect(() => {
 			}}
 			onlostpointercapture={() => {
 				dragging = false;
-				localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
+				saveLocal(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
 			}}
 		></div>
 	{/if}

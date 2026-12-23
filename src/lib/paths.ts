@@ -26,6 +26,21 @@ export function pathWithin(dir: string, path: string): string | null {
 	return full.startsWith(`${base}/`) ? full.slice(base.length + 1) : null;
 }
 
+/** One spelling per file, for comparing only (never shown, never sent to the
+ *  backend): `/` as separator, no `\\?\` prefix, and — where the path starts
+ *  with a drive or share, which Windows reads case-insensitively — lower
+ *  case. POSIX paths stay as they are. */
+export function pathKey(path: string): string {
+	if (path.startsWith('/')) return path;
+	const plain = path.startsWith('\\\\?\\UNC\\')
+		? `\\\\${path.slice(8)}`
+		: path.startsWith('\\\\?\\')
+			? path.slice(4)
+			: path;
+	const key = slashes(plain);
+	return /^[a-z]:|^\/\//i.test(key) ? key.toLowerCase() : key;
+}
+
 /** A backslash is a separator only where paths start with a drive or share. */
 function slashes(path: string): string {
 	return path.startsWith('/') ? path : path.replaceAll('\\', '/');

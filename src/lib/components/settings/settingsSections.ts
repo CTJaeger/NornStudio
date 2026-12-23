@@ -5,7 +5,7 @@
  * manifest, so a new module stays searchable without touching this file.
  */
 import { t } from '../../i18n';
-import { allModules, isActive } from '../../modules/registry';
+import { allModules, isActive, isRequired } from '../../modules/registry';
 import type { ModuleSettingSchema, ModuleSettingSection } from '../../modules/types';
 
 export type SectionId =
@@ -107,7 +107,7 @@ export function searchIndex(): SearchEntry[] {
 				add(section, schema.label, schema.description);
 			}
 		}
-		if (mod.id !== 'core.settings') add('modules', moduleName(mod));
+		if (!isRequired(mod.id)) add('modules', moduleName(mod));
 	}
 	return entries;
 }

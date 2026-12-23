@@ -76,19 +76,53 @@ class ScmStore {
 		}
 	}
 
+	/** Latest-wins guard for diff loads: a slow diff of a file clicked
+	 *  earlier must not replace the diff of the file selected now. */
+	private diffSeq = 0;
+
 	async selectFile(file: string): Promise<void> {
 		const p = this.path;
+		const seq = ++this.diffSeq;
 		this.selected = file;
 		this.diff = null;
 		this.error = null;
-		if (!p) return;
+		if (!p) {
+			this.diffBusy = false;
+			return;
+		}
 		this.diffBusy = true;
 		try {
-			this.diff = await gitDiff(p, file);
+			const diff = await gitDiff(p, file);
+			if (seq === this.diffSeq) this.diff = diff;
 		} catch (err) {
-			this.error = String(err);
+			if (seq === this.diffSeq) this.error = String(err);
 		} finally {
+			if (seq === this.diffSeq) this.diffBusy = false;
+		}
+	}
+
+	/** After a write op the shown diff is the old one: fetch it again, or drop
+	 *  the selection when the file left the changed list (committed away).
+	 *  The old diff stays up until the new one is there — no flicker. */
+	private async reloadDiff(): Promise<void> {
+		const p = this.path;
+		const file = this.selected;
+		if (!p || file === null) return;
+		const seq = ++this.diffSeq;
+		if (!this.changed.some((e) => e.path === file)) {
+			this.selected = null;
+			this.diff = null;
 			this.diffBusy = false;
+			return;
+		}
+		try {
+			const diff = await gitDiff(p, file);
+			if (seq === this.diffSeq) this.diff = diff;
+		} catch {
+			// The error row belongs to the write op that just ran; the next
+			// click on the file reports a diff that still cannot load.
+		} finally {
+			if (seq === this.diffSeq) this.diffBusy = false;
 		}
 	}
 
@@ -112,6 +146,7 @@ class ScmStore {
 		} finally {
 			this.busy = null;
 			await git.refresh();
+			await this.reloadDiff();
 		}
 	}
 
