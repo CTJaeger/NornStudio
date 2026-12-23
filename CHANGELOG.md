@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub: a refused repository creation shows the reason.
 - Audit runs npm, pnpm and yarn on Windows; the stages were skipped as
   "tool not installed" although the tools were there.
+- A turn stopped before its first word no longer breaks the conversation
+  on Claude; the empty answer it left made every later request fail.
 
 ## [0.39.0] - 2026-12-20
 
