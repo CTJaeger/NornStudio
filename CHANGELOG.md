@@ -117,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A busy model service is asked again: a rate limit or an overloaded
   service (429, 502, 503, 504, 529) no longer ends the turn, the request
   is repeated after a short pause, for every provider.
+- A command that takes longer is no longer ended: a clone, a test run or
+  a download that outlasts the wait runs on in the terminal; the model
+  reads its output there and can stop it, as with a dev server.
 
 ### Fixed
 
