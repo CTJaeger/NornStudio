@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation and puts every file the later turns wrote back to its
   state from before; files they created are removed. The versions this
   replaces are kept and can be fetched from the explorer.
+- Abort merge: a pull that ended in conflicts can be taken back from the
+  source control pane; the files read as before the pull, other
+  uncommitted changes stay.
 
 ### Changed
 

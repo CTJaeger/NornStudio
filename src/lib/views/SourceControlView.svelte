@@ -52,11 +52,20 @@ $effect(() => {
 		scm.diff = null;
 	}
 });
+
+function abortMerge(): void {
+	if (window.confirm(t('scm.mergeAbortConfirm'))) void scm.abortMerge();
+}
 </script>
 
 <div class="scm">
 	<header class="scm-head">
 		<span class="scm-title"><Icon name="source-control" size={14} /> {t('scm.title')}</span>
+		{#if git.status?.merging}
+			<button class="abort" disabled={scm.busy !== null} onclick={abortMerge}>
+				{t('scm.mergeAbort')}
+			</button>
+		{/if}
 	</header>
 
 	{#if git.status === null}
@@ -210,6 +219,14 @@ $effect(() => {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		/* The abort button comes and goes; the row keeps its height. */
+		min-height: 24px;
+	}
+	.scm-head .abort {
+		font-size: 11px;
+		padding: 1px 8px;
+		color: var(--fg-error);
+		border-color: var(--fg-error);
 	}
 	.scm-title {
 		display: flex;
