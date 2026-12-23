@@ -654,13 +654,28 @@ async fn loader_names(
     node: &str,
     key: &str,
 ) -> Result<Vec<String>, String> {
-    let v = get_json(client, &format!("{base}/object_info/{node}"))
+    let v = get_large_json(client, &format!("{base}/object_info/{node}"))
         .await
         .ok_or_else(|| {
             format!("{node}: no answer from {base} (unreachable, non-2xx, or non-JSON)")
         })?;
     parse_loader_list(&v, node, key)
         .ok_or_else(|| format!("{node}: unexpected response shape from {base}"))
+}
+
+/// `get_json` for the ComfyUI answers that outgrow its 64 KiB cap: a loader
+/// list on a server with many model files, and the queue, which carries the
+/// whole workflow of every waiting job.
+async fn get_large_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    const CAP: usize = 16 * 1024 * 1024;
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = super::web::read_capped_stream(resp, CAP, "answer")
+        .await
+        .ok()?;
+    serde_json::from_slice(&body).ok()
 }
 
 /// The diffusion family a unet file name belongs to. Every family listed
@@ -693,13 +708,29 @@ fn resolve_image_model(
     unets: &[String],
 ) -> Result<(&'static str, String), String> {
     let known = |names: &[String]| names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    // The diffusion models this server has that a built-in graph can render.
+    let supported: Vec<String> = unets
+        .iter()
+        .filter(|u| family_of_unet(u).is_some())
+        .cloned()
+        .collect();
+    let usable = || {
+        let mut all = supported.clone();
+        all.extend(checkpoints.iter().cloned());
+        if all.is_empty() {
+            "this server has no model with one".to_string()
+        } else {
+            format!("usable here: [{}]", known(&all))
+        }
+    };
     if let Some(name) = given {
         if unets.iter().any(|u| u == name) {
             let family = family_of_unet(name).ok_or_else(|| {
                 format!(
                     "generate_image: \"{name}\" is a diffusion model without a built-in \
-                     graph (ming/qwen only); render it by hand-building a workflow via \
-                     run_command instead"
+                     graph ({}); render it by hand-building a workflow via run_command \
+                     instead",
+                    usable()
                 )
             })?;
             return Ok((family, name.to_string()));
@@ -717,15 +748,18 @@ fn resolve_image_model(
     if let Some(ckpt) = checkpoints.first() {
         return Ok(("checkpoint", ckpt.clone()));
     }
-    let unet = unets
-        .first()
-        .ok_or_else(|| "generate_image: nothing installed".to_string())?;
-    let family = family_of_unet(unet).ok_or_else(|| {
+    if unets.is_empty() {
+        return Err("generate_image: nothing installed".to_string());
+    }
+    // The first one that can be rendered, not the first in the alphabet.
+    let unet = supported.first().ok_or_else(|| {
         format!(
-            "generate_image: the only diffusion model ({unet}) has no built-in graph \
-             (ming/qwen only); name a supported model or hand-build a workflow"
+            "generate_image: none of the diffusion models ([{}]) has a built-in graph; \
+             hand-build a workflow instead",
+            known(unets)
         )
     })?;
+    let family = family_of_unet(unet).unwrap_or("checkpoint");
     Ok((family, unet.clone()))
 }
 
@@ -773,6 +807,20 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
             .cloned()
             .ok_or_else(|| {
                 format!("generate_image: no companion file matching \"{key}\" installed")
+            })
+    };
+    // By the file's own name: "ae." as a part of the name is in every
+    // "…vae.safetensors", whatever family that VAE belongs to.
+    let pick_named = |list: &[String], start: &str| -> Result<String, String> {
+        list.iter()
+            .find(|n| {
+                n.rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|file| file.to_lowercase().starts_with(start))
+            })
+            .cloned()
+            .ok_or_else(|| {
+                format!("generate_image: no companion file named \"{start}…\" installed")
             })
     };
     match family {
@@ -852,7 +900,7 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
             // The official ComfyUI Z-Image-Turbo graph (example workflow,
             // verified live 2026-12-10): lumina2-typed qwen_3_4b encoder,
             // SD3-style latent, 9 steps at cfg 1.
-            let (clip, vae) = (pick(clips, "qwen_3_4b")?, pick(vaes, "ae.")?);
+            let (clip, vae) = (pick(clips, "qwen_3_4b")?, pick_named(vaes, "ae.")?);
             Ok(json!({
                 "1": { "class_type": "UNETLoader", "inputs": { "unet_name": model, "weight_dtype": "default" } },
                 "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "lumina2" } },
@@ -929,6 +977,86 @@ fn build_image_graph(spec: ImageGraphSpec<'_>) -> Result<Value, String> {
 const GENERATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 /// Poll interval while the server renders.
 const GENERATE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a job may wait behind others before its render starts; the
+/// render limit counts from the start, not from the queueing.
+const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// A job on the server's queue. Dropped before the render finished (Stop in
+/// the chat, the time limit, an error) it takes the job off the queue again:
+/// left there it renders for nobody, and a retry stacks a second one behind
+/// it. A render that already runs is not interrupted — on older servers
+/// that call stops whatever job is running, also another one.
+struct QueuedJob {
+    client: reqwest::Client,
+    base: String,
+    id: String,
+    done: bool,
+}
+
+impl Drop for QueuedJob {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let request = self
+            .client
+            .post(format!("{}/queue", self.base))
+            .json(&json!({ "delete": [self.id] }));
+        runtime.spawn(async move {
+            let _ = request.send().await;
+        });
+    }
+}
+
+/// Where a job stands in a /queue answer: `Some(n)` while it waits with n
+/// jobs before it (the running ones included), `Some(0)` never; None once it
+/// runs or is not listed.
+fn jobs_ahead(queue: &Value, id: &str) -> Option<usize> {
+    let list = |key: &str| {
+        queue
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let pending = list("queue_pending");
+    let ours = |job: &Value| job.get(1).and_then(Value::as_str) == Some(id);
+    let number = |job: &Value| job.get(0).and_then(Value::as_i64).unwrap_or(i64::MAX);
+    let mine = pending.iter().find(|j| ours(j))?;
+    let before = pending.iter().filter(|j| number(j) < number(mine)).count();
+    Some(before + list("queue_running").len().max(1))
+}
+
+/// Why a render failed, from its history entry: the node and the message of
+/// the server's own error, cut to a readable length.
+fn render_error(entry: &Value) -> Option<String> {
+    let failure = entry
+        .get("status")?
+        .get("messages")?
+        .as_array()?
+        .iter()
+        .find(|m| m.get(0).and_then(Value::as_str) == Some("execution_error"))?
+        .get(1)?;
+    let message = failure.get("exception_message").and_then(Value::as_str)?;
+    let node = failure
+        .get("node_type")
+        .and_then(Value::as_str)
+        .unwrap_or("node");
+    let text = format!("{node}: {}", message.trim());
+    Some(text.chars().take(500).collect())
+}
+
+/// Width and height of a PNG, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    let number = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    Some((number(16)?, number(20)?))
+}
 
 /// One generate_image call against a ComfyUI endpoint the Tools page
 /// discovered or registered: queue the fixed text-to-image workflow, poll
@@ -1044,11 +1172,21 @@ pub async fn generate_image(
         .and_then(Value::as_str)
         .ok_or_else(|| "generate_image: queue response carried no prompt_id".to_string())?
         .to_string();
+    let mut job = QueuedJob {
+        client: client.clone(),
+        base: base.to_string(),
+        id: prompt_id.clone(),
+        done: false,
+    };
 
     // Poll the history until the render reports outputs (or status fails).
-    let deadline = tokio::time::Instant::now() + GENERATE_TIMEOUT;
+    let queued_at = tokio::time::Instant::now();
+    let mut deadline = queued_at + GENERATE_TIMEOUT;
+    // Jobs before this one while it has not started; None once it runs.
+    let mut waiting: Option<usize> = None;
+    let mut started = false;
     let images: Vec<Value> = loop {
-        let history = get_json(&client, &format!("{base}/history/{prompt_id}")).await;
+        let history = get_large_json(&client, &format!("{base}/history/{prompt_id}")).await;
         let entry = history.and_then(|h| h.get(&prompt_id).cloned());
         if let Some(entry) = entry {
             let completed = entry
@@ -1078,14 +1216,37 @@ pub async fn generate_image(
                 .and_then(Value::as_str)
                 == Some("error")
             {
-                return Err("generate_image: the server reported a render error".to_string());
+                // Nothing left to take off the queue.
+                job.done = true;
+                return Err(match render_error(&entry) {
+                    Some(why) => format!("generate_image: the render failed — {why}"),
+                    None => "generate_image: the server reported a render error".to_string(),
+                });
+            }
+        }
+        if !started && let Some(queue) = get_large_json(&client, &format!("{base}/queue")).await {
+            waiting = jobs_ahead(&queue, &prompt_id);
+            match waiting {
+                // Still behind other jobs: the render limit has not begun.
+                Some(_) if queued_at.elapsed() < QUEUE_WAIT => {
+                    deadline = tokio::time::Instant::now() + GENERATE_TIMEOUT;
+                }
+                Some(_) => {}
+                None => started = true,
             }
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err("generate_image: the render did not finish in time".to_string());
+            return Err(match waiting {
+                Some(n) => format!(
+                    "generate_image: the server is busy — the job still waited behind {n} \
+                     other job(s) and was taken off the queue; try again later"
+                ),
+                None => "generate_image: the render did not finish in time".to_string(),
+            });
         }
         tokio::time::sleep(GENERATE_POLL).await;
     };
+    job.done = true;
     let first = images
         .first()
         .ok_or_else(|| "generate_image: the finished render carried no image".to_string())?;
@@ -1142,6 +1303,8 @@ pub async fn generate_image(
         width,
         height
     );
+    // The latent rounds the asked size down to its grid: say what came out.
+    let (width, height) = png_size(&bytes).unwrap_or((width, height));
     Ok(format!(
         "image saved to {} ({}x{}, model {model})",
         path.display(),
@@ -1343,6 +1506,101 @@ mod tests {
         );
         // Nothing installed anywhere.
         assert!(resolve_image_model(None, &[], &[]).is_err());
+    }
+
+    /// Without a name the first model that can be rendered is taken, not
+    /// the first of the list; the refusals name what is usable.
+    #[test]
+    fn the_default_model_is_one_with_a_graph() {
+        let unets: Vec<String> = [
+            "flux1-dev.safetensors",
+            "ltx-video.safetensors",
+            "z_image_turbo_bf16.safetensors",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            resolve_image_model(None, &[], &unets),
+            Ok(("zimage", "z_image_turbo_bf16.safetensors".to_string()))
+        );
+        let err = resolve_image_model(Some("flux1-dev.safetensors"), &[], &unets).unwrap_err();
+        assert!(
+            err.contains("usable here: [z_image_turbo_bf16.safetensors]"),
+            "{err}"
+        );
+        assert!(!err.contains("ming/qwen"), "{err}");
+        let err = resolve_image_model(None, &[], &unets[..2]).unwrap_err();
+        assert!(err.contains("flux1-dev.safetensors"), "{err}");
+    }
+
+    /// Z-Image takes its own VAE or none: a foreign "…vae.safetensors" must
+    /// not stand in for it.
+    #[test]
+    fn zimage_is_not_paired_with_a_foreign_vae() {
+        let clips = vec!["qwen_3_4b.safetensors".to_string()];
+        let graph = |vaes: &[String]| {
+            build_image_graph(ImageGraphSpec {
+                family: "zimage",
+                model: "z_image_turbo_bf16.safetensors",
+                prompt: "p",
+                negative: "",
+                width: 1024,
+                height: 1024,
+                steps: 9,
+                seed: 1,
+                clips: &clips,
+                vaes,
+            })
+        };
+        let foreign = vec![
+            "flux2-vae.safetensors".to_string(),
+            "sdxl_vae.safetensors".to_string(),
+        ];
+        assert!(graph(&foreign).is_err());
+        let mut with_own = foreign.clone();
+        with_own.push("zimage/ae.safetensors".to_string());
+        let g = graph(&with_own).unwrap();
+        assert_eq!(g["7"]["inputs"]["vae_name"], "zimage/ae.safetensors");
+    }
+
+    #[test]
+    fn the_queue_tells_where_a_job_stands() {
+        let queue = json!({
+            "queue_running": [[4, "run", {}, {}, []]],
+            "queue_pending": [[6, "ours", {}, {}, []], [5, "other", {}, {}, []], [7, "late", {}, {}, []]]
+        });
+        assert_eq!(jobs_ahead(&queue, "ours"), Some(2));
+        assert_eq!(jobs_ahead(&queue, "other"), Some(1));
+        assert_eq!(jobs_ahead(&queue, "run"), None);
+        assert_eq!(jobs_ahead(&queue, "gone"), None);
+        assert_eq!(jobs_ahead(&json!({}), "ours"), None);
+    }
+
+    #[test]
+    fn a_render_error_carries_the_servers_reason() {
+        let entry = json!({ "status": { "status_str": "error", "completed": false, "messages": [
+            ["execution_start", { "prompt_id": "x" }],
+            ["execution_error", { "node_type": "KSampler", "exception_message": " out of memory \n" }]
+        ] } });
+        assert_eq!(
+            render_error(&entry).as_deref(),
+            Some("KSampler: out of memory")
+        );
+        assert_eq!(
+            render_error(&json!({ "status": { "status_str": "error" } })),
+            None
+        );
+    }
+
+    #[test]
+    fn the_size_of_a_png_is_read_from_its_header() {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend_from_slice(&1016u32.to_be_bytes());
+        png.extend_from_slice(&768u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((1016, 768)));
+        assert_eq!(png_size(b"GIF89a"), None);
+        assert_eq!(png_size(&png[..18]), None);
     }
 
     #[test]

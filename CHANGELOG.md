@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- web_fetch can continue long pages with an offset and reads the first 2
+  MB of larger ones.
+- web_fetch keeps relative links so the model can follow a documentation.
+- The search tool takes a file filter and context lines and returns
+  results in a stable order.
+- generate_image reports why a render failed and the actual size of the
+  image.
+- A search service that is out of quota or down is skipped for a few
+  minutes instead of delaying every search.
+
+### Fixed
+
+- web_fetch returns plain text, JSON, Markdown and source files unchanged
+  instead of folding them into one line.
+- web_fetch no longer refuses ordinary pages with many inline icons or
+  unclosed list items as "too complex".
+- The search tool finds matches in very long lines and goes on to the
+  files after them.
+- An MCP server that crashed or ended its session is started again on
+  next use.
+- An MCP server that fails to start no longer slows down every chat
+  round.
+- MCP calls over HTTP return as soon as the answer arrives, also when the
+  server keeps the stream open.
+- Stopping a chat also tells a local MCP server to stop working on the
+  call.
+- generate_image no longer leaves abandoned jobs in the ComfyUI queue and
+  waits its turn behind running jobs.
+- generate_image picks a supported model by itself when none is named.
+- Z-Image fails with a clear message instead of rendering with a foreign
+  VAE.
+- The project search reads UTF-16 files and finds umlauts in older
+  Windows-encoded files.
+- web_fetch shows umlauts of older Latin-1 / Windows-1252 pages
+  correctly.
+- web_fetch reads pages wrapped in a form and keeps an article's headline
+  and byline.
+- One malformed output line no longer cuts off a running MCP server.
+- An MCP server switched off while it was starting no longer stays alive.
+- A damaged settings file is kept as a .broken copy instead of being
+  overwritten.
+- Search snippets keep text after a "<" and show special characters
+  correctly.
+- MCP HTTP connections follow redirects only within the configured
+  server.
+- The MCP approval card says when a call's arguments are longer than
+  shown.
+- MCP server names may no longer contain "__" or end in "_".
+- MCP server arguments with special characters (e.g. "&" in an address)
+  are passed on intact on Windows.
+- Search services with an API key no longer follow redirects.
+- MCP server addresses are checked more strictly.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

@@ -68,10 +68,11 @@ const SEARCH_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 /// Element tags whose subtree is never page content (chrome, media, input).
+/// `form` is not among them: older sites wrap the whole page in one, only
+/// its controls go. `header`/`footer` are decided by where they sit (walk).
 const STRIP_TAGS: &[&str] = &[
     "script", "style", "noscript", "template", "svg", "canvas", "iframe", "object", "embed",
-    "form", "button", "input", "select", "textarea", "nav", "header", "footer", "aside", "video",
-    "audio",
+    "button", "input", "select", "textarea", "nav", "aside", "video", "audio",
 ];
 
 /// The web tool set offered to the model (when the conversation has web
@@ -96,14 +97,17 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "web_fetch".to_string(),
             description: "Fetch a web page and return its readable text (links kept as \
-                          markdown). Use after web_search to read a result, or for any \
-                          http(s) URL the user or answer names. Cite the page URL — never \
-                          invent URLs."
+                          markdown, relative ones are relative to the Source URL); plain \
+                          text, JSON and source files come back unchanged. Use after \
+                          web_search to read a result, or for any http(s) URL the user or \
+                          answer names. A long page ends with the `offset` to continue \
+                          from. Cite the page URL — never invent URLs."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "The http(s) page URL to fetch" }
+                    "url": { "type": "string", "description": "The http(s) page URL to fetch" },
+                    "offset": { "type": "integer", "description": "Byte offset into the page text to continue a long page from (default 0)" }
                 },
                 "required": ["url"]
             }),
@@ -274,6 +278,88 @@ pub(crate) async fn read_capped_stream(
     Ok(buf)
 }
 
+/// Reads at most `cap` bytes of a page and tells whether more was there: a
+/// long page is read up to the cap instead of being refused as a whole.
+async fn read_page(resp: reqwest::Response, cap: usize) -> Result<(Vec<u8>, bool), String> {
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("page read failed: {e}"))?;
+        let room = cap - buf.len();
+        if chunk.len() > room {
+            buf.extend_from_slice(&chunk[..room]);
+            return Ok((buf, true));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok((buf, false))
+}
+
+/// The media type of a Content-Type value, lower-case, without parameters.
+fn mime_of(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Only these go through the HTML extraction. Everything else that is text
+/// (plain, markdown, JSON, source files) is the content as it stands: the
+/// HTML parser would fold its lines into one and drop `<word…` as a tag.
+fn is_html_content_type(content_type: &str) -> bool {
+    matches!(
+        mime_of(content_type).as_str(),
+        "text/html" | "application/xhtml+xml" | ""
+    )
+}
+
+/// The `charset` a page names: in its Content-Type header or, for HTML, in a
+/// `<meta>` within the first bytes.
+fn declared_charset(bytes: &[u8], content_type: Option<&str>) -> Option<String> {
+    let value = |text: &str| -> Option<String> {
+        let at = text.find("charset=")? + "charset=".len();
+        let name: String = text[at..]
+            .trim_start_matches(['"', '\''])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect();
+        (!name.is_empty()).then_some(name)
+    };
+    if let Some(found) = content_type.and_then(|ct| value(&ct.to_ascii_lowercase())) {
+        return Some(found);
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
+    value(&head)
+}
+
+/// A page's bytes as text. UTF-8 wins when the bytes are UTF-8; otherwise a
+/// page that names a Latin-1 family charset, or none (what browsers assume
+/// then), is read as Windows-1252 so umlauts survive. Other encodings keep
+/// the lossy reading.
+fn decode_page(bytes: &[u8], content_type: Option<&str>) -> String {
+    let utf8 = match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        // Cut inside a character by the download cap: the rest is fine.
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok(),
+        Err(_) => None,
+    };
+    if let Some(text) = utf8 {
+        return text.to_string();
+    }
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        return super::search::text_of(bytes).map_or_else(String::new, |t| t.into_owned());
+    }
+    match declared_charset(bytes, content_type).as_deref() {
+        None
+        | Some("iso-8859-1" | "iso8859-1" | "latin1" | "windows-1252" | "cp1252" | "us-ascii") => {
+            super::search::windows_1252(bytes)
+        }
+        Some(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Response types that are never "a page": reading them as text produces
 /// garbage in the model's context, so the tool refuses them.
 fn is_binary_content_type(value: &str) -> bool {
@@ -302,6 +388,7 @@ async fn fetch(args: &Value) -> Result<String, String> {
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| "missing or invalid 'url' argument".to_string())?;
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let mut guarded = guard(raw).await?;
     let mut hops = 0u32;
     loop {
@@ -333,48 +420,86 @@ async fn fetch(args: &Value) -> Result<String, String> {
         if !status.is_success() {
             return Err(format!("page returned {status}"));
         }
-        if let Some(ct) = resp
+        let content_type = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if let Some(ct) = content_type.as_deref()
             && is_binary_content_type(ct)
         {
             return Err(format!("page is not text ({ct})"));
         }
-        let buf = read_capped_stream(resp, MAX_DOWNLOAD_BYTES, "page").await?;
-        let html = String::from_utf8_lossy(&buf).into_owned();
-        let parsed = tokio::time::timeout(
-            PARSE_TIMEOUT,
-            tokio::task::spawn_blocking(move || extract(&html)),
-        )
-        .await
-        .map_err(|_| {
-            format!(
-                "page too complex: parsing exceeded {}s",
-                PARSE_TIMEOUT.as_secs()
+        let (buf, cut_download) = read_page(resp, MAX_DOWNLOAD_BYTES).await?;
+        let body = decode_page(&buf, content_type.as_deref());
+        let (title, text) = if content_type.as_deref().is_none_or(is_html_content_type) {
+            let parsed = tokio::time::timeout(
+                PARSE_TIMEOUT,
+                tokio::task::spawn_blocking(move || extract(&body)),
             )
-        })?;
-        let (title, text) = parsed.map_err(|e| format!("page parse task failed: {e}"))??;
-        // Byte-based cap matching the file tools' read cap: a char-based cap
-        // would let a multibyte (CJK/emoji) page push up to 4x the bytes into
-        // the model's context. Whole chars only — never split one.
-        let (capped, text_truncated) = cap_utf8(&text, MAX_TEXT_BYTES);
-        // The head fields are page-supplied too (a crafted <title> or an
-        // oversized URL must not smuggle megabytes past the body cap), so
-        // they get the same char-safe bound.
-        let source = cap_utf8(guarded.url.as_str(), MAX_HEAD_BYTES).0;
-        let title = cap_utf8(&title, MAX_HEAD_BYTES).0;
-        let mut out = format!("Source: {source}\n");
-        if !title.is_empty() {
-            out.push_str(&format!("Title: {title}\n"));
-        }
-        out.push('\n');
-        out.push_str(&capped);
-        if text_truncated {
-            out.push_str(&format!("\n[truncated at {MAX_TEXT_BYTES} bytes]"));
-        }
-        return Ok(out);
+            .await
+            .map_err(|_| {
+                format!(
+                    "page too complex: parsing exceeded {}s",
+                    PARSE_TIMEOUT.as_secs()
+                )
+            })?;
+            parsed.map_err(|e| format!("page parse task failed: {e}"))??
+        } else {
+            (String::new(), body)
+        };
+        return page_answer(guarded.url.as_str(), &title, &text, offset, cut_download);
     }
+}
+
+/// What the model reads: the head fields, then the text from `offset` on,
+/// with the offset to continue from when the cap cut it.
+fn page_answer(
+    source: &str,
+    title: &str,
+    text: &str,
+    offset: usize,
+    cut_download: bool,
+) -> Result<String, String> {
+    if offset > 0 && offset >= text.len() {
+        return Err(format!(
+            "offset {offset} is past the end: the page text has {} bytes",
+            text.len()
+        ));
+    }
+    let mut start = offset;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    // Byte-based cap matching the file tools' read cap: a char-based cap
+    // would let a multibyte (CJK/emoji) page push up to 4x the bytes into
+    // the model's context. Whole chars only — never split one.
+    let (capped, text_truncated) = cap_utf8(&text[start..], MAX_TEXT_BYTES);
+    // The head fields are page-supplied too (a crafted <title> or an
+    // oversized URL must not smuggle megabytes past the body cap), so
+    // they get the same char-safe bound.
+    let source = cap_utf8(source, MAX_HEAD_BYTES).0;
+    let title = cap_utf8(title, MAX_HEAD_BYTES).0;
+    let mut out = format!("Source: {source}\n");
+    if !title.is_empty() {
+        out.push_str(&format!("Title: {title}\n"));
+    }
+    out.push('\n');
+    if text.is_empty() {
+        out.push_str("[no readable text: the page is probably built by JavaScript]");
+    }
+    out.push_str(&capped);
+    if text_truncated {
+        out.push_str(&format!(
+            "\n[truncated at {MAX_TEXT_BYTES} bytes; continue with offset={}]",
+            start + capped.len()
+        ));
+    } else if cut_download {
+        out.push_str(&format!(
+            "\n[the page is longer: only its first {MAX_DOWNLOAD_BYTES} bytes were read]"
+        ));
+    }
+    Ok(out)
 }
 
 /// Cuts `s` down to at most `cap` bytes without splitting a UTF-8 char.
@@ -405,6 +530,27 @@ const VOID_TAGS: &[&str] = &[
     "track", "wbr",
 ];
 
+/// SVG elements that are written self-closing (`<path d="…"/>`) by the
+/// hundreds in inline icons. None of them is a tag that ends foreign content.
+const SVG_LEAF_TAGS: &[&str] = &[
+    "path", "use", "circle", "rect", "line", "polygon", "polyline", "ellipse", "stop", "g", "defs",
+    "symbol", "animate", "set",
+];
+
+/// Elements with an optional end tag, by the group whose next start tag
+/// closes them: `<li>a<li>b` are siblings, not nested. 0 = none.
+fn implied_end_kind(name: &str) -> u8 {
+    match name {
+        "p" => 1,
+        "li" => 2,
+        "dt" | "dd" => 3,
+        "td" | "th" => 4,
+        "tr" => 5,
+        "option" => 6,
+        _ => 0,
+    }
+}
+
 /// Linear scan of the maximum element nesting depth in the raw markup.
 ///
 /// The html5ever/scraper pipeline is not safe against extreme nesting
@@ -413,10 +559,21 @@ const VOID_TAGS: &[&str] = &[
 /// a pipeline that could hang or abort the process. Approximate by design:
 /// a false rejection is harmless, a false accept is what matters, and this
 /// errs strict (e.g. a `<` inside a CDATA section or script body).
+///
+/// Two things valid pages do must not count as nesting, or ordinary pages
+/// are refused: elements left open that the parser closes itself (a start
+/// tag directly inside an open element of the same group replaces it), and
+/// self-closing SVG shapes. `/>` only closes in foreign content, so it is
+/// honoured for the listed shapes alone, inside an `<svg>` that has held
+/// nothing else so far — any other tag there (it could end the foreign
+/// content, after which `/>` means nothing) switches it off.
 fn max_nesting_depth(html: &str) -> usize {
     let bytes = html.as_bytes();
     let mut i = 0;
-    let mut depth = 0usize;
+    // The open elements, each by its implied-end group.
+    let mut open: Vec<u8> = Vec::new();
+    // Depth of the open <svg> whose content is only shapes so far.
+    let mut svg: Option<usize> = None;
     let mut max = 0usize;
     while i < bytes.len() {
         if bytes[i] != b'<' {
@@ -469,12 +626,50 @@ fn max_nesting_depth(html: &str) -> usize {
             }
             i += 1;
         }
+        // `/>` directly after the name, a quoted value or white space; after
+        // an unquoted value the slash belongs to the value.
+        let self_closing = i < bytes.len()
+            && i > j
+            && bytes[i - 1] == b'/'
+            && (i - 1 == j || matches!(bytes[i - 2], b'"' | b'\'' | b' ' | b'\t' | b'\n' | b'\r'));
         i += 1;
+        let shape = SVG_LEAF_TAGS.contains(&name.as_str());
+        let kind = implied_end_kind(&name);
         if closing {
-            depth = depth.saturating_sub(1);
+            if name == "svg" || name == "math" {
+                // The parser closes everything inside with it.
+                if let Some(level) = svg.take() {
+                    open.truncate(level);
+                }
+            } else if !shape {
+                svg = None;
+            }
+            // Elements left open inside the one that ends here go with it.
+            while open.last().is_some_and(|&top| top != 0 && top != kind) {
+                open.pop();
+            }
+            open.pop();
+            if svg.is_some_and(|level| open.len() < level) {
+                svg = None;
+            }
         } else if !VOID_TAGS.contains(&name.as_str()) {
-            depth += 1;
-            max = max.max(depth);
+            if svg.is_some() && !shape {
+                svg = None;
+            }
+            if svg.is_some() && self_closing {
+                continue;
+            }
+            if kind == 5 && open.last() == Some(&4) {
+                open.pop();
+            }
+            if kind != 0 && open.last() == Some(&kind) {
+                open.pop();
+            }
+            open.push(kind);
+            max = max.max(open.len());
+            if svg.is_none() && name == "svg" {
+                svg = Some(open.len());
+            }
         }
     }
     max
@@ -578,6 +773,15 @@ fn walk(node: &ego_tree::NodeRef<'_, scraper::Node>, out: &mut String, depth: us
             if STRIP_TAGS.contains(&tag) {
                 return;
             }
+            // Site chrome at page level; inside an article the same tags
+            // hold its headline, date and author.
+            if matches!(tag, "header" | "footer")
+                && !node.ancestors().any(|a| {
+                    matches!(a.value(), Node::Element(e) if matches!(e.name(), "article" | "main"))
+                })
+            {
+                return;
+            }
             if let Some(level) = heading_level(tag) {
                 out.push('\n');
                 for _ in 0..level {
@@ -633,7 +837,7 @@ fn walk(node: &ego_tree::NodeRef<'_, scraper::Node>, out: &mut String, depth: us
                     // Links become markdown only with a usable href;
                     // javascript:/data: hrefs are tracker or injection bait.
                     let href = el.attr("href").unwrap_or_default();
-                    let usable = href.starts_with("http://") || href.starts_with("https://");
+                    let usable = link_usable(href);
                     let text: String = {
                         let mut s = String::new();
                         for child in node.children() {
@@ -678,6 +882,21 @@ fn walk(node: &ego_tree::NodeRef<'_, scraper::Node>, out: &mut String, depth: us
         }
         Node::Doctype(_) | Node::Comment(_) | Node::ProcessingInstruction(_) => {}
     }
+}
+
+/// A link the model may follow: absolute http(s), or relative to the page
+/// (the model has the page address as "Source"). Anything with another
+/// scheme and bare fragments stay plain text.
+fn link_usable(href: &str) -> bool {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return true;
+    }
+    let first_part = href.split(['/', '?', '#']).next().unwrap_or_default();
+    !href.is_empty()
+        && !href.starts_with('#')
+        && !first_part.contains(':')
+        && !href.contains(char::is_whitespace)
+        && !href.contains(['(', ')'])
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1250,173 @@ mod tests {
             max_nesting_depth("<div><script>if (a<b&&c) {}</script></div>"),
             1
         );
+    }
+
+    /// Valid pages that only look deep: unclosed list items, paragraphs and
+    /// table cells, and self-closing shapes of inline icons.
+    #[test]
+    fn nesting_scan_knows_implied_ends_and_svg_shapes() {
+        let list = format!("<ul>{}</ul>", "<li>item".repeat(500));
+        assert_eq!(max_nesting_depth(&list), 2);
+        let lists = "<ul><li>a<li>b</ul>".repeat(500);
+        assert_eq!(max_nesting_depth(&lists), 2);
+        let table = format!("<table>{}</table>", "<tr><td>a<td>b".repeat(500));
+        assert_eq!(max_nesting_depth(&table), 3);
+        let text = "<p>one<p>two".repeat(500);
+        assert_eq!(max_nesting_depth(&text), 1);
+        // A list inside an item is real nesting.
+        assert_eq!(max_nesting_depth(&"<li><ul>".repeat(300)), 600);
+        let icons = format!(
+            "<svg viewBox=\"0 0 1 1\">{}</svg>",
+            "<path d=\"M0 0\"/><circle r=\"1\" />".repeat(500)
+        );
+        assert_eq!(max_nesting_depth(&icons), 1);
+        let (_, text) = extract(&format!("<p>before</p>{icons}<p>after</p>")).unwrap();
+        assert!(text.contains("before") && text.contains("after"));
+        // Outside an <svg> the slash means nothing: these nest.
+        assert_eq!(max_nesting_depth(&"<path/>".repeat(300)), 300);
+        assert_eq!(max_nesting_depth(&"<div/>".repeat(300)), 300);
+        // A tag that ends the foreign content switches the rule off, and so
+        // does the end of the <svg> itself.
+        let broken = format!("<svg><div>{}", "<path/>".repeat(300));
+        assert!(max_nesting_depth(&broken) >= 300);
+        let after = format!("<svg><g><g></svg>{}", "<path/>".repeat(300));
+        assert!(max_nesting_depth(&after) >= 300);
+        let unquoted = format!("<svg>{}", "<path d=x/>".repeat(300));
+        assert!(max_nesting_depth(&unquoted) >= 300);
+    }
+
+    /// The scan must never report less depth than the parser builds: every
+    /// shape the scan treats as "not nested" is checked against the real tree.
+    #[test]
+    fn the_nesting_scan_is_not_below_the_parsed_depth() {
+        fn parsed_depth(html: &str) -> usize {
+            let doc = scraper::Html::parse_document(html);
+            doc.tree
+                .nodes()
+                .filter(|n| n.value().is_element())
+                .map(|n| n.ancestors().filter(|a| a.value().is_element()).count() + 1)
+                .max()
+                .unwrap_or(0)
+        }
+        let cases = [
+            "<ul><li>a<li>b<li>c</ul>".repeat(20),
+            "<table><tr><td>a<td>b<tr><th>c<td>d</table>".repeat(20),
+            "<p>a<p>b<div><p>c</div><p>d".repeat(20),
+            "<dl><dt>a<dd>b<dt>c<dd>d</dl>".repeat(20),
+            "<select><option>a<option>b</select>".repeat(20),
+            format!(
+                "<svg>{}</svg>",
+                "<path d=\"M0\"/><g><circle r=\"1\"/></g>".repeat(50)
+            ),
+            format!("<svg><g><g></svg>{}", "<path/>".repeat(50)),
+            format!("<svg><p>{}", "<path/>".repeat(50)),
+            format!("<svg><desc>{}", "<path/>".repeat(50)),
+            format!("<svg></p>{}", "<path/>".repeat(50)),
+            format!("<svg><foreignObject>{}", "<g/>".repeat(50)),
+            format!("<svg>{}", "<path d=x/>".repeat(50)),
+            format!("<math><mi>{}", "<path/>".repeat(50)),
+            "<li><p><li><p>".repeat(30),
+            "<td><p><td>".repeat(30),
+        ];
+        for html in &cases {
+            // The parser adds html and body around a fragment, and a tbody
+            // inside the (here never nested) table.
+            assert!(
+                max_nesting_depth(html) + 3 >= parsed_depth(html),
+                "scan {} < parsed {} for {}",
+                max_nesting_depth(html) + 3,
+                parsed_depth(html),
+                &html[..html.len().min(60)]
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_no_html_is_recognised() {
+        assert!(is_html_content_type("text/html; charset=utf-8"));
+        assert!(is_html_content_type("application/xhtml+xml"));
+        for plain in [
+            "text/plain",
+            "application/json",
+            "text/markdown",
+            "text/x-rust",
+        ] {
+            assert!(!is_html_content_type(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn pages_in_other_encodings_keep_their_umlauts() {
+        let latin =
+            b"<html><head><meta charset=\"ISO-8859-1\"></head><body>Gr\xf6\xdfe</body></html>";
+        assert!(decode_page(latin, Some("text/html")).contains("Größe"));
+        assert!(
+            decode_page(b"Gr\xf6\xdfe", Some("text/plain; charset=windows-1252")).contains("Größe")
+        );
+        assert!(decode_page(b"Gr\xf6\xdfe", None).contains("Größe"));
+        // UTF-8 stays UTF-8 whatever the page claims, also when the download
+        // cap cut its last character.
+        assert_eq!(
+            decode_page("Größe".as_bytes(), Some("text/html; charset=iso-8859-1")),
+            "Größe"
+        );
+        assert_eq!(decode_page(&"Grö".as_bytes()[..3], None), "Gr");
+        // An encoding this build cannot read keeps the lossy reading.
+        assert!(decode_page(b"\x83e", Some("text/html; charset=shift_jis")).contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn a_long_page_is_continued_by_offset() {
+        let text = "ä".repeat(MAX_TEXT_BYTES);
+        let first = page_answer("https://ex.example/", "T", &text, 0, false).unwrap();
+        assert!(
+            first.ends_with(&format!("continue with offset={MAX_TEXT_BYTES}]")),
+            "{}",
+            &first[first.len() - 60..]
+        );
+        let rest = page_answer("https://ex.example/", "T", &text, MAX_TEXT_BYTES, false).unwrap();
+        assert!(rest.ends_with('ä') && rest.len() < MAX_TEXT_BYTES + 100);
+        // An offset inside a character moves to the next one.
+        assert!(
+            page_answer("s", "", "äb", 1, false)
+                .unwrap()
+                .ends_with("\n\nb")
+        );
+        assert!(page_answer("s", "", "abc", 3, false).is_err());
+        assert!(
+            page_answer("s", "", "", 0, false)
+                .unwrap()
+                .contains("no readable text")
+        );
+        assert!(
+            page_answer("s", "", "abc", 0, true)
+                .unwrap()
+                .contains("only its first")
+        );
+    }
+
+    #[test]
+    fn forms_and_article_heads_are_content() {
+        let html = r##"<html><body>
+          <header><p>Site chrome</p></header>
+          <form action="/post"><div><p>Wrapped content</p><input name="q"><button>Go</button></div></form>
+          <article><header><h1>Headline</h1><p>By someone</p></header><p>Body</p>
+            <p><a href="/docs/next">next</a> <a href="#top">top</a> <a href="mailto:a@b.example">mail</a></p>
+          </article>
+          <footer><p>copyright</p></footer>
+        </body></html>"##;
+        let (_, text) = extract(html).unwrap();
+        assert!(text.contains("Wrapped content"), "{text}");
+        assert!(
+            text.contains("# Headline") && text.contains("By someone"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Site chrome") && !text.contains("copyright") && !text.contains("Go")
+        );
+        assert!(text.contains("[next](/docs/next)"), "{text}");
+        assert!(!text.contains("#top") && !text.contains("mailto"), "{text}");
     }
 
     #[test]
