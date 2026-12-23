@@ -361,6 +361,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pull request form: a freshly pushed branch appears after refresh.
 - Explorer: dropping a file on its own folder no longer reports an error.
 - GitHub: a refused repository creation shows the reason.
+- Audit runs npm, pnpm and yarn on Windows; the stages were skipped as
+  "tool not installed" although the tools were there.
 
 ## [0.39.0] - 2026-12-20
 

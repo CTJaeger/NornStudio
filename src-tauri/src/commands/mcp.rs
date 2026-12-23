@@ -436,7 +436,7 @@ impl EventStream {
 
 /// A command as Windows starts it: npx means npx.cmd.
 #[cfg(windows)]
-fn resolve(command: &str) -> PathBuf {
+pub(crate) fn resolve(command: &str) -> PathBuf {
     let path = PathBuf::from(command);
     let exts: Vec<String> = std::env::var("PATHEXT")
         .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
