@@ -415,6 +415,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An invoked skill that could not be loaded no longer drops silently:
   when a `/skill` is unreadable, empty or does not fit the skills budget,
   the status bar names it.
+- Cloning over https works: the git library was built without TLS, so
+  every https clone failed with "there is no TLS stream available".
 
 ## [0.39.0] - 2026-12-20
 

@@ -66,7 +66,10 @@ open = "5.4.5"
 # vendored-openssl: libssh2 needs OpenSSL, and the CI macOS job cross-compiles
 # to x86_64-apple-darwin where no system OpenSSL exists — vendoring builds it
 # per target instead.
-git2 = { version = "0.21.0", features = ["ssh", "vendored-openssl"] }
+# https: git2 0.21 has no default features, so without it libgit2 has no
+# TLS and every https clone fails with "there is no TLS stream available".
+# Windows uses WinHTTP, macOS Secure Transport, Linux the vendored OpenSSL.
+git2 = { version = "0.21.0", features = ["https", "ssh", "vendored-openssl"] }
 # Phase 1g chat attachments: clipboard image capture (arboard), PNG encoding
 # for the clipboard's raw RGBA buffer (image, jpeg codec only — the capture is
 # downscaled and JPEG-encoded here so the webview never touches a full-res
