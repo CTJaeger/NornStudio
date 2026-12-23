@@ -77,8 +77,9 @@ fn read_clipboard_image_blocking() -> Result<Response, String> {
 /// edge (aspect preserved, never upscaled) and encode it as JPEG. Split out of
 /// the clipboard read so the resize+encode path is testable headless.
 ///
-/// JPEG has no alpha channel; a screenshot is opaque, so the alpha is dropped.
-fn downscale_to_jpeg(rgba: image::RgbaImage) -> Result<Vec<u8>, String> {
+/// JPEG has no alpha channel: see-through pixels are laid on white first.
+fn downscale_to_jpeg(mut rgba: image::RgbaImage) -> Result<Vec<u8>, String> {
+    flatten_on_white(&mut rgba);
     let (w, h) = (rgba.width(), rgba.height());
     let longest = w.max(h);
     let resized = if longest > MAX_CLIPBOARD_EDGE {
@@ -99,9 +100,56 @@ fn downscale_to_jpeg(rgba: image::RgbaImage) -> Result<Vec<u8>, String> {
     Ok(jpeg)
 }
 
+/// Lays the picture on white. Merely dropping the alpha keeps the colour
+/// stored under see-through pixels, usually black: a copied logo or diagram
+/// with dark lines then arrives black on black. A capture whose alpha is 0
+/// everywhere stays as it is — some Windows screenshots come like that and
+/// are opaque pictures.
+fn flatten_on_white(rgba: &mut image::RgbaImage) {
+    if rgba.pixels().all(|p| p[3] == 0) {
+        return;
+    }
+    for p in rgba.pixels_mut() {
+        let alpha = u32::from(p[3]);
+        if alpha < 255 {
+            for c in 0..3 {
+                p[c] = ((u32::from(p[c]) * alpha + 255 * (255 - alpha)) / 255) as u8;
+            }
+            p[3] = 255;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dark content on a see-through background stays readable: the
+    /// background turns white, not black.
+    #[test]
+    fn transparent_areas_are_laid_on_white() {
+        let mut rgba = image::RgbaImage::from_pixel(32, 16, image::Rgba([0, 0, 0, 0]));
+        for y in 0..16 {
+            for x in 16..32 {
+                rgba.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let jpeg = downscale_to_jpeg(rgba).unwrap();
+        let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        assert!(decoded.get_pixel(4, 8)[0] > 200, "background must be white");
+        assert!(decoded.get_pixel(27, 8)[0] < 60, "content must stay dark");
+
+        // Alpha 0 everywhere: an opaque screenshot with an unset channel.
+        let rgba = image::RgbaImage::from_pixel(16, 16, image::Rgba([120, 120, 120, 0]));
+        let jpeg = downscale_to_jpeg(rgba).unwrap();
+        let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let grey = decoded.get_pixel(8, 8)[0];
+        assert!((100..140).contains(&grey), "{grey}");
+    }
 
     /// A capture larger than the edge cap is downscaled (longest edge = 1024,
     /// aspect preserved) and encoded as a decodable JPEG.

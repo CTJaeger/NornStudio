@@ -24,7 +24,8 @@ const GLYPHS: Record<string, string> = {
 };
 
 const staged = $derived(scm.changed.filter((e) => e.staged));
-const unstaged = $derived(scm.changed.filter((e) => !e.staged));
+// Not `!staged`: a file staged and then edited again belongs in both lists.
+const unstaged = $derived(scm.changed.filter((e) => e.unstaged));
 
 onMount(() => {
 	void scm.refreshBranches();

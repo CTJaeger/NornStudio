@@ -20,8 +20,9 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 const LOG_FILE: &str = "norn-studio.log";
 
 /// Where the persistent log goes, if file mode is on: `NORN_LOG_DIR` wins,
-/// then `<dir of the AppImage>/logs`, then the config dir under HOME. File
-/// mode itself needs `NORN_DEBUG_LOG` (force) or an AppImage runtime.
+/// then `<dir of the AppImage>/logs`, then the per-user data folder (see
+/// [`default_log_dir`]). File mode itself needs `NORN_DEBUG_LOG` (force) or
+/// an AppImage runtime.
 pub fn sink_path() -> Option<PathBuf> {
     let forced = std::env::var_os("NORN_DEBUG_LOG").is_some();
     let appimage = std::env::var_os("APPIMAGE");
@@ -35,8 +36,24 @@ pub fn sink_path() -> Option<PathBuf> {
         let base = Path::new(&ai).parent()?;
         return Some(base.join("logs").join(LOG_FILE));
     }
-    let home = crate::paths::home_dir()?;
-    Some(home.join(".local/share/app.nornstudio/logs").join(LOG_FILE))
+    let local = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    };
+    Some(default_log_dir(local, crate::paths::home_dir())?.join(LOG_FILE))
+}
+
+/// The log folder when nothing else names one. Windows keeps a program's
+/// per-user data under `%LOCALAPPDATA%` (handed in as `windows_local`), not
+/// in a Unix-style `.local` folder inside the profile.
+fn default_log_dir(windows_local: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match windows_local {
+        Some(local) => Some(local.join("app.nornstudio").join("logs")),
+        None => Some(home?.join(".local/share/app.nornstudio/logs")),
+    }
 }
 
 /// Civil date from days since 1970-01-01 (Hinnant's algorithm), so the log
@@ -54,7 +71,9 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// `YYYY-MM-DD HH:MM:SS.mmm` in local time, for log lines.
+/// `YYYY-MM-DD HH:MM:SS.mmmZ` for log lines: UTC, and marked as such. The
+/// standard library knows no time zone; without the mark the time reads as
+/// the user's own clock and is an hour or two off.
 fn timestamp() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -63,7 +82,7 @@ fn timestamp() -> String {
     let (y, m, d) = civil_from_days((secs / 86400) as i64);
     let sod = secs % 86400;
     format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:03}",
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:03}Z",
         sod / 3600,
         (sod % 3600) / 60,
         sod % 60,
@@ -248,6 +267,26 @@ mod tests {
         );
         assert!(line.ends_with("WARN norn_studio::commands::runner: it broke (runner.rs:603)"));
         assert!(line.starts_with(&timestamp()[..4]));
+    }
+
+    #[test]
+    fn timestamps_say_that_they_are_utc() {
+        let ts = timestamp();
+        assert_eq!(ts.len(), "2026-12-10 12:00:00.000Z".len());
+        assert!(ts.ends_with('Z'));
+    }
+
+    #[test]
+    fn the_default_folder_follows_the_platform() {
+        assert_eq!(
+            default_log_dir(Some(PathBuf::from("L")), Some(PathBuf::from("H"))),
+            Some(Path::new("L").join("app.nornstudio").join("logs"))
+        );
+        assert_eq!(
+            default_log_dir(None, Some(PathBuf::from("H"))),
+            Some(Path::new("H").join(".local/share/app.nornstudio/logs"))
+        );
+        assert_eq!(default_log_dir(None, None), None);
     }
 
     #[test]
