@@ -351,6 +351,7 @@ export default {
 	'chat.attachScreenshot': 'Screenshot from clipboard',
 	'chat.attachRemove': 'Remove attachment',
 	'chat.visionUnsupported': 'This model does not accept images — image attachments were skipped.',
+	'chat.skillsShort': 'Not loaded, or only in part: {names}',
 	'chat.attachNoPayload': 'No payload stored for {names} — re-attach the file to send it.',
 	'chat.visionOverride': 'Images',
 	'chat.visionAuto': 'Auto (from model)',

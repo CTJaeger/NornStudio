@@ -351,6 +351,7 @@ export default {
 	'chat.attachScreenshot': 'Screenshot aus der Zwischenablage',
 	'chat.attachRemove': 'Anhang entfernen',
 	'chat.visionUnsupported': 'Dieses Modell akzeptiert keine Bilder — Bildanhänge wurden übersprungen.',
+	'chat.skillsShort': 'Nicht oder nur gekürzt geladen: {names}',
 	'chat.attachNoPayload': 'Für {names} ist kein Inhalt gespeichert — hänge die Datei erneut an, um sie zu senden.',
 	'chat.visionOverride': 'Bilder',
 	'chat.visionAuto': 'Auto (vom Modell)',

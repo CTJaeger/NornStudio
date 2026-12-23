@@ -336,6 +336,11 @@ pub enum ChatEvent {
     /// process visible: the nudged round that follows streams as real
     /// work. The transcript never keeps the fabricated text.
     ProseVoid,
+    /// Skills the user invoked that the turn does not carry, or not whole
+    /// (unreadable, empty, or beyond the section's budget).
+    SkillsShort {
+        names: Vec<String>,
+    },
     /// The model requested a workspace file tool (shown live in the bubble).
     ToolCall {
         name: String,
