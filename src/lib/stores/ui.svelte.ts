@@ -22,7 +22,8 @@ import { listen } from '@tauri-apps/api/event';
 import { mimeForName } from '../media';
 import { t } from '../i18n';
 import { git } from './git.svelte';
-import { baseName, dirName, joinPath, pathWithin } from '../paths';
+import { baseName, dirName, joinPath, pathKey, pathWithin } from '../paths';
+import { saveLocal } from './storage';
 import { workspaces, MAX_RESTORE_TABS, type ProjectSession } from './workspaces.svelte';
 import { allModules, isActive } from '../modules/registry';
 
@@ -67,6 +68,11 @@ const OK_STATUS_MS = 6000;
 const RECENT_FOLDERS_KEY = 'norn.recentFolders';
 const MAX_RECENT_FOLDERS = 5;
 
+/** Quiet time after the last workspace-change event before the tree reloads,
+ *  and the longest a steady stream of events (a long build) may put it off. */
+const WATCH_DEBOUNCE_MS = 400;
+const WATCH_MAX_WAIT_MS = 2500;
+
 function loadRecentFolders(): string[] {
 	try {
 		const raw = JSON.parse(localStorage.getItem(RECENT_FOLDERS_KEY) ?? '[]');
@@ -81,6 +87,8 @@ class UiStore {
 	/** Debounce for workspace-change events: one save fires several, and the
 	 *  tree reload walks every expanded directory. */
 	private watchDebounce: ReturnType<typeof setTimeout> | null = null;
+	/** When the pending reload was first asked for (the max-wait anchor). */
+	private watchSince = 0;
 
 	constructor() {
 		// Filesystem changes anywhere in the workspace (chat file tools,
@@ -89,10 +97,20 @@ class UiStore {
 		// dropped (a replaced watcher's stragglers must not reload this tree).
 		void listen<string>('workspace://changed', (e) => {
 			if (e.payload !== this.workspacePath) return;
+			const now = Date.now();
 			if (this.watchDebounce) clearTimeout(this.watchDebounce);
+			else this.watchSince = now;
+			// Every event restarts the quiet time, but never past the max wait:
+			// during a long build the tree would otherwise not refresh at all.
+			const wait = Math.max(
+				0,
+				Math.min(WATCH_DEBOUNCE_MS, this.watchSince + WATCH_MAX_WAIT_MS - now)
+			);
 			this.watchDebounce = setTimeout(() => {
+				this.watchDebounce = null;
 				void this.reloadWorkspace();
-			}, 400);
+				void this.reloadCleanTabs();
+			}, wait);
 		}).catch(() => undefined);
 		// Rust refuses the window close while a tab is dirty (C6) and asks
 		// here; confirming arms the one-shot close on the Rust side.
@@ -260,16 +278,19 @@ class UiStore {
 	 * for an earlier click cannot steal focus back.
 	 */
 	async openFile(path: string): Promise<void> {
-		const existing = this.tabs.find((tab) => tab.path === path);
+		// One file, one tab: callers spell the same file differently (`/` or
+		// `\`, drive letter case), and a second tab would hold its own content.
+		const key = pathKey(path);
+		const existing = this.tabs.find((tab) => pathKey(tab.path) === key);
 		if (existing) {
-			this.activeTabPath = path;
+			this.activeTabPath = existing.path;
 			if (this.mainView !== 'core.editor') this.editorReturnTo = this.mainView;
 			this.mainView = 'core.editor';
 			return;
 		}
 		const seq = ++this.openSeq;
 		const gen = this.openGen;
-		let pending = this.opening.get(path);
+		let pending = this.opening.get(key);
 		if (!pending) {
 			pending = (async () => {
 				try {
@@ -277,7 +298,7 @@ class UiStore {
 					// Re-check after the await: a concurrent open may have won,
 					// and a project switch (openGen) invalidates the whole read —
 					// its tab must not land in the session being restored.
-					if (gen === this.openGen && !this.tabs.some((tab) => tab.path === path)) {
+					if (gen === this.openGen && !this.tabs.some((tab) => pathKey(tab.path) === key)) {
 						const name = path.split(/[/\\]/).pop() ?? path;
 						this.tabs = [
 							...this.tabs,
@@ -286,17 +307,18 @@ class UiStore {
 						this.syncDirtySoon();
 					}
 					if (gen === this.openGen && seq === this.openSeq) {
-						this.activeTabPath = path;
+						this.activeTabPath =
+							this.tabs.find((tab) => pathKey(tab.path) === key)?.path ?? path;
 						if (this.mainView !== 'core.editor') this.editorReturnTo = this.mainView;
 						this.mainView = 'core.editor';
 					}
 				} catch (err) {
 					this.setStatus(String(err));
 				} finally {
-					this.opening.delete(path);
+					this.opening.delete(key);
 				}
 			})();
-			this.opening.set(path, pending);
+			this.opening.set(key, pending);
 		}
 		await pending;
 	}
@@ -384,8 +406,11 @@ class UiStore {
 			// S9: hand over the mtime this content came from; a conflict
 			// surfaces as an error status and keeps the tab dirty. The fresh
 			// mtime becomes the base for the next save.
-			tab.baseMtime = await writeTextFile(tab.path, tab.content, tab.baseMtime);
-			tab.dirty = false;
+			const sent = tab.content;
+			tab.baseMtime = await writeTextFile(tab.path, sent, tab.baseMtime);
+			// Typed on while the write ran: that text is not on disk, so the
+			// tab stays dirty and closing it still asks.
+			tab.dirty = tab.content !== sent;
 			this.syncDirtySoon();
 			this.setStatus(null);
 			return true;
@@ -417,7 +442,7 @@ class UiStore {
 				MAX_RECENT_FOLDERS
 			);
 			this.recentFolders = next;
-			localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
+			saveLocal(RECENT_FOLDERS_KEY, JSON.stringify(next));
 			// Live tree refresh for files that appear while the folder is open.
 			void watchWorkspace(path).catch(() => undefined);
 			const name = baseName(path);
@@ -433,6 +458,9 @@ class UiStore {
 			// notify — the tree would render empty until a collapse/expand
 			// re-render happens to re-read the loaded children.
 			await this.loadChildren(root);
+			// A later switch superseded this one while the listing ran: its tree
+			// must not land under the project that is open now.
+			if (gen !== this.openGen) return;
 			this.rootNode = root;
 			await this.restoreSession(session, gen);
 		} finally {
@@ -518,6 +546,30 @@ class UiStore {
 	 *  keep their lazy children until they are expanded again. */
 	async reloadWorkspace(): Promise<void> {
 		if (this.rootNode) await this.reloadNode(this.rootNode);
+	}
+
+	/** Open tabs follow the disk: a tab without unsaved edits whose file was
+	 *  changed elsewhere (the model's file tools, another editor, a branch
+	 *  switch) takes the new content. A tab with edits is left alone — its
+	 *  save reports the conflict. */
+	private async reloadCleanTabs(): Promise<void> {
+		const gen = this.openGen;
+		for (const path of this.tabs.filter((tab) => !tab.dirty).map((tab) => tab.path)) {
+			let read;
+			try {
+				read = await readTextFile(path);
+			} catch {
+				// Gone or unreadable now: the tab keeps what it shows.
+				continue;
+			}
+			if (gen !== this.openGen) return;
+			// Looked up again after the await: the tab may be closed, renamed
+			// or typed into by now.
+			const tab = this.tabs.find((tab) => tab.path === path);
+			if (!tab || tab.dirty || read.mtime_ms === tab.baseMtime) continue;
+			if (tab.content !== read.content) tab.content = read.content;
+			tab.baseMtime = read.mtime_ms;
+		}
 	}
 
 	private async reloadNode(node: TreeNode): Promise<void> {
@@ -633,7 +685,8 @@ class UiStore {
 	}
 
 	/** Renames a tree entry to `newName` in the same directory; open tabs that
-	 *  point at the entry follow the new path so saving keeps working. */
+	 *  point at the entry — or, for a folder, at anything inside it — follow
+	 *  the new path so saving keeps working. */
 	async renameEntry(oldPath: string, newName: string): Promise<void> {
 		if (newName === '' || /[\\/]/.test(newName)) {
 			this.setStatus(t('explorer.invalidName'));
@@ -647,10 +700,16 @@ class UiStore {
 			this.setStatus(String(err));
 			return;
 		}
-		this.tabs = this.tabs.map((tab) =>
-			tab.path === oldPath ? { ...tab, path: target, name: newName } : tab
-		);
-		if (this.activeTabPath === oldPath) this.activeTabPath = target;
+		const moved = (path: string): string => {
+			const rel = pathWithin(oldPath, path);
+			if (rel === null) return path;
+			return rel === '' ? target : target + path.slice(oldPath.length);
+		};
+		this.tabs = this.tabs.map((tab) => {
+			const path = moved(tab.path);
+			return path === tab.path ? tab : { ...tab, path, name: baseName(path) };
+		});
+		if (this.activeTabPath) this.activeTabPath = moved(this.activeTabPath);
 		this.setStatus(t('explorer.renamed').replace('{name}', newName), 'ok');
 		await this.refreshNode(parentPath);
 		void git.refresh();
@@ -686,9 +745,9 @@ class UiStore {
 		void git.refresh();
 	}
 
-	/** Deletes a tree entry PERMANENTLY (no trash — the user's decision for
-	 *  2.5). Directories go with everything inside; open tabs in the subtree
-	 *  are closed first, after the usual dirty-tab confirm. */
+	/** Deletes a tree entry: into the system trash, or — asked again — for
+	 *  good where that fails. Directories go with everything inside; open tabs
+	 *  in the subtree are closed first, after the usual dirty-tab confirm. */
 	async deleteEntry(path: string): Promise<boolean> {
 		const name = baseName(path);
 		if (!window.confirm(t('explorer.trashConfirm').replace('{name}', name))) return false;

@@ -154,10 +154,26 @@ fn migrate_legacy_global(app: &tauri::AppHandle) -> bool {
         Ok(p) => p,
         Err(_) => return false,
     };
-    if target.exists() || !legacy.is_file() {
+    migrate_legacy_file(&legacy, &target)
+}
+
+/// The migration itself, on plain paths. "Once" is recorded in a marker file
+/// beside the old one: with "the new file is absent" as the only condition, a
+/// user who deleted `~/.agents/AGENTS.md` to have no global rules got the old
+/// ones copied back — and sent to the model — on the next turn.
+fn migrate_legacy_file(legacy: &Path, target: &Path) -> bool {
+    let marker = legacy.with_file_name("global.md.migrated");
+    if marker.exists() || !legacy.is_file() {
         return false;
     }
-    let content = match std::fs::read(&legacy) {
+    if target.exists() {
+        // Settled already (migrated by an earlier build, or the user had the
+        // new file all along): record it, so deleting the new file later
+        // does not bring the old rules back.
+        let _ = std::fs::write(&marker, b"");
+        return false;
+    }
+    let content = match std::fs::read(legacy) {
         Ok(c) => c,
         Err(_) => return false,
     };
@@ -169,7 +185,13 @@ fn migrate_legacy_global(app: &tauri::AppHandle) -> bool {
     {
         return false;
     }
-    std::fs::write(&target, content).is_ok()
+    if std::fs::write(target, content).is_err() {
+        return false;
+    }
+    // After the copy, never before: a marker without the copy would drop the
+    // user's rules for good.
+    let _ = std::fs::write(&marker, b"");
+    true
 }
 
 /// One loaded rule source: text plus whether the cap cut it.
@@ -1136,5 +1158,53 @@ mod tests {
             Some(dir.path().join("AGENTS.md").to_string_lossy().as_ref())
         );
         assert_eq!(project.chars, 0);
+    }
+
+    #[test]
+    fn legacy_global_rules_migrate_once_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("rules").join("global.md");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "old rules").unwrap();
+        let target = dir.path().join("home").join(".agents").join("AGENTS.md");
+
+        assert!(migrate_legacy_file(&legacy, &target));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old rules");
+        // The old file stays where it was.
+        assert!(legacy.is_file());
+
+        // The user wants no global rules and deletes the new file: the old
+        // ones must not come back.
+        std::fs::remove_file(&target).unwrap();
+        assert!(!migrate_legacy_file(&legacy, &target));
+        assert!(!target.exists());
+    }
+
+    /// A setup migrated by an earlier build has both files and no marker:
+    /// the first look settles it, a later delete of the new file sticks.
+    #[test]
+    fn already_migrated_setup_is_settled_without_copying() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("rules").join("global.md");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "old rules").unwrap();
+        let target = dir.path().join("AGENTS.md");
+        std::fs::write(&target, "current rules").unwrap();
+
+        assert!(!migrate_legacy_file(&legacy, &target));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "current rules");
+        std::fs::remove_file(&target).unwrap();
+        assert!(!migrate_legacy_file(&legacy, &target));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn empty_legacy_rules_file_is_not_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("global.md");
+        std::fs::write(&legacy, "").unwrap();
+        let target = dir.path().join("AGENTS.md");
+        assert!(!migrate_legacy_file(&legacy, &target));
+        assert!(!target.exists());
     }
 }

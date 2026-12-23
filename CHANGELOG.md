@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Skills: multi-line descriptions and tag lists in the frontmatter are
+  understood.
+- Skills: names with umlauts get a readable /name (Prüfung → /pruefung).
+- Audit: toolchains in a direct sub-folder (e.g. the Rust side of a Tauri
+  project) are detected and offered as stages.
+- Editor: an open, unedited tab shows the new content when its file is
+  changed outside the editor.
+- Editor: a file opened under two spellings of its path no longer gets
+  two tabs.
+- A full browser storage no longer interrupts opening a project.
+- File tree and git status keep updating during long builds.
+- The interface no longer flashes in English before switching to German.
+- Source control: the diff is up to date after staging, unstaging and
+  committing.
+
+### Fixed
+
+- Audit: a missing `cargo audit` or clippy is shown as skipped instead of
+  as a failed check.
+- Audit: pip-audit now checks the project's requirements.txt instead of
+  the Python environment it is installed in.
+- Audit: ruff findings are listed again with current ruff versions.
+- Audit: appending to a report that cannot be read no longer replaces it;
+  the run is written to a new file.
+- Audit: the report file is handled more strictly.
+- Skills: a reference document of a switched-off skill no longer blocks
+  the same-named document of an active skill.
+- Skills: paths in the library are shown without the `\\?\` prefix,
+  sources by their folder name.
+- Skills: a single registered file is a skill of its own no matter in
+  which order sources were added.
+- Rules: deleting the global rules file no longer brings the old rules
+  back.
+- Rules: the note about moved global rules is shown as a note, not as an
+  error.
+- Editor: text typed while a save is running is no longer treated as
+  saved.
+- Explorer: open tabs follow when their folder is renamed.
+- Projects: switching quickly between two projects can no longer show the
+  wrong file tree.
+- Source control: the diff always belongs to the selected file.
+- Preview: faults of a page that keeps failing are handed to the model as
+  well.
+- Settings: chat, editor and image viewer can no longer be switched off
+  (it left buttons without effect).
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

@@ -6,7 +6,7 @@
  * manifests keep a home for their settings.
  */
 import { settings } from '../../stores/settings.svelte';
-import { allModules, isActive } from '../../modules/registry';
+import { allModules, isActive, isRequired } from '../../modules/registry';
 import type { ModuleGroup, ModuleSettingSchema } from '../../modules/types';
 import { t } from '../../i18n';
 import { moduleName } from './settingsSections';
@@ -38,7 +38,7 @@ function groupOf(mod: { group?: ModuleGroup }): ModuleGroup {
 	return mod.group !== undefined && GROUP_ORDER.includes(mod.group) ? mod.group : 'core';
 }
 
-const modules = $derived(allModules().filter((m) => m.id !== 'core.settings'));
+const modules = $derived(allModules().filter((m) => !isRequired(m.id)));
 const groups = $derived(
 	GROUP_ORDER.map((group) => ({
 		group,

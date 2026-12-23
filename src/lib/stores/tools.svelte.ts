@@ -21,6 +21,7 @@ import {
 	type DiscoveredTool
 } from '../ipc';
 import { chat } from './chat.svelte';
+import { saveLocal } from './storage';
 import { ui } from './ui.svelte';
 import { t } from '../i18n';
 
@@ -460,16 +461,16 @@ class ToolsStore {
 	}
 
 	private persistRegistered(): void {
-		if (browser) localStorage.setItem(REGISTERED_KEY, JSON.stringify(this.registered));
+		if (browser) saveLocal(REGISTERED_KEY, JSON.stringify(this.registered));
 	}
 
 	private persistLastSeen(): void {
-		if (browser) localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(this.lastSeen));
+		if (browser) saveLocal(LAST_SEEN_KEY, JSON.stringify(this.lastSeen));
 	}
 
 	private persistLastScan(): void {
 		if (browser && this.lastScanAt !== null) {
-			localStorage.setItem(LAST_SCAN_KEY, String(this.lastScanAt));
+			saveLocal(LAST_SCAN_KEY, String(this.lastScanAt));
 		}
 	}
 }

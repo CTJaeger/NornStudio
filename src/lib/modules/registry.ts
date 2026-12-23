@@ -47,9 +47,20 @@ export function sidebarModules(): ModuleManifest[] {
 	);
 }
 
+/** Modules the shell itself falls back to (the chat surface, the editor a
+ *  file click opens, the image viewer, Settings): switched off, their
+ *  buttons and every fallback would lead to a blank area, so they cannot
+ *  be — a stored "off" from an earlier build is ignored too. */
+const REQUIRED_MODULES = new Set(['core.chat', 'core.editor', 'core.imageviewer', 'core.settings']);
+
+/** True for a module that is always active (no switch on the Modules page). */
+export function isRequired(id: string): boolean {
+	return REQUIRED_MODULES.has(id);
+}
+
 /** Activation state including the manifest default. */
 export function isActive(manifest: ModuleManifest): boolean {
-	return settings.isActive(manifest.id, manifest.defaultActive);
+	return isRequired(manifest.id) || settings.isActive(manifest.id, manifest.defaultActive);
 }
 
 /**

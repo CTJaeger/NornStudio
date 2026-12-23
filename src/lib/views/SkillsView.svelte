@@ -18,6 +18,7 @@ import { t } from '../i18n';
 import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown } from '../markdown';
+import { baseName } from '../paths';
 import {
 	skillsAddSource,
 	skillsRead,
@@ -327,7 +328,7 @@ $effect(() => {
 					<div class="source-row" title={src.path}>
 						<span class="source-info">
 							<span class="source-name">
-								{src.path.split('/').filter(Boolean).pop() ?? src.path}
+								{baseName(src.path)}
 							</span>
 							<span class="source-meta">
 								{src.kind === 'dir' ? t('skills.kind.dir') : t('skills.kind.file')}

@@ -40,7 +40,10 @@
 //! frontmatter is flat `key: value` scalars plus a tags list, a format this
 //! app defines, and pulling a YAML crate in for it would grow the dependency
 //! tree (and the audit surface) for a subset we control. Nested structures
-//! are ignored; a missing or unclosed fence means "no frontmatter".
+//! are ignored; a missing or unclosed fence means "no frontmatter". Two
+//! spellings common in existing skill files are read all the same: a value
+//! continued on indented lines (`description: >`) and tags as a `- item`
+//! list.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -233,31 +236,114 @@ fn parse_frontmatter(text: &str) -> (Frontmatter, &str) {
     let mut fm = Frontmatter::default();
     // Byte offset just past the closing fence; the body starts there.
     let mut cursor = first.len();
+    // The key the previous line set, and the indentation the keys sit at: a
+    // deeper line continues that key's value (`description: >` with the text
+    // on the following lines, a `- tag` list) instead of being a key itself.
+    let mut last: Option<FmKey> = None;
+    let mut base_indent: Option<usize> = None;
     for line in lines {
         let trimmed = line.trim_end();
         if trimmed == "---" {
             return (fm, &text[cursor + line.len()..]);
         }
-        parse_fm_line(trimmed.trim(), &mut fm);
+        let content = trimmed.trim_start();
+        if !content.is_empty() {
+            let indent = trimmed.len() - content.len();
+            let base = *base_indent.get_or_insert(indent);
+            match last {
+                // YAML also allows list items at the key's own indentation.
+                Some(key) if indent > base || (key == FmKey::Tags && is_list_item(content)) => {
+                    continue_fm_value(key, content, &mut fm);
+                }
+                _ => last = parse_fm_line(content, &mut fm),
+            }
+        }
         cursor += line.len();
     }
     // Unclosed fence: not a frontmatter block — the whole text is the body.
     (Frontmatter::default(), text)
 }
 
-/// Parses one `key: value` line into the frontmatter. Unknown keys are
-/// ignored; empty values are treated as absent.
-fn parse_fm_line(line: &str, fm: &mut Frontmatter) {
-    let Some((key, value)) = line.split_once(':') else {
-        return;
+/// The frontmatter key a line set — what a following indented line continues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FmKey {
+    Name,
+    Description,
+    Group,
+    Tags,
+    /// A key this app does not read; its nested lines are skipped with it.
+    Other,
+}
+
+/// Parses one `key: value` line into the frontmatter and names the key.
+/// Unknown keys are ignored; empty values are treated as absent. A bare block
+/// marker (`>`, `|`, with `-`/`+`) is an empty value: the text follows on the
+/// indented lines.
+fn parse_fm_line(line: &str, fm: &mut Frontmatter) -> Option<FmKey> {
+    let (key, value) = line.split_once(':')?;
+    let value = value.trim();
+    let value = if matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+        String::new()
+    } else {
+        unquote(value)
     };
-    let value = unquote(value.trim());
-    match key.trim() {
-        "name" if !value.is_empty() => fm.name = Some(value),
-        "description" if !value.is_empty() => fm.description = Some(value),
-        "group" if !value.is_empty() => fm.group = Some(value),
-        "tags" => fm.tags = parse_tags(&value),
-        _ => {}
+    Some(match key.trim() {
+        "name" => {
+            if !value.is_empty() {
+                fm.name = Some(value);
+            }
+            FmKey::Name
+        }
+        "description" => {
+            if !value.is_empty() {
+                fm.description = Some(value);
+            }
+            FmKey::Description
+        }
+        "group" => {
+            if !value.is_empty() {
+                fm.group = Some(value);
+            }
+            FmKey::Group
+        }
+        "tags" => {
+            fm.tags = parse_tags(&value);
+            FmKey::Tags
+        }
+        _ => FmKey::Other,
+    })
+}
+
+/// `- value`, one entry of a block list.
+fn is_list_item(line: &str) -> bool {
+    line == "-" || line.starts_with("- ")
+}
+
+/// Adds a continuation line to the value of `key`: scalar lines join with a
+/// space (the description is a one-line text wherever it is shown, so folded
+/// and literal blocks read the same here), `- value` lines add a tag.
+fn continue_fm_value(key: FmKey, line: &str, fm: &mut Frontmatter) {
+    let slot = match key {
+        FmKey::Name => &mut fm.name,
+        FmKey::Description => &mut fm.description,
+        FmKey::Group => &mut fm.group,
+        FmKey::Tags => {
+            if let Some(item) = line.strip_prefix('-').filter(|_| is_list_item(line)) {
+                let tag = unquote(item.trim());
+                if !tag.is_empty() && !fm.tags.contains(&tag) {
+                    fm.tags.push(tag);
+                }
+            }
+            return;
+        }
+        FmKey::Other => return,
+    };
+    match slot {
+        Some(text) => {
+            text.push(' ');
+            text.push_str(line);
+        }
+        None => *slot = Some(line.to_string()),
     }
 }
 
@@ -394,17 +480,29 @@ fn is_markdown(path: &Path) -> bool {
 /// single dashes). Names with spaces or other characters ("Email Assistant",
 /// a `foo.bar.md` file) slug into it, so what the picker offers and what
 /// `/name` resolves are always the same string. Empty when nothing survives
-/// — such a document is not invocable.
+/// — such a document is not invocable. German umlauts and ß are written out
+/// (`Prüfung` → `pruefung`) instead of splitting the word at them.
 fn slugify(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut pending_dash = false;
     for ch in name.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
+        let written_out = match ch {
+            'ä' => "ae",
+            'ö' => "oe",
+            'ü' => "ue",
+            'ß' => "ss",
+            _ => "",
+        };
+        if ch.is_ascii_alphanumeric() || !written_out.is_empty() {
             if pending_dash && !out.is_empty() {
                 out.push('-');
             }
             pending_dash = false;
-            out.push(ch);
+            if written_out.is_empty() {
+                out.push(ch);
+            } else {
+                out.push_str(written_out);
+            }
         } else {
             pending_dash = true;
         }
@@ -557,7 +655,15 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
     let mut seen: HashSet<String> = HashSet::new();
     let disabled: HashSet<&str> = registry.disabled.iter().map(String::as_str).collect();
 
-    for source in &registry.sources {
+    // File sources are scanned before directory sources, whatever order they
+    // were registered in: a file the user registered explicitly is a skill
+    // of its own, and a directory scan reaching it first would file it as a
+    // reference document of the SKILL.md beside it (the dedupe then skipped
+    // the file source, which showed "0 skills").
+    let mut order: Vec<usize> = (0..registry.sources.len()).collect();
+    order.sort_by_key(|&i| matches!(registry.sources[i].kind, SourceKind::Dir));
+    for &idx in &order {
+        let source = &registry.sources[idx];
         // Issues are collected per source: a source that produced any (or is
         // stale) is recorded as unclean, and the local list is folded into
         // the capped global one at the end of its block.
@@ -764,6 +870,12 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
         finish_source(&source.path, source_issues, &mut issues, &mut unclean);
     }
 
+    // Every pass above pushed exactly one row: back into registration order,
+    // the order the library lists its sources in.
+    let mut indexed: Vec<(usize, SkillSourceInfo)> = order.into_iter().zip(source_infos).collect();
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let source_infos: Vec<SkillSourceInfo> = indexed.into_iter().map(|(_, info)| info).collect();
+
     skills.sort_by(|a, b| {
         (a.group.as_str(), a.name.as_str()).cmp(&(b.group.as_str(), b.name.as_str()))
     });
@@ -789,7 +901,25 @@ fn scan_sources(registry: &SkillsRegistry) -> ScanOutcome {
             b.path.as_str(),
         ))
     });
-    refs.retain(|r| !r.slug.is_empty() && used_names.insert(r.slug.clone()));
+    // Only ENABLED references claim a slug (same rule as for skills above): a
+    // switched-off skill's `reference.md` must not block the same-named one
+    // of a skill that is on. A disabled reference stays in the list for the
+    // library, once per (skill, slug) — the view keys them by slug per skill.
+    let mut shown_disabled: HashSet<(&str, &str)> = HashSet::new();
+    let keep: Vec<bool> = refs
+        .iter()
+        .map(|r| {
+            if r.slug.is_empty() {
+                false
+            } else if r.enabled {
+                used_names.insert(r.slug.clone())
+            } else {
+                shown_disabled.insert((r.skill.as_str(), r.slug.as_str()))
+            }
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    refs.retain(|_| keep.next().unwrap_or(false));
     // The lookup index holds ENABLED entries only — a disabled skill or
     // reference must never resolve through /name.
     let mut name_index: HashMap<String, NamedDoc> = HashMap::new();
@@ -1052,13 +1182,55 @@ fn scan_into_report(
     if prune_disabled(registry, &outcome.skills, &outcome.unclean) {
         persist_registry(app, registry)?;
     }
-    Ok(SkillsReport {
-        skills: outcome.skills,
-        refs: outcome.refs,
-        sources: outcome.sources,
+    Ok(build_report(outcome))
+}
+
+/// A path as the report shows it: without the `\\?\` prefix Windows'
+/// `canonicalize` adds. The registry keeps the canonical spelling.
+fn shown_path(path: &str) -> String {
+    crate::commands::fs::plain_path(Path::new(path))
+}
+
+/// Whether two spellings (canonical or as shown) name the same entry: the
+/// view sends back the shown spelling, and a path that no longer resolves
+/// cannot be canonicalised again to match the stored one.
+fn same_path(a: &str, b: &str) -> bool {
+    a == b || shown_path(a) == shown_path(b)
+}
+
+/// The scan as the frontend gets it. Paths are rewritten here, after the
+/// registry sync, so matching against the stored canonical paths is done.
+fn build_report(outcome: ScanOutcome) -> SkillsReport {
+    SkillsReport {
+        skills: outcome
+            .skills
+            .into_iter()
+            .map(|s| SkillEntry {
+                path: shown_path(&s.path),
+                source: shown_path(&s.source),
+                ..s
+            })
+            .collect(),
+        refs: outcome
+            .refs
+            .into_iter()
+            .map(|r| SkillRef {
+                path: shown_path(&r.path),
+                skill: shown_path(&r.skill),
+                ..r
+            })
+            .collect(),
+        sources: outcome
+            .sources
+            .into_iter()
+            .map(|s| SkillSourceInfo {
+                path: shown_path(&s.path),
+                ..s
+            })
+            .collect(),
         issues: outcome.issues,
         scanned_at: now_millis(),
-    })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,7 +1307,7 @@ pub async fn skills_remove_source(
         let key = canonical_or_raw(&path);
         let mut registry = load_registry(&app)?;
         let before = registry.sources.len();
-        registry.sources.retain(|s| s.path != key);
+        registry.sources.retain(|s| !same_path(&s.path, &key));
         if registry.sources.len() == before {
             return Err(format!("source not registered: {path}"));
         }
@@ -1163,9 +1335,9 @@ pub async fn skills_set_enabled(
             let key = canonical_or_raw(&change.path);
             if change.enabled {
                 let before = registry.disabled.len();
-                registry.disabled.retain(|p| p != &key);
+                registry.disabled.retain(|p| !same_path(p, &key));
                 mutated |= registry.disabled.len() != before;
-            } else if !registry.disabled.contains(&key) {
+            } else if !registry.disabled.iter().any(|p| same_path(p, &key)) {
                 registry.disabled.push(key);
                 mutated = true;
             }
@@ -1877,5 +2049,149 @@ mod tests {
         // A Markdown file: accepted.
         let md = write_file(dir.path(), "skill.md", "---\nname: x\n---\n");
         assert!(validate_source_path(&md.to_string_lossy(), SourceKind::File).is_ok());
+    }
+
+    // -- review fixes --------------------------------------------------------
+
+    #[test]
+    fn frontmatter_reads_block_description_and_list_tags() {
+        let text = "---\nname: Mail\ndescription: >\n  Writes mails\n  in the house style.\ntags:\n  - mail\n  - \"style\"\n  - mail\ngroup: writing\n---\nbody\n";
+        let (fm, rest) = parse_frontmatter(text);
+        assert_eq!(fm.name.as_deref(), Some("Mail"));
+        assert_eq!(
+            fm.description.as_deref(),
+            Some("Writes mails in the house style.")
+        );
+        assert_eq!(fm.tags, vec!["mail".to_string(), "style".to_string()]);
+        assert_eq!(fm.group.as_deref(), Some("writing"));
+        assert_eq!(rest.trim(), "body");
+    }
+
+    #[test]
+    fn frontmatter_reads_unindented_list_and_literal_block() {
+        let text = "---\nname: x\ntags:\n- a\n- b\ndescription: |-\n  One\n  two\n---\n";
+        let (fm, _) = parse_frontmatter(text);
+        assert_eq!(fm.tags, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(fm.description.as_deref(), Some("One two"));
+    }
+
+    #[test]
+    fn nested_frontmatter_keys_are_not_read_as_top_level() {
+        // `name` under an unknown key belongs to that key, not to the skill.
+        let text = "---\nmetadata:\n  name: inner\n  tags: [x]\nname: outer\n---\n";
+        let (fm, _) = parse_frontmatter(text);
+        assert_eq!(fm.name.as_deref(), Some("outer"));
+        assert!(fm.tags.is_empty());
+    }
+
+    #[test]
+    fn slug_writes_out_umlauts() {
+        assert_eq!(slugify("Prüfung"), "pruefung");
+        assert_eq!(slugify("Größen Übersicht"), "groessen-uebersicht");
+        assert_eq!(slugify("Email Assistant"), "email-assistant");
+        assert_eq!(slugify("日本語"), "");
+    }
+
+    #[test]
+    fn disabled_skills_ref_does_not_block_an_enabled_one() {
+        let dir = tempfile::tempdir().unwrap();
+        // `a` sorts first and is switched off; both carry a reference.md.
+        let off = write_file(dir.path(), "a/SKILL.md", "---\nname: Alpha\n---\nmain\n")
+            .canonicalize()
+            .unwrap();
+        write_file(dir.path(), "a/reference.md", "# off\n");
+        write_file(dir.path(), "b/SKILL.md", "---\nname: Beta\n---\nmain\n");
+        let on_ref = write_file(dir.path(), "b/reference.md", "# on\n")
+            .canonicalize()
+            .unwrap();
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: dir.path().to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![off.to_string_lossy().into_owned()],
+        };
+        let outcome = scan_sources(&registry);
+        assert_eq!(
+            outcome.name_index.get("reference").map(|d| d.path.clone()),
+            Some(on_ref.to_string_lossy().into_owned())
+        );
+        // Both stay listed: the enabled one loadable, the other shown as off.
+        let listed: Vec<bool> = outcome
+            .refs
+            .iter()
+            .filter(|r| r.slug == "reference")
+            .map(|r| r.enabled)
+            .collect();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.contains(&true) && listed.contains(&false));
+    }
+
+    #[test]
+    fn file_source_is_a_skill_whatever_the_registration_order() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mail/SKILL.md", "---\nname: Mail\n---\nmain\n");
+        let file = write_file(
+            dir.path(),
+            "mail/chosen.md",
+            "---\nname: Chosen\n---\nbody\n",
+        );
+        // The directory was registered FIRST, the file second.
+        let registry = SkillsRegistry {
+            sources: vec![
+                SkillSource {
+                    path: dir.path().to_string_lossy().into_owned(),
+                    kind: SourceKind::Dir,
+                },
+                SkillSource {
+                    path: file.to_string_lossy().into_owned(),
+                    kind: SourceKind::File,
+                },
+            ],
+            disabled: vec![],
+        };
+        let outcome = scan_sources(&registry);
+        assert!(outcome.skills.iter().any(|s| s.name == "Chosen"));
+        assert!(outcome.refs.is_empty());
+        // The rows keep the registration order, each with its own count.
+        assert_eq!(outcome.sources[0].kind, SourceKind::Dir);
+        assert_eq!(outcome.sources[0].skill_count, 1);
+        assert_eq!(outcome.sources[1].kind, SourceKind::File);
+        assert_eq!(outcome.sources[1].skill_count, 1);
+    }
+
+    #[test]
+    fn report_paths_carry_no_verbatim_prefix_and_still_match_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mine/SKILL.md", "---\nname: mine\n---\nmain\n");
+        write_file(dir.path(), "mine/NOTES.md", "# notes\n");
+        // Stored the way `skills_add_source` stores it: canonical.
+        let canon = dir.path().canonicalize().unwrap();
+        let registry = SkillsRegistry {
+            sources: vec![SkillSource {
+                path: canon.to_string_lossy().into_owned(),
+                kind: SourceKind::Dir,
+            }],
+            disabled: vec![],
+        };
+        let report = build_report(scan_sources(&registry));
+        let all = [
+            &report.skills[0].path,
+            &report.skills[0].source,
+            &report.refs[0].path,
+            &report.refs[0].skill,
+            &report.sources[0].path,
+        ];
+        for path in all {
+            assert!(!path.starts_with(r"\\?\"), "{path}");
+        }
+        assert_eq!(report.skills[0].source, report.sources[0].path);
+        assert_eq!(report.refs[0].skill, report.skills[0].path);
+        // What the view sends back still finds the stored canonical entry.
+        assert!(same_path(
+            &registry.sources[0].path,
+            &report.sources[0].path
+        ));
+        assert!(!same_path(&report.skills[0].path, &report.refs[0].path));
     }
 }
