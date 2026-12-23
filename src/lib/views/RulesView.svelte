@@ -11,6 +11,7 @@ import { onMount } from 'svelte';
 import { t } from '../i18n';
 import {
 	fsCreateFile,
+	listDir,
 	readTextFile,
 	rulesGlobalEnsure,
 	rulesGlobalPath,
@@ -19,6 +20,7 @@ import {
 import { chat } from '../stores/chat.svelte';
 import { rules } from '../stores/rules.svelte';
 import { ui } from '../stores/ui.svelte';
+import { baseName, dirName, joinPath } from '../paths';
 import ProviderManager from './ProviderManager.svelte';
 
 /** Paths probed on mount that do not exist yet. */
@@ -26,6 +28,8 @@ let missing = $state<Set<string>>(new Set());
 /** The global rules file path (from Rust; survives report failures). */
 let globalPath = $state<string | null>(null);
 let showProviders = $state(false);
+/** The provider whose form the manager opens with. */
+let editProviderId = $state<string | null>(null);
 
 onMount(() => {
 	chat.init();
@@ -39,24 +43,55 @@ async function init(): Promise<void> {
 			void probe([p]);
 		})
 		.catch(() => undefined);
-	void probe(projectRulePaths());
 }
+
+// The project files are probed per project: the page stays open across a
+// project switch.
+$effect(() => {
+	void probe(projectRulePaths());
+});
+
+// The page shows the report's numbers, so it loads the report itself: on
+// mount (back from editing a rule file), on a project switch and on every
+// toggle. Same inputs as the chat view sends.
+$effect(() => {
+	const instructions = rules.enabled.provider
+		? (chat.activeProvider?.instructions ?? null)
+		: null;
+	void rules.refresh(ui.workspacePath, instructions);
+});
 
 /** The two project rule names, as direct children of the opened root. */
 function projectRulePaths(): string[] {
 	if (ui.workspacePath === null) return [];
-	return [`${ui.workspacePath}/AGENTS.md`, `${ui.workspacePath}/NORN.md`];
+	return [joinPath(ui.workspacePath, 'AGENTS.md'), joinPath(ui.workspacePath, 'NORN.md')];
 }
 
-/** Probes files once; the report (chars/errors) is reactive separately. */
+/** Whether the file is there. The folder listing answers that; a file that
+ *  exists but cannot be read as text is not "missing". Where the folder
+ *  cannot be listed, reading the file decides. */
+async function exists(path: string): Promise<boolean> {
+	try {
+		const listing = await listDir(dirName(path));
+		const name = baseName(path);
+		if (listing.entries.some((e) => !e.is_dir && e.name === name)) return true;
+		// A complete listing without the name is the answer.
+		if (!listing.truncated) return false;
+	} catch {
+		// Fall through to the read.
+	}
+	return readTextFile(path).then(
+		() => true,
+		() => false
+	);
+}
+
+/** Probes the files; the report (chars/errors) is reactive separately. */
 async function probe(paths: string[]): Promise<void> {
 	if (paths.length === 0) return;
-	const results = await Promise.all(
-		paths.map(async (p) =>
-			(await readTextFile(p).then(() => true, () => false)) ? null : p
-		)
-	);
-	missing = new Set([...missing, ...results.filter((p): p is string => p !== null)]);
+	const results = await Promise.all(paths.map(async (p) => ((await exists(p)) ? null : p)));
+	const gone = results.filter((p): p is string => p !== null);
+	missing = new Set([...[...missing].filter((p) => !paths.includes(p)), ...gone]);
 }
 
 function scopeReport(scope: 'global' | 'project' | 'provider'): RuleScopeReport | undefined {
@@ -163,7 +198,7 @@ async function createAndOpen(path: string): Promise<void> {
 			<p class="rules-hint">{t('rules.noWorkspace')}</p>
 		{:else}
 			{#each projectRulePaths() as p (p)}
-				{@const name = p.slice(p.lastIndexOf('/') + 1)}
+				{@const name = baseName(p)}
 				<div class="file-row">
 					<span class="file-name">{name}</span>
 					<span class="file-path">{p}</span>
@@ -198,7 +233,7 @@ async function createAndOpen(path: string): Promise<void> {
 			{/if}
 		</h2>
 		{#if chat.providers.length === 0}
-			<p class="rules-hint">{t('chat.empty')}</p>
+			<p class="rules-hint">{t('chat.noProviders')}</p>
 		{:else}
 			{#each chat.providers as p (p.id)}
 				<div class="file-row">
@@ -206,7 +241,13 @@ async function createAndOpen(path: string): Promise<void> {
 					<span class="file-state">
 						{p.instructions?.trim() ? p.instructions.trim().slice(0, 90) : t('rules.noInstructions')}
 					</span>
-					<button type="button" onclick={() => (showProviders = true)}>{t('rules.edit')}</button>
+					<button
+						type="button"
+						onclick={() => {
+							editProviderId = p.id;
+							showProviders = true;
+						}}>{t('rules.edit')}</button
+					>
 				</div>
 			{/each}
 		{/if}
@@ -214,7 +255,7 @@ async function createAndOpen(path: string): Promise<void> {
 </div>
 
 {#if showProviders}
-	<ProviderManager onclose={() => (showProviders = false)} />
+	<ProviderManager editId={editProviderId} onclose={() => (showProviders = false)} />
 {/if}
 
 <style>

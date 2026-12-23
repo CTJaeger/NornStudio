@@ -632,6 +632,10 @@ class UiStore {
 		void git.refresh();
 	}
 
+	private isWorkspaceRoot(path: string): boolean {
+		return this.workspacePath !== null && pathWithin(this.workspacePath, path) === '';
+	}
+
 	/** Renames a tree entry to `newName` in the same directory; open tabs that
 	 *  point at the entry follow the new path so saving keeps working. */
 	async renameEntry(oldPath: string, newName: string): Promise<void> {
@@ -639,6 +643,8 @@ class UiStore {
 			this.setStatus(t('explorer.invalidName'));
 			return;
 		}
+		// Not the project folder itself: every stored path would go stale.
+		if (this.isWorkspaceRoot(oldPath)) return;
 		const parentPath = dirName(oldPath);
 		const target = joinPath(parentPath, newName);
 		try {
@@ -647,10 +653,18 @@ class UiStore {
 			this.setStatus(String(err));
 			return;
 		}
+		// A renamed folder takes the tabs inside it along, like a move.
+		const moved = (path: string): string => {
+			const rel = pathWithin(oldPath, path);
+			if (rel === null) return path;
+			return rel === '' ? target : target + path.slice(oldPath.length);
+		};
 		this.tabs = this.tabs.map((tab) =>
-			tab.path === oldPath ? { ...tab, path: target, name: newName } : tab
+			tab.path === oldPath
+				? { ...tab, path: target, name: newName }
+				: { ...tab, path: moved(tab.path) }
 		);
-		if (this.activeTabPath === oldPath) this.activeTabPath = target;
+		if (this.activeTabPath) this.activeTabPath = moved(this.activeTabPath);
 		this.setStatus(t('explorer.renamed').replace('{name}', newName), 'ok');
 		await this.refreshNode(parentPath);
 		void git.refresh();
@@ -662,6 +676,7 @@ class UiStore {
 	async moveEntry(sourcePath: string, targetDir: string): Promise<void> {
 		const name = baseName(sourcePath);
 		const target = joinPath(targetDir, name);
+		if (this.isWorkspaceRoot(sourcePath)) return;
 		if (pathWithin(sourcePath, targetDir) !== null) {
 			this.setStatus(t('explorer.moveIntoSelf'));
 			return;
@@ -690,6 +705,7 @@ class UiStore {
 	 *  2.5). Directories go with everything inside; open tabs in the subtree
 	 *  are closed first, after the usual dirty-tab confirm. */
 	async deleteEntry(path: string): Promise<boolean> {
+		if (this.isWorkspaceRoot(path)) return false;
 		const name = baseName(path);
 		if (!window.confirm(t('explorer.trashConfirm').replace('{name}', name))) return false;
 		const doomed = this.tabs.filter((tab) => pathWithin(path, tab.path) !== null);

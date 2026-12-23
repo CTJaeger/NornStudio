@@ -20,7 +20,16 @@
 	import { t } from '../i18n';
 	import Icon from '../components/Icon.svelte';
 
-	let { baseUrl, origin }: { baseUrl: string; origin: string } = $props();
+	let {
+		baseUrl,
+		origin,
+		drafts = $bindable()
+	}: {
+		baseUrl: string;
+		origin: string;
+		/** Comment drafts per issue number; the page keeps them across tabs. */
+		drafts: Record<number, string>;
+	} = $props();
 	// Derived, not captured: a repository switch changes the origin prop and
 	// the list must follow it.
 	const parts = $derived(origin.split('/'));
@@ -35,7 +44,6 @@
 
 	/** The issue whose detail is open (by number), null when closed. */
 	let openFor = $state<number | null>(null);
-	let commentText = $state('');
 	let sending = $state(false);
 	/** Comments per issue number, fetched lazily when a row is opened. */
 	let commentCache = $state<Record<number, GithubComment[]>>({});
@@ -71,13 +79,19 @@
 	});
 
 	async function loadComments(number: number): Promise<void> {
-		if (commentCache[number] !== undefined) return;
+		// The newest call owns the flag and the failure, also on a cache hit:
+		// another issue's failure or spinner must not stand under this one.
 		const token = ++commentsToken;
-		commentsLoading = true;
+		commentsLoading = false;
 		commentsFailure = null;
+		if (commentCache[number] !== undefined) return;
+		commentsLoading = true;
+		const list = loadToken;
 		try {
 			const result = await githubIssueComments(baseUrl, owner, repo, number);
-			if (token === commentsToken) commentCache[number] = result;
+			// The cache is per issue: an overtaken answer is still right for its
+			// own issue, as long as the list was not reloaded.
+			if (list === loadToken) commentCache[number] = result;
 		} catch (err) {
 			if (token === commentsToken) commentsFailure = asGithubFailure(err);
 		} finally {
@@ -85,23 +99,29 @@
 		}
 	}
 
+	/** GitHub's ISO time in the reader's own format. */
+	function formatWhen(iso: string): string {
+		const d = new Date(iso);
+		return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+	}
+
 	function toggleDetail(number: number): void {
 		if (openFor === number) {
 			openFor = null;
 		} else {
 			openFor = number;
-			commentText = '';
 			void loadComments(number);
 		}
 	}
 
 	async function sendComment(number: number): Promise<void> {
-		if (sending || commentText.trim() === '') return;
+		const text = drafts[number] ?? '';
+		if (sending || text.trim() === '') return;
 		sending = true;
 		try {
-			await githubIssueComment(baseUrl, owner, repo, number, commentText);
+			await githubIssueComment(baseUrl, owner, repo, number, text);
 			ui.setStatus(t('git.issueCommented'), 'ok');
-			commentText = '';
+			delete drafts[number];
 			// The posted comment is part of the open detail: drop the cache
 			// entry and refetch so the new comment shows up.
 			delete commentCache[number];
@@ -174,7 +194,7 @@
 									{#each commentCache[issue.number] ?? [] as c (c.id)}
 										<li>
 											<span class="meta">{c.author}</span>
-											<span class="meta mono">{c.created_at}</span>
+											<span class="meta mono">{formatWhen(c.created_at)}</span>
 											<p class="comment-body">{c.body}</p>
 										</li>
 									{/each}
@@ -188,11 +208,15 @@
 								}}
 							>
 								<textarea
-									bind:value={commentText}
+									value={drafts[issue.number] ?? ''}
+									oninput={(e) => (drafts[issue.number] = e.currentTarget.value)}
 									rows={3}
 									placeholder={t('git.issueCommentPlaceholder')}
 								></textarea>
-								<button type="submit" disabled={sending || commentText.trim() === ''}>
+								<button
+									type="submit"
+									disabled={sending || (drafts[issue.number] ?? '').trim() === ''}
+								>
 									{sending ? t('git.issueCommentSending') : t('git.issueCommentSend')}
 								</button>
 							</form>

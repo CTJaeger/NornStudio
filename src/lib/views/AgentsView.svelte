@@ -9,6 +9,7 @@ import { agents } from '../stores/agents.svelte';
 import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import { workspaces } from '../stores/workspaces.svelte';
+import { isAbsolutePath, joinPath } from '../paths';
 import {
 	auditPlan,
 	auditStart,
@@ -83,8 +84,8 @@ function startRun(): void {
  *  absolute path (single-file targets echo what the material header showed)
  *  passes through. */
 function findingPath(file: string): string {
-	if (file.startsWith('/')) return file;
-	return ui.workspacePath ? `${ui.workspacePath.replace(/\/+$/, '')}/${file}` : file;
+	if (isAbsolutePath(file)) return file;
+	return ui.workspacePath ? joinPath(ui.workspacePath, file) : file;
 }
 
 /** Audit tab (Phase 3d): detected stages + the run controls. The plan
@@ -205,7 +206,14 @@ const groups = $derived.by(() => {
 		const key = task.conversation ?? 'none';
 		let group = out.find((g) => g.key === key);
 		if (!group) {
-			group = { key, label: key === 'none' ? t('agents.noConversation') : key.slice(0, 8), tasks: [] };
+			// The chat's title says more than its id; the id stands in for a
+			// chat that is gone.
+			const title = chat.conversations.find((c) => c.id === key)?.title.trim();
+			group = {
+				key,
+				label: key === 'none' ? t('agents.noConversation') : title || key.slice(0, 8),
+				tasks: []
+			};
 			out.push(group);
 		}
 		group.tasks.push(task);
@@ -339,7 +347,7 @@ function fmtElapsed(startMs: number): string {
 					{#each task.audit_stages as st (st.id)}
 						<div class="stage">
 							<div class="stage-head">
-								<span class="schip" data-st={st.status}>{st.status}</span>
+								<span class="schip" data-st={st.status}>{t(`agents.stage.${st.status}`)}</span>
 								<span class="stage-label">{st.label}</span>
 								<span class="stage-detail">{st.detail}</span>
 							</div>
@@ -393,6 +401,12 @@ function fmtElapsed(startMs: number): string {
 				<span>{t('agents.target')}</span>
 				<select
 					bind:value={targetKind}
+					onchange={(e) => {
+						// The file in the editor is the likely target.
+						if (e.currentTarget.value === 'file' && filePath === '') {
+							filePath = ui.activeTabPath ?? '';
+						}
+					}}
 				>
 					<option value="diff">{t('agents.targetDiff')}</option>
 					<option value="file">{t('agents.targetFile')}</option>

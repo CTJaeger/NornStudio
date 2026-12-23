@@ -26,6 +26,12 @@
 	let originLoaded = $state(false);
 	let connected = $state(false);
 
+	/** Half-written text of the GitHub tabs. It lives here because a tab is
+	 *  taken down when another one shows: looking something up in the graph
+	 *  must not cost the pull request being written. */
+	let prDraft = $state({ open: false, title: '', body: '' });
+	let issueDrafts = $state<Record<number, string>>({});
+
 	// The origin identity follows the open repository; a switch clears the old
 	// one so a slow fetch from the previous repo can never land here.
 	$effect(() => {
@@ -34,23 +40,39 @@
 		origin = null;
 		originLoaded = false;
 		connected = false;
+		// Drafts belong to the repository they were written for.
+		prDraft = { open: false, title: '', body: '' };
+		issueDrafts = {};
 		if (!path) return;
 		let stale = false;
 		void (async () => {
-			try {
-				const [o, status] = await Promise.all([
-					githubRepoOrigin(path),
-					githubAuthStatus()
-				]);
-				if (!stale) {
-					origin = o;
-					connected = status.token_present;
-					originLoaded = true;
-				}
-			} catch {
-				if (!stale) originLoaded = true;
-			}
+			// Each on its own: a repository without a readable origin must not
+			// hide that a token is connected.
+			const [o, status] = await Promise.allSettled([
+				githubRepoOrigin(path),
+				githubAuthStatus()
+			]);
+			if (stale) return;
+			origin = o.status === 'fulfilled' ? o.value : null;
+			if (status.status === 'fulfilled') connected = status.value.token_present;
+			originLoaded = true;
 		})();
+		return () => {
+			stale = true;
+		};
+	});
+
+	// Connecting or disconnecting happens in the GitHub sidebar while this page
+	// stays open: every tab change asks again.
+	$effect(() => {
+		void tab;
+		if (!originLoaded) return;
+		let stale = false;
+		githubAuthStatus()
+			.then((status) => {
+				if (!stale) connected = status.token_present;
+			})
+			.catch(() => undefined);
 		return () => {
 			stale = true;
 		};
@@ -75,16 +97,16 @@
 			<GitGraphView {origin} {connected} {baseUrl} onOpenPulls={() => (tab = 'prs')} />
 		{:else if repoPath === null}
 			<p class="hint">{t('git.graphNoRepo')}</p>
-		{:else if !connected}
-			<p class="hint">{t('git.ghNotConnected')}</p>
 		{:else if !originLoaded}
 			<p class="hint">{t('git.graphLoading')}</p>
+		{:else if !connected}
+			<p class="hint">{t('git.ghNotConnected')}</p>
 		{:else if origin === null}
 			<p class="hint">{t('git.ghNoOrigin')}</p>
 		{:else if tab === 'prs'}
-			<GithubPulls {baseUrl} {origin} />
+			<GithubPulls {baseUrl} {origin} bind:draft={prDraft} />
 		{:else}
-			<GithubIssues {baseUrl} {origin} />
+			<GithubIssues {baseUrl} {origin} bind:drafts={issueDrafts} />
 		{/if}
 	</div>
 </div>

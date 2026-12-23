@@ -9,6 +9,7 @@
 import { onMount } from 'svelte';
 import { git } from '../stores/git.svelte';
 import { scm } from '../stores/scm.svelte';
+import { ui } from '../stores/ui.svelte';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
 
@@ -28,6 +29,22 @@ const unstaged = $derived(scm.changed.filter((e) => !e.staged));
 
 onMount(() => {
 	void scm.refreshBranches();
+});
+
+// Selection, diff and notes belong to one project.
+$effect(() => {
+	scm.forWorkspace(ui.workspacePath);
+});
+
+// A file that left the list (committed, reverted) has no diff to show.
+$effect(() => {
+	const list = scm.changed;
+	const sel = scm.selected;
+	if (sel === null || scm.diffBusy || scm.busy !== null) return;
+	if (!list.some((e) => e.path === sel)) {
+		scm.selected = null;
+		scm.diff = null;
+	}
 });
 </script>
 
@@ -127,6 +144,11 @@ onMount(() => {
 				placeholder={t('scm.commitPlaceholder')}
 				value={scm.commitMsg}
 				oninput={(e) => (scm.commitMsg = e.currentTarget.value)}
+				onkeydown={(e) => {
+					if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+					e.preventDefault();
+					if (scm.busy === null && staged.length > 0) void scm.commit();
+				}}
 			></textarea>
 			<button
 				class="primary"

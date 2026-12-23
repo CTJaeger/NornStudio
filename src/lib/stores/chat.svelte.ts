@@ -1994,6 +1994,19 @@ class ChatStore {
 		if (touched) void this.persistConversations();
 	}
 
+	/** Moves the project stamp of every conversation from one path to another
+	 *  (relink on the Projects page: the folder moved, its chats stay with it). */
+	restampWorkspace(from: string, to: string): void {
+		let touched = false;
+		for (const conv of this.conversations) {
+			if (conv.workspace === from) {
+				conv.workspace = to;
+				touched = true;
+			}
+		}
+		if (touched) void this.persistConversations();
+	}
+
 	/** What a conversation leaves behind when it goes: the memory doc and the
 	 *  checkpoints, both keyed by conversation id in the config dir. The
 	 *  delete cleanup offer asks before removing either (never drop orphaned

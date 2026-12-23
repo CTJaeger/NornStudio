@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Relinking a moved project keeps its chats.
+- Open editor tabs without unsaved edits follow changes on disk.
+- Source control: Ctrl+Enter commits.
+- Rules page: "Edit" opens the provider's form directly; Escape works at
+  once in the provider dialog.
+- Agents: groups carry the chat title; the file target suggests the open
+  file.
+- Explorer: new files and folders can be created inside a folder via its
+  menu.
+- GitHub: clones go to the work folder when one is set; a running clone
+  shows in the status bar.
+- Pull requests can be commented; dates are readable.
+- Settings search jumps to the row.
+- Terminal: command history with the arrow keys; Enter jumps between
+  search hits.
+- Project search: Enter searches again.
+- MCP: removing a server asks first.
+- Project rail: the access state is current after a turn.
+- Tools: "scanned x minutes ago" stays current.
+
+### Fixed
+
+- Commit graph: long branch lines no longer vanish while scrolling.
+- Explorer: the project folder itself can no longer be renamed, deleted
+  or dragged by accident.
+- Renaming a folder keeps the open files inside it pointing at the new
+  path.
+- Provider dialog: saving a key and unlocking the vault now say whether
+  it worked.
+- Rules page: character counts are current, also when it is the first
+  page opened.
+- Agents: clicking a finding with an absolute Windows path opens the
+  file.
+- Source control no longer shows the previous project's diff and messages
+  after a project switch.
+- Commit graph: no mixed-up or duplicated history after a project switch
+  or a new commit while scrolling.
+- Commit comments load reliably when clicking through commits quickly.
+- A failed comment load no longer shows under another entry.
+- Repository page: correct connection state while loading and after
+  connecting in the sidebar.
+- Pull request and issue comment drafts survive a tab or row change.
+- Preview: pasting text into a page works.
+- Preview: releasing the mouse outside the picture ends the drag on the
+  page.
+- Branch selector shows the real branch after a refused switch.
+- Dialogs no longer close when a text selection ends outside them.
+- Tools: a registered server can be removed while it is online.
+- GitHub: success messages are no longer red; repositories of the same
+  name from different owners are told apart.
+- Skills: correct tooltip on group switches, no empty list after removing
+  a source, no preview flicker.
+- Project rail: after undoing the latest change an older one stays
+  visible and undoable; cancelling an undo keeps the tab.
+- Two wrong texts in the provider dialog and on the rules page corrected.
+- Settings: search finds all rows; search-service errors are visible.
+- Journal: the command filter includes remote and desktop actions; new
+  filter "Other".
+- Rules page: "create" and "open" are right after a project switch.
+- Pull request form: a freshly pushed branch appears after refresh.
+- Explorer: dropping a file on its own folder no longer reports an error.
+- GitHub: a refused repository creation shows the reason.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

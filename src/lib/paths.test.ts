@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, dirName, joinPath, pathWithin } from './paths.ts';
+import { baseName, dirName, isAbsolutePath, joinPath, pathWithin } from './paths.ts';
+
+test('absolute paths of both worlds', () => {
+	assert.equal(isAbsolutePath('/work/a.ts'), true);
+	assert.equal(isAbsolutePath('C:\\work\\a.ts'), true);
+	assert.equal(isAbsolutePath('d:/work/a.ts'), true);
+	assert.equal(isAbsolutePath('\\\\host\\share\\a.ts'), true);
+	assert.equal(isAbsolutePath('src/a.ts'), false);
+	assert.equal(isAbsolutePath('src\\a.ts'), false);
+	// A drive letter alone is relative to that drive's current folder.
+	assert.equal(isAbsolutePath('C:a.ts'), false);
+});
 
 test('Windows paths', () => {
 	assert.equal(baseName('D:\\work\\a.txt'), 'a.txt');

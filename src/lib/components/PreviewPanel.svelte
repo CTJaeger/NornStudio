@@ -123,12 +123,32 @@ async function photo(): Promise<void> {
 
 let problemsOpen = $state(false);
 
+/** The press that picked an element ends the pick mode; its release must not
+ *  reach the page as a release without a press. */
+let swallowRelease = false;
 function onPointer(e: PointerEvent, type: 'mousePressed' | 'mouseReleased'): void {
 	if (picking) {
-		if (type === 'mousePressed') void pickAt(e);
+		if (type === 'mousePressed') {
+			swallowRelease = true;
+			void pickAt(e);
+		}
 		return;
 	}
-	if (type === 'mousePressed') screen?.focus();
+	if (type === 'mouseReleased' && swallowRelease) {
+		swallowRelease = false;
+		return;
+	}
+	if (type === 'mousePressed') {
+		swallowRelease = false;
+		screen?.focus();
+		// The release belongs to this press also when it happens outside the
+		// picture: without it the page keeps the button "down".
+		try {
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		} catch {
+			// The pointer is already gone; nothing to hold on to.
+		}
+	}
 	preview.input({
 		kind: 'mouse',
 		type,
@@ -168,6 +188,9 @@ function onWheel(e: WheelEvent): void {
 	preview.input({ kind: 'wheel', ...point(e), deltaX: e.deltaX, deltaY: e.deltaY });
 }
 function onKey(e: KeyboardEvent, type: 'keyDown' | 'keyUp'): void {
+	// Ctrl/Cmd+V stays with the browser: only then the paste event below
+	// fires and carries the user's clipboard to the page.
+	if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v' && !picking) return;
 	e.preventDefault();
 	if (picking) {
 		if (e.key === 'Escape') setPicking(false);
@@ -201,6 +224,8 @@ const cursor = $derived.by(() => {
 });
 
 function onPaste(e: ClipboardEvent): void {
+	e.preventDefault();
+	if (picking) return;
 	const text = e.clipboardData?.getData('text/plain');
 	if (text) preview.input({ kind: 'text', text });
 }

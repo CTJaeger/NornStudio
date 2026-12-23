@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeLanes } from './lanes.ts';
+import { computeLanes, edgesInWindow } from './lanes.ts';
 
 test('linear history stays in one lane', () => {
 	const layout = computeLanes([
@@ -88,4 +88,18 @@ test('empty history yields an empty layout', () => {
 	assert.deepEqual(layout.rows, []);
 	assert.deepEqual(layout.edges, []);
 	assert.equal(layout.laneCount, 1);
+});
+test('an edge crossing the window is drawn although both ends lie outside', () => {
+	const edges = [
+		{ from: 10, fromLane: 1, to: 300, toLane: 0 },
+		{ from: 5, fromLane: 0, to: 6, toLane: 0 },
+		{ from: 400, fromLane: 0, to: 401, toLane: 0 },
+		{ from: 120, fromLane: 0, to: 121, toLane: 0 },
+		// Upward edge: the same overlap rule, whichever end is on top.
+		{ from: 300, fromLane: 2, to: 90, toLane: 0 }
+	];
+	assert.deepEqual(
+		edgesInWindow(edges, 100, 150).map((e) => `${e.from}-${e.to}`),
+		['10-300', '120-121', '300-90']
+	);
 });

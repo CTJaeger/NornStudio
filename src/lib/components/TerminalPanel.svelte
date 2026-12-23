@@ -73,13 +73,56 @@ function toggleSearch(): void {
 	searching = !searching;
 	if (searching) void tick().then(() => searchEl?.focus());
 }
+/** The hit in sight: typing shows the first, Enter walks on. */
+let hitAt = 0;
+function showHit(index: number): void {
+	const marks = outEl?.querySelectorAll('mark');
+	if (!marks || marks.length === 0) return;
+	hitAt = ((index % marks.length) + marks.length) % marks.length;
+	// New output must not pull the view back to the end.
+	pinned = false;
+	marks[hitAt].scrollIntoView({ block: 'center' });
+}
+$effect(() => {
+	void query;
+	if (!searching) return;
+	void tick().then(() => showHit(0));
+});
 
 /** A command of the user's own. */
 let line = $state('');
+/** What was typed before, oldest first, for the arrow keys. */
+const HISTORY_MAX = 100;
+let history: string[] = [];
+/** Position in the history while walking it; -1 = the line being typed. */
+let historyAt = -1;
+let typed = '';
 function runLine(): void {
 	if (!line.trim()) return;
 	terminal.run(line, null, false);
+	if (history.at(-1) !== line) history = [...history, line].slice(-HISTORY_MAX);
+	historyAt = -1;
 	line = '';
+}
+function walkHistory(e: KeyboardEvent): void {
+	if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+	if (history.length === 0) return;
+	e.preventDefault();
+	if (historyAt === -1) {
+		if (e.key === 'ArrowDown') return;
+		typed = line;
+		historyAt = history.length - 1;
+	} else if (e.key === 'ArrowUp') {
+		historyAt = Math.max(0, historyAt - 1);
+	} else if (historyAt === history.length - 1) {
+		// Past the newest: back to what was being typed.
+		historyAt = -1;
+		line = typed;
+		return;
+	} else {
+		historyAt += 1;
+	}
+	line = history[historyAt];
 }
 
 function statusLabel(status: string, code: number | null): string {
@@ -182,6 +225,7 @@ function statusLabel(status: string, code: number | null): string {
 					bind:value={query}
 					onkeydown={(e) => {
 						if (e.key === 'Escape') searching = false;
+						if (e.key === 'Enter') showHit(hitAt + (e.shiftKey ? -1 : 1));
 					}}
 				/>
 				<span class="hits">{pieces ? pieces.hits : 0}</span>
@@ -204,6 +248,7 @@ function statusLabel(status: string, code: number | null): string {
 			aria-label={t('terminal.line')}
 			disabled={!ui.workspacePath}
 			bind:value={line}
+			onkeydown={walkHistory}
 		/>
 	</form>
 </section>

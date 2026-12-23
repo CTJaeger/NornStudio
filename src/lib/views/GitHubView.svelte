@@ -20,6 +20,7 @@ import {
 	githubRepoRemotes,
 	listDir,
 	openExternalUrl,
+	asGithubFailure,
 	type GithubAuthStatus,
 	type GithubRepo,
 	type GithubUser
@@ -28,6 +29,7 @@ import { settings } from '../stores/settings.svelte';
 import { ui } from '../stores/ui.svelte';
 import { workspaces } from '../stores/workspaces.svelte';
 import { t } from '../i18n';
+import { joinPath } from '../paths';
 import Icon from '../components/Icon.svelte';
 
 /** The verified login is not a secret; persisted so the "connected as" line
@@ -40,7 +42,8 @@ let repos = $state<GithubRepo[] | null>(null);
 let tokenInput = $state('');
 let busy = $state(false);
 let loading = $state(false);
-/** Repo name while its clone runs; null when nothing is cloning. */
+/** Full name (owner/repo) while its clone runs; null when nothing is cloning.
+ *  Not the bare name: two owners can have a repository of the same name. */
 let cloningName = $state<string | null>(null);
 let error = $state<string | null>(null);
 /** New-repo form: name, visibility and the create-in-flight flag. */
@@ -75,19 +78,33 @@ function localPath(repo: GithubRepo): string | undefined {
 async function findLocal(list: GithubRepo[]): Promise<void> {
 	const token = ++localToken;
 	const found: Record<string, string> = {};
-	const wanted = new Map(list.map((r) => [r.name.toLowerCase(), r.full_name.toLowerCase()]));
+	// A folder name can stand for several repositories (same name, other owner).
+	const wanted = new Map<string, string[]>();
+	for (const r of list) {
+		const name = r.name.toLowerCase();
+		wanted.set(name, [...(wanted.get(name) ?? []), r.full_name.toLowerCase()]);
+	}
 	const slugsOf = async (path: string): Promise<string[]> =>
 		(await githubRepoRemotes(path, baseUrl).catch(() => [])).map((r) => r.slug.toLowerCase());
-	const roots = [...workspaces.projects].sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
-	for (const { path } of roots) {
+	const roots = [...workspaces.projects]
+		.sort((a, b) => b.lastOpenedMs - a.lastOpenedMs)
+		.map((p) => p.path);
+	// Clones land in the work folder when one is set.
+	const workBase = settings.workBase.trim();
+	if (workBase !== '' && !roots.includes(workBase)) roots.push(workBase);
+	for (const path of roots) {
 		for (const slug of await slugsOf(path)) found[slug] ??= path;
 		const entries = (await listDir(path).catch(() => null))?.entries ?? [];
 		for (const entry of entries) {
-			const slug = entry.is_dir ? wanted.get(entry.name.toLowerCase()) : undefined;
-			if (slug === undefined || found[slug] !== undefined) continue;
+			const slugs = (entry.is_dir ? wanted.get(entry.name.toLowerCase()) : undefined) ?? [];
+			const open = slugs.filter((slug) => found[slug] === undefined);
+			if (open.length === 0) continue;
 			// A plain folder inside a repository answers with the outer
 			// repository's remotes, which do not name this one.
-			if ((await slugsOf(entry.path)).includes(slug)) found[slug] = entry.path;
+			const remotes = await slugsOf(entry.path);
+			for (const slug of open) {
+				if (remotes.includes(slug)) found[slug] = entry.path;
+			}
 		}
 	}
 	if (token === localToken) localPaths = found;
@@ -244,22 +261,28 @@ async function disconnect(): Promise<void> {
 }
 
 async function clone(repo: GithubRepo, viaSsh = false): Promise<void> {
-	const root = ui.workspacePath;
+	// The work folder is where projects live; without one the clone lands in
+	// the open project, as before.
+	const root = settings.workBase.trim() || ui.workspacePath;
 	if (!root) {
 		ui.setStatus(t('github.noWorkspace'));
 		return;
 	}
 	const url = viaSsh && repo.ssh_url !== '' ? repo.ssh_url : repo.clone_url;
-	cloningName = repo.name;
+	const activity = `clone:${repo.full_name}`;
+	cloningName = repo.full_name;
 	error = null;
+	// A clone can take minutes: the status bar says that it is running.
+	ui.setActivity(activity, t('github.cloningRepo').replace('{name}', repo.name));
 	try {
-		await gitClone(baseUrl, url, `${root}/${repo.name}`);
-		ui.setStatus(t('github.cloned').replace('{name}', repo.name));
+		await gitClone(baseUrl, url, joinPath(root, repo.name));
+		ui.setStatus(t('github.cloned').replace('{name}', repo.name), 'ok');
 		if (repos) void findLocal(repos);
 	} catch (err) {
 		error = String(err);
 	} finally {
 		cloningName = null;
+		ui.setActivity(activity, null);
 	}
 }
 
@@ -275,10 +298,11 @@ async function createRepo(): Promise<void> {
 		newRepoName = '';
 		newRepoPrivate = true;
 		showNew = false;
-		ui.setStatus(t('github.created').replace('{name}', name));
+		ui.setStatus(t('github.created').replace('{name}', name), 'ok');
 		await refresh();
 	} catch (err) {
-		error = String(err);
+		// The API refuses with an object ({code, message}), not a string.
+		error = asGithubFailure(err).message;
 	} finally {
 		creatingRepo = false;
 	}
@@ -300,7 +324,7 @@ onMount(() => {
 
 {#snippet row(repo: GithubRepo)}
 	{@const path = localPath(repo)}
-	{@const cloning = cloningName === repo.name}
+	{@const cloning = cloningName === repo.full_name}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<li
 		class:active={cloning || rowMenu?.repo.full_name === repo.full_name}
@@ -373,6 +397,9 @@ onMount(() => {
 					bind:value={tokenInput}
 					autocomplete="off"
 					spellcheck={false}
+					onkeydown={(e) => {
+						if (e.key === 'Enter' && !busy) void connect();
+					}}
 				/>
 			</label>
 			<div class="row">
