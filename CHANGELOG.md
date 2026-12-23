@@ -365,6 +365,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "tool not installed" although the tools were there.
 - A turn stopped before its first word no longer breaks the conversation
   on Claude; the empty answer it left made every later request fail.
+- MCP servers are saved when a field is left, not while typing, so a
+  half-typed command or address is never started or called.
 
 ## [0.39.0] - 2026-12-20
 
