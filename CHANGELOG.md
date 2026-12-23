@@ -102,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP: removing a server asks first.
 - Project rail: the access state is current after a turn.
 - Tools: "scanned x minutes ago" stays current.
+- A busy model service is asked again: a rate limit or an overloaded
+  service (429, 502, 503, 504, 529) no longer ends the turn, the request
+  is repeated after a short pause, for every provider.
 
 ### Fixed
 

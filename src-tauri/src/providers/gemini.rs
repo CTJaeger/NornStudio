@@ -325,13 +325,10 @@ pub async fn stream(
         base(config),
         model
     );
-    let response = client
-        .post(&url)
-        .header("x-goog-api-key", key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
+    let response = super::send_patiently("gemini", || {
+        client.post(&url).header("x-goog-api-key", key).json(&body)
+    })
+    .await?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
