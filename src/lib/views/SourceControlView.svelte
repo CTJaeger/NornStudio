@@ -135,7 +135,7 @@ function abortMerge(): void {
 						</button>
 						<button
 							class="op"
-							disabled={scm.busy !== null || entry.status === 'conflicted'}
+							disabled={scm.busy !== null}
 							title={t('scm.stage')}
 							aria-label={t('scm.stage')}
 							onclick={() => void scm.stage(entry.path)}

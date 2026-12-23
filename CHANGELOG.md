@@ -425,6 +425,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every https clone failed with "there is no TLS stream available".
 - Switching branches keeps local changes: a changed file that is the
   same on both branches is no longer reset by the switch.
+- A merge conflict can be finished in the app: conflicted files can be
+  staged once they are resolved, also when the resolution is to delete
+  the file; the commit then concludes the merge.
 
 ## [0.39.0] - 2026-12-20
 
