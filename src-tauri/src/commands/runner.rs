@@ -828,6 +828,8 @@ pub fn start_turn(
             // failed turn — skills are an add-on, the conversation must not
             // depend on them. No names, no scan: the common turn costs nothing.
             let skill_names = skill_names.unwrap_or_default();
+            let skill_names_shown = skill_names.clone();
+            let mut skills_short: Vec<String> = Vec::new();
             let skills_text = if skill_names.is_empty() {
                 String::new()
             } else {
@@ -837,13 +839,20 @@ pub fn start_turn(
                 })
                 .await
                 {
-                    Ok(Ok(text)) => text,
+                    Ok(Ok(assembled)) => {
+                        skills_short = assembled.short;
+                        assembled.text
+                    }
+                    // Nothing could be loaded at all: every invoked name is
+                    // told, the turn runs without them.
                     Ok(Err(e)) => {
                         log::warn!("skills: skipping skill injection: {e}");
+                        skills_short = skill_names_shown.clone();
                         String::new()
                     }
                     Err(e) => {
                         log::warn!("skills: skill assembly task failed: {e}");
+                        skills_short = skill_names_shown.clone();
                         String::new()
                     }
                 }
@@ -1089,6 +1098,11 @@ pub fn start_turn(
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             };
+            if !skills_short.is_empty() {
+                emit(ChatEvent::SkillsShort {
+                    names: skills_short,
+                });
+            }
             let root = workspace_root
                 .as_deref()
                 .map(std::path::PathBuf::from)

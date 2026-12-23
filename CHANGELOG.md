@@ -397,6 +397,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Claude; the empty answer it left made every later request fail.
 - MCP servers are saved when a field is left, not while typing, so a
   half-typed command or address is never started or called.
+- An invoked skill that could not be loaded no longer drops silently:
+  when a `/skill` is unreadable, empty or does not fit the skills budget,
+  the status bar names it.
 
 ## [0.39.0] - 2026-12-20
 

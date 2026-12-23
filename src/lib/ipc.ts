@@ -311,6 +311,7 @@ export type ChatEvent =
 	 *  draft answer was a hallucinated narration. Drop it; the work that
 	 *  follows streams as real. */
 	| { type: 'prose_void' }
+	| { type: 'skills_short'; names: string[] }
 	| { type: 'tool_call'; name: string; arguments: string }
 	| { type: 'tool_result'; name: string; ok: boolean; detail: string; change?: FileChange }
 	/** The model requested the tool but the tool loop ended before it ran

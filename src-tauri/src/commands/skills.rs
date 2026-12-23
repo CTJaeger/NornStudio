@@ -1004,12 +1004,21 @@ fn prune_disabled(
 ///
 /// Pure of disk and Tauri state, so the ordering/budget logic is
 /// unit-testable. Empty string when nothing is included.
+#[cfg(test)]
 fn assemble_chunks(items: &[(String, String, String)]) -> String {
+    assemble_chunks_noting(items).0
+}
+
+/// As [`assemble_chunks`], plus the names that did not go in whole: cut at
+/// the budget, or left out because it was spent.
+fn assemble_chunks_noting(items: &[(String, String, String)]) -> (String, Vec<String>) {
+    let mut short: Vec<String> = Vec::new();
     let mut out = String::from(SKILLS_SECTION_INTRO);
     let mut budget = MAX_SKILLS_TOTAL_BYTES.saturating_sub(out.len() as u64);
     let mut included = 0usize;
-    for (name, description, body) in items {
+    for (at, (name, description, body)) in items.iter().enumerate() {
         if budget == 0 {
+            short.extend(items[at..].iter().map(|(n, _, _)| n.clone()));
             break;
         }
         let mut chunk = format!("\n## {name}\n\n");
@@ -1025,10 +1034,25 @@ fn assemble_chunks(items: &[(String, String, String)]) -> String {
         budget = budget.saturating_sub(chunk.len() as u64);
         included += 1;
         if cut {
+            short.extend(items[at..].iter().map(|(n, _, _)| n.clone()));
             break;
         }
     }
-    if included == 0 { String::new() } else { out }
+    if included == 0 {
+        (String::new(), short)
+    } else {
+        (out, short)
+    }
+}
+
+/// What one turn gets from the skills it invoked.
+pub struct Assembled {
+    /// The system section; empty when nothing is included.
+    pub text: String,
+    /// Invoked skills the model does not get, or not whole: the file could
+    /// not be read or is empty, or the section's budget was spent. The user
+    /// is told — a skill that silently stops applying is the worst case.
+    pub short: Vec<String>,
 }
 
 /// Assembles the skills section for one chat turn: the documents the user
@@ -1040,15 +1064,20 @@ fn assemble_chunks(items: &[(String, String, String)]) -> String {
 ///
 /// Best-effort by contract — `chat_stream` degrades any error to "no skills"
 /// (warn + empty) so a broken source never fails a turn.
-pub fn assemble_for_names(app: &tauri::AppHandle, names: &[String]) -> Result<String, String> {
+pub fn assemble_for_names(app: &tauri::AppHandle, names: &[String]) -> Result<Assembled, String> {
+    let nothing = || Assembled {
+        text: String::new(),
+        short: Vec::new(),
+    };
     // No invoked name: no scan, no I/O — a turn without /name costs nothing.
     if names.is_empty() {
-        return Ok(String::new());
+        return Ok(nothing());
     }
     let registry = load_registry(app)?;
     if registry.sources.is_empty() {
-        return Ok(String::new());
+        return Ok(nothing());
     }
+    let mut unread: Vec<String> = Vec::new();
     let outcome = scan_sources(&registry);
     for issue in &outcome.issues {
         log::warn!("skills: {issue}");
@@ -1072,9 +1101,13 @@ pub fn assemble_for_names(app: &tauri::AppHandle, names: &[String]) -> Result<St
         // per name — because the scan never retained their bodies.
         let text = match load_skill_file(Path::new(&doc.path)) {
             Ok(Some((text, _))) => text,
-            Ok(None) => continue,
+            Ok(None) => {
+                unread.push(doc.name.clone());
+                continue;
+            }
             Err(e) => {
                 log::warn!("skills: cannot read invoked {}: {e}", doc.path);
+                unread.push(doc.name.clone());
                 continue;
             }
         };
@@ -1083,11 +1116,17 @@ pub fn assemble_for_names(app: &tauri::AppHandle, names: &[String]) -> Result<St
         // A document with no body contributes a heading and nothing else —
         // skip it instead of spending section budget on it.
         if body.is_empty() {
+            unread.push(doc.name.clone());
             continue;
         }
         items.push((doc.name.clone(), doc.description.clone(), body.to_string()));
     }
-    Ok(assemble_chunks(&items))
+    let (text, mut short) = assemble_chunks_noting(&items);
+    unread.append(&mut short);
+    Ok(Assembled {
+        text,
+        short: unread,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,6 +1789,17 @@ mod tests {
     #[test]
     fn assembly_is_empty_without_invoked_documents() {
         assert!(assemble_chunks(&[]).is_empty());
+        // What does not fit is named: the one cut at the budget and the one
+        // after it; a section that fits names nothing.
+        let big = "x".repeat(MAX_SKILLS_TOTAL_BYTES as usize);
+        let item = |name: &str, body: &str| (name.to_string(), String::new(), body.to_string());
+        let (_, short) = assemble_chunks_noting(&[
+            item("first", "short"),
+            item("second", &big),
+            item("third", "never reached"),
+        ]);
+        assert_eq!(short, ["second", "third"]);
+        assert!(assemble_chunks_noting(&[item("only", "fits")]).1.is_empty());
     }
 
     #[test]

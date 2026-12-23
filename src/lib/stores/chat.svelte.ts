@@ -2424,6 +2424,13 @@ class ChatStore {
 							if (event.payload.anchored && state.est0 == null)
 								state.est0 = event.payload.tokens;
 							break;
+						case 'skills_short':
+							// An invoked skill the turn does not carry (whole).
+							{
+								const names = event.payload.names.join(', ');
+								ui.setStatus(t('chat.skillsShort').replace('{names}', () => names));
+							}
+							break;
 						case 'prose_void':
 							// Fabrication guard fired: the prose so far was a
 							// hallucinated narration of work that never happened.
