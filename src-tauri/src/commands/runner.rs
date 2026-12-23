@@ -380,6 +380,33 @@ fn cap_system_section(system: String, window: Option<u32>) -> String {
 /// Drops whatever is left for `channel` when the turn ends.
 pub fn midturn_clear(channel: &str) {
     injects_lock().remove(channel);
+    modes_lock().remove(channel);
+}
+
+/// The approval modes the user switched to while the turn on a channel
+/// runs: (writes without a card, commands without a card).
+static LIVE_MODES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (bool, bool)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn modes_lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, (bool, bool)>> {
+    match LIVE_MODES.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The user switched the modes of the conversation whose turn runs on
+/// `channel`: the rest of that turn goes by them, not by what it started
+/// with.
+pub fn midturn_modes(channel: &str, auto_approve: bool, command_auto: bool) {
+    modes_lock().insert(channel.to_string(), (auto_approve, command_auto));
+}
+
+/// The modes that hold now: what the turn started with, unless the user
+/// switched since.
+fn modes_now(channel: &str, started: (bool, bool)) -> (bool, bool) {
+    modes_lock().get(channel).copied().unwrap_or(started)
 }
 
 /// How often a turn may retry after the model server rejected its tool
@@ -1104,6 +1131,9 @@ pub fn start_turn(
             };
             // ComfyUI's own templates that run on that server, as far as the
             // Tools page checked them and the user left them on.
+            if let Some(base) = comfy_base.as_deref().filter(|_| tools_enabled) {
+                crate::commands::comfy_workflows::check_unseen(&app_for_task, base).await;
+            }
             let comfy_workflows_spec = comfy_base
                 .as_deref()
                 .filter(|_| tools_enabled)
@@ -1379,6 +1409,10 @@ pub fn start_turn(
                 // Only while the conversation holds an attachment to save.
                 if file_tools_on && attached_file(&history, None).is_ok() {
                     specs.push(save_attachment_spec());
+                }
+                // Only where a tool of this turn can make a file.
+                if file_tools_on && (generate_image_on || comfy_workflows_on) {
+                    specs.push(save_generated_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
@@ -1808,6 +1842,20 @@ pub fn start_turn(
                             change = done;
                             text
                         })
+                    } else if file_tools_on && call.name == "save_generated" {
+                        save_generated_approved(
+                            &call.arguments,
+                            &root,
+                            &allow_key_for_task,
+                            &channel_for_approval,
+                            &approval_ctx,
+                            &emit,
+                        )
+                        .await
+                        .map(|(text, done)| {
+                            change = done;
+                            text
+                        })
                     } else if tools_enabled && interactive && mcp::is_tool(&call.name) {
                         mcp_call(
                             &call.name,
@@ -2109,6 +2157,7 @@ async fn await_approval(
 ) -> Result<(), String> {
     // "Always" means the folder, not this one command.
     let mut for_folder = matches!(class, ActionClass::Write);
+    let (auto_approve, command_auto) = modes_now(channel, (ctx.auto_approve, ctx.command_auto));
     let (can_always, preapproved) = match class {
         ActionClass::Command => {
             let broad = write_access::is_broad(cwd);
@@ -2129,9 +2178,7 @@ async fn await_approval(
                      to do and why.{hint}"
                 ));
             }
-            if !ctx.command_auto
-                && let Some(how) = command_guard::inline_code(&argv)
-            {
+            if !command_auto && let Some(how) = command_guard::inline_code(&argv) {
                 ctx.journal.decided("blocked");
                 log::debug!("inline code refused in manual mode: {how}");
                 return Err(format!(
@@ -2143,7 +2190,7 @@ async fn await_approval(
                      the user allows the project's commands."
                 ));
             }
-            if ctx.command_auto {
+            if command_auto {
                 // Auto runs every command the floor let through, without a
                 // card — asking would make it manual again. The manual
                 // mode's guard is what questions commands.
@@ -2203,7 +2250,7 @@ async fn await_approval(
             // Auto mode skips every write card in the workspace (user
             // decision 2026-12-12), sensitive files included: the change
             // stays journaled and undoable through the change review.
-            let preapproved = if ctx.auto_approve {
+            let preapproved = if auto_approve {
                 Some("auto")
             } else if write_access::is_sensitive(cwd, &target) {
                 None
@@ -2545,6 +2592,130 @@ async fn save_attachment_approved(
         format!("saved {} to {shown} ({} bytes)", image.name, bytes.len()),
         Some(change),
     ))
+}
+
+/// The save_generated tool spec. What generate_image and the ComfyUI
+/// workflows make lies in Norn's own folder, which no command may touch:
+/// this is the way into the project.
+fn save_generated_spec() -> ToolSpec {
+    ToolSpec {
+        name: "save_generated".to_string(),
+        description: "Copy a file that generate_image or a ComfyUI workflow made in this \
+                      app into the project, so that it belongs to the project and other \
+                      tools can work on it. Commands cannot reach the folder those files \
+                      lie in; this tool can. The file must not exist yet."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "source": { "type": "string", "description": "The generated file, as the tool that made it reported it (its path or just its file name)" },
+                "path": { "type": "string", "description": "Where to save it, relative to the project folder, with the file's own extension (for example assets/chestnut.png)" }
+            },
+            "required": ["source", "path"]
+        }),
+    }
+}
+
+/// The generated file the model names: only a file that lies directly in
+/// the generated folder, whatever path was put in front of its name.
+fn generated_source(dir: &std::path::Path, given: &str) -> Result<std::path::PathBuf, String> {
+    let name = given
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| "missing or invalid 'source' argument".to_string())?;
+    let file = dir.join(name);
+    let plain = file
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_file());
+    if !plain {
+        return Err(format!("no generated file is named {name}"));
+    }
+    Ok(file)
+}
+
+/// One save_generated call: asks like a write, then copies the generated
+/// file where the model named. Never over an existing file.
+async fn save_generated_approved(
+    arguments: &str,
+    root: &std::path::Path,
+    scope: &str,
+    channel: &str,
+    ctx: &ApprovalCtx,
+    emit: &(dyn Fn(ChatEvent) + Sync),
+) -> Result<(String, Option<changes::FileChange>), String> {
+    let args: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|e| format!("malformed tool call: invalid arguments: {e}"))?;
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing or invalid '{key}' argument"))
+    };
+    let (given, target) = (text("source")?, text("path")?);
+    use tauri::Manager as _;
+    let generated = ctx
+        .app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("config dir unavailable: {e}"))?
+        .join("generated");
+    let source = generated_source(&generated, &given)?;
+    let path = file_tools::resolve_in_root(root, &target)?;
+    let extension = |p: &std::path::Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_lowercase)
+            .unwrap_or_default()
+    };
+    // A file whose name lies about its content breaks the tools that open it.
+    let own = extension(&source);
+    if extension(&path) != own {
+        return Err(if own.is_empty() {
+            "the generated file has no extension: save it without one".to_string()
+        } else {
+            format!("save it with its extension .{own}")
+        });
+    }
+    if path.exists() {
+        return Err(format!("{target} exists already: choose another name"));
+    }
+    if let Ok(own) = journal::dir(&ctx.app)
+        && in_own_data(&path, own.parent().unwrap_or(&own))
+    {
+        ctx.journal.decided("blocked");
+        return Err("Norn Studio's own data cannot be changed by a tool call".to_string());
+    }
+    await_approval(
+        ActionClass::Write,
+        target.clone(),
+        Vec::new(),
+        None,
+        root,
+        scope,
+        channel,
+        ctx,
+        emit,
+    )
+    .await?;
+    // Looked at again: the card may have been open for a while.
+    if path.exists() {
+        return Err(format!("{target} exists already: choose another name"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let bytes = std::fs::copy(&source, &path).map_err(|e| format!("cannot write {target}: {e}"))?;
+    let shown = changes::shown_path(root, &path);
+    let change = changes::FileChange {
+        path: shown.clone(),
+        full_path: crate::commands::fs::plain_path(&path),
+        added: 0,
+        removed: 0,
+        backup: None,
+    };
+    Ok((format!("saved to {shown} ({bytes} bytes)"), Some(change)))
 }
 
 /// The generate_image tool spec: one-shot text-to-image against the
@@ -2981,7 +3152,8 @@ mod tests {
     use super::{
         IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotLease, anchored_estimate, attached_file,
         cap_system_section, claims_work, enforced_estimate, estimate_history_tokens,
-        image_extensions, is_refusal, result_print, take_slot,
+        generated_source, image_extensions, is_refusal, midturn_clear, midturn_modes, modes_now,
+        result_print, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -3079,6 +3251,41 @@ mod tests {
 
     /// The picture to save: the newest one that still has its payload, or
     /// the one the model names.
+    #[test]
+    fn a_mode_switched_in_a_running_turn_holds_until_it_ends() {
+        let channel = "modes-test-channel";
+        assert_eq!(modes_now(channel, (false, false)), (false, false));
+        midturn_modes(channel, true, true);
+        assert_eq!(modes_now(channel, (false, false)), (true, true));
+        // Switched back counts as well.
+        midturn_modes(channel, false, true);
+        assert_eq!(modes_now(channel, (true, true)), (false, true));
+        midturn_clear(channel);
+        assert_eq!(modes_now(channel, (true, false)), (true, false));
+    }
+
+    /// Only a file that lies directly in the generated folder is taken,
+    /// whatever path stands in front of its name.
+    #[test]
+    fn a_generated_file_is_found_by_its_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = dir.path().join("generated");
+        std::fs::create_dir(&generated).unwrap();
+        std::fs::write(generated.join("1-nut.png"), b"png").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), b"x").unwrap();
+        std::fs::create_dir(generated.join("sub")).unwrap();
+        let found = generated.join("1-nut.png");
+        assert_eq!(generated_source(&generated, "1-nut.png").unwrap(), found);
+        // The path a tool reported, of either kind of separator.
+        for given in ["C:\\app\\generated\\1-nut.png", "/cfg/generated/1-nut.png"] {
+            assert_eq!(generated_source(&generated, given).unwrap(), found);
+        }
+        // Nothing outside the folder, no folder, no missing file.
+        for given in ["../secret.txt", "..", "sub", "gone.png", ""] {
+            assert!(generated_source(&generated, given).is_err(), "{given}");
+        }
+    }
+
     #[test]
     fn the_attached_picture_is_the_newest_or_the_named_one() {
         let named = |name: &str, mime: &str, data: Option<&str>| Attachment {

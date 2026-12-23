@@ -259,6 +259,38 @@ pub async fn comfy_workflows_scan(app: tauri::AppHandle, base: String) -> Result
     Ok(catalog)
 }
 
+/// How long a turn waits for the first check of a server.
+const FIRST_CHECK_WAIT: Duration = Duration::from_secs(25);
+
+/// A server that was never checked is checked now, once per run of the app:
+/// without the check the model has no workflow tool and works the server by
+/// hand, one command after the other. The turn waits a moment for it; a
+/// check that takes longer goes on behind it and serves the next turn.
+pub async fn check_unseen(app: &tauri::AppHandle, base: &str) {
+    static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Ok(base) = check_base(base) else {
+        return;
+    };
+    if load_store(app).contains_key(&base) {
+        return;
+    }
+    let first = TRIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(base.clone());
+    if !first {
+        return;
+    }
+    let app = app.clone();
+    let check = tauri::async_runtime::spawn(async move {
+        if let Err(e) = comfy_workflows_scan(app, base.clone()).await {
+            log::warn!("comfy workflows: first check of {base} failed: {e}");
+        }
+    });
+    let _ = tokio::time::timeout(FIRST_CHECK_WAIT, check).await;
+}
+
 // -- http ---------------------------------------------------------------------
 
 fn client(timeout: Duration) -> Result<reqwest::Client, String> {

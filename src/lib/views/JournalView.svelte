@@ -15,6 +15,7 @@ const KINDS: Record<string, string[]> = {
 		'write_file',
 		'edit_file',
 		'save_attachment',
+		'save_generated',
 		'memory_note',
 		'generate_image',
 		'run_comfy_workflow'

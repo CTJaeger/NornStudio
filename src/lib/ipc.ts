@@ -531,6 +531,12 @@ export function chatInject(channel: string, text: string): Promise<void> {
 	return invoke<void>('chat_inject', { channel, text });
 }
 
+/** Tells the running turn on `channel` the approval modes the user switched
+ *  to: the rest of the turn goes by them. */
+export function chatModes(channel: string, autoApprove: boolean, commandAuto: boolean): Promise<void> {
+	return invoke<void>('chat_modes', { channel, autoApprove, commandAuto });
+}
+
 /** One tool call of the model, as the journal keeps it. */
 export interface JournalEntry {
 	id: string;

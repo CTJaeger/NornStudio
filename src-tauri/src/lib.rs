@@ -99,6 +99,7 @@ pub fn run() {
             commands::clipboard::clipboard_read_image,
             commands::chat::chat_cancel,
             commands::chat::chat_inject,
+            commands::chat::chat_modes,
             commands::chat::chat_tool_decision,
             commands::chat::chat_question_answer,
             commands::chat::chat_status,
