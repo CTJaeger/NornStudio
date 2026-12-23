@@ -506,6 +506,7 @@ export default {
 	'journal.open': 'Open',
 	'journal.decision.safe': 'Harmless',
 	'journal.decision.auto': 'Auto-approve',
+	'journal.decision.new': 'New file',
 	'journal.decision.remembered': 'Standing grant',
 	'journal.decision.user': 'You',
 	'journal.decision.denied': 'Denied',

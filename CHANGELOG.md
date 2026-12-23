@@ -140,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed instead of the whole history. Conversations are no longer
   dropped once there are more than 50; the existing history is taken
   over at the first start.
+- New files no longer ask: a file the model creates in the project is
+  written without a card; overwriting a file still asks. Files that run
+  or configure code (scripts, build and tool configs, dotfiles, `.git`,
+  `.vscode`) ask as before, new or not.
 
 ### Fixed
 

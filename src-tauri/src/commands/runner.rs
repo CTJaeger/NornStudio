@@ -2838,22 +2838,50 @@ async fn write_file_approved(
         ctx.journal.decided("blocked");
         return Err("Norn Studio's own data cannot be changed by a tool call".to_string());
     }
-    let before = std::fs::read(&path).unwrap_or_default();
-    let diff = changes::diff(&before, content.as_bytes())?;
-    await_approval(
-        ActionClass::Write,
-        target,
-        Vec::new(),
-        Some(diff),
-        root,
-        scope,
-        channel,
-        ctx,
-        emit,
-    )
-    .await?;
+    // A new file in the project is part of the work asked for: nothing is
+    // overwritten, so it needs no card. Files that run or configure code
+    // (scripts, build and tool configs, dotfiles, .git, .vscode, …) still
+    // ask, new or not, and so does a folder too broad to be a project.
+    let fresh = new_file_free(&path, root, &target);
+    if fresh {
+        ctx.journal.decided("new");
+        log::debug!("approval skipped for {target} (new file)");
+    } else {
+        let before = std::fs::read(&path).unwrap_or_default();
+        let diff = changes::diff(&before, content.as_bytes())?;
+        await_approval(
+            ActionClass::Write,
+            target.clone(),
+            Vec::new(),
+            Some(diff),
+            root,
+            scope,
+            channel,
+            ctx,
+            emit,
+        )
+        .await?;
+    }
     // Planned again: the file may have changed while the card was open.
-    let (path, content) = file_tools::write_plan(name, arguments, root)?;
+    let (mut path, mut content) = file_tools::write_plan(name, arguments, root)?;
+    if fresh && !is_absent(&path) {
+        // Appeared meanwhile (another turn): now it is an overwrite.
+        let before = std::fs::read(&path).unwrap_or_default();
+        let diff = changes::diff(&before, content.as_bytes())?;
+        await_approval(
+            ActionClass::Write,
+            target,
+            Vec::new(),
+            Some(diff),
+            root,
+            scope,
+            channel,
+            ctx,
+            emit,
+        )
+        .await?;
+        (path, content) = file_tools::write_plan(name, arguments, root)?;
+    }
     let is_new = !path.exists();
     let before = std::fs::read(&path).unwrap_or_default();
     let backup = file_backups::save(
@@ -2871,6 +2899,48 @@ async fn write_file_approved(
         backup,
     });
     Ok((text, change))
+}
+
+/// Nothing at this path, not even a dangling link.
+fn is_absent(path: &std::path::Path) -> bool {
+    path.symlink_metadata().is_err()
+}
+
+/// A write that creates a plain file in a project folder: no card needed.
+fn new_file_free(path: &std::path::Path, root: &std::path::Path, rel: &str) -> bool {
+    is_absent(path) && write_access::can_grant(root, rel)
+}
+
+#[cfg(test)]
+mod new_file_tests {
+    use super::new_file_free;
+
+    #[test]
+    fn only_new_plain_files_of_a_project_skip_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/old.rs"), "x").unwrap();
+        let free = |rel: &str| new_file_free(&root.join(rel), &root, rel);
+        assert!(free("src/new.rs"));
+        assert!(free("docs/neu/readme.md"));
+        // Overwriting asks.
+        assert!(!free("src/old.rs"));
+        // New, but it runs or configures code.
+        for rel in [
+            "package.json",
+            "build.rs",
+            "run.ps1",
+            "start.bat",
+            ".env",
+            ".vscode/tasks.json",
+            ".git/hooks/pre-commit",
+            "vite.config.ts",
+            "src/a.rs:stream",
+        ] {
+            assert!(!free(rel), "{rel}");
+        }
+    }
 }
 
 #[cfg(test)]

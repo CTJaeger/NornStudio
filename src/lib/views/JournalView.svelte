@@ -72,7 +72,7 @@ function outcome(e: JournalEntry): string {
 }
 
 function allowedBy(e: JournalEntry): string {
-	return ['safe', 'auto', 'remembered', 'user'].includes(e.decision)
+	return ['safe', 'auto', 'remembered', 'new', 'user'].includes(e.decision)
 		? t(`journal.decision.${e.decision}` as Parameters<typeof t>[0])
 		: '';
 }
