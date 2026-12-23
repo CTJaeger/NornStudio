@@ -606,6 +606,14 @@ export function fileBackupList(path: string): Promise<FileBackup[]> {
 	return invoke<FileBackup[]>('file_backup_list', { path });
 }
 
+/** Takes files back for a rewind: to the kept version, or away (`backup`
+ *  null: the rewound turns created it). Resolves to the ones that failed. */
+export function fileBackupRewind(
+	items: { path: string; backup: number | null }[]
+): Promise<string[]> {
+	return invoke<string[]>('file_backup_rewind', { items });
+}
+
 export function fileBackupRestore(path: string, atMs: number): Promise<void> {
 	return invoke<void>('file_backup_restore', { path, atMs });
 }

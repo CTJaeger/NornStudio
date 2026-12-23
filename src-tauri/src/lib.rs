@@ -127,6 +127,7 @@ pub fn run() {
             commands::file_backups::file_backup_deleted,
             commands::file_backups::file_backup_undelete,
             commands::file_backups::file_backup_restore,
+            commands::file_backups::file_backup_rewind,
             commands::lifecycle::set_dirty_tabs,
             commands::lifecycle::close_window_confirmed,
             commands::web::open_external_url,

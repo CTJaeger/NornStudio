@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Regenerate the last answer: a button under the last answer drops it and
   sends the message before it again. What the dropped turn changed in
   files stays as it is.
+- A checkpoint can take the files back too: "With files" rewinds the
+  conversation and puts every file the later turns wrote back to its
+  state from before; files they created are removed. The versions this
+  replaces are kept and can be fetched from the explorer.
 
 ### Changed
 
