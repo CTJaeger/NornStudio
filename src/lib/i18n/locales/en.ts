@@ -126,6 +126,7 @@ export default {
 	'mcp.kindHttp': 'Address',
 	'mcp.remove': 'Remove',
 	'mcp.removeConfirm': 'Remove the server {name} and its stored secrets?',
+	'mcp.restart': 'Restart',
 	'mcp.command': 'Command',
 	'mcp.args': 'Arguments (one per line)',
 	'mcp.url': 'Address',

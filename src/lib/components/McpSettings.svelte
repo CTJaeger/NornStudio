@@ -349,6 +349,18 @@ async function forget(row: Row): Promise<void> {
 	row.hasSecrets = false;
 }
 
+async function restart(name: string): Promise<void> {
+	busy = true;
+	try {
+		const list = await invoke<Status[]>('mcp_restart', { name });
+		status = Object.fromEntries(list.map((s) => [s.name, s]));
+	} catch (err) {
+		ui.setStatus(String(err));
+	} finally {
+		busy = false;
+	}
+}
+
 async function check(): Promise<void> {
 	busy = true;
 	try {
@@ -400,6 +412,12 @@ async function check(): Promise<void> {
 					}}
 					label={row.name.trim() || t('mcp.name')}
 				/>
+				<button
+					type="button"
+					class="remove"
+					disabled={busy || !row.enabled || !status[row.name]}
+					onclick={() => restart(row.name.trim())}>{t('mcp.restart')}</button
+				>
 				<button type="button" class="remove" onclick={() => remove(i)}>{t('mcp.remove')}</button>
 			</div>
 			{#if row.name.trim() && !validServerName(row.name.trim())}
@@ -537,6 +555,8 @@ async function check(): Promise<void> {
 	}
 	.state {
 		margin: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 		font-size: 12px;
 		color: var(--fg-muted);
 	}

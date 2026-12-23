@@ -4,7 +4,7 @@
 //! `mcp:<server>`. Every call asks the user first (runner.rs), "always"
 //! holds for one tool in one conversation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -273,9 +273,37 @@ struct RemoteTool {
     schema: Value,
 }
 
+/// The last lines a server wrote to stderr, redacted: why it did not start.
+type Said = Arc<Mutex<VecDeque<String>>>;
+const SAID_LINES: usize = 12;
+const SAID_LINE_CHARS: usize = 300;
+
+fn keep_said(said: &Said, line: &str) {
+    let line = line.trim_end();
+    if line.is_empty() {
+        return;
+    }
+    if let Ok(mut lines) = said.lock() {
+        if lines.len() == SAID_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line.chars().take(SAID_LINE_CHARS).collect());
+    }
+}
+
+/// The start error with what the server itself said, when it said anything.
+fn with_said(error: String, said: &[String]) -> String {
+    if said.is_empty() {
+        error
+    } else {
+        format!("{error}\n{}", said.join("\n"))
+    }
+}
+
 enum Link {
     Stdio {
         child: Mutex<Option<Box<tokio::process::Child>>>,
+        said: Said,
         stdin: Arc<tokio::sync::Mutex<tokio::process::ChildStdin>>,
         pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
         /// Set when the server's output ended: the process is gone.
@@ -550,17 +578,22 @@ impl Server {
             server.notify("notifications/initialized").await?;
             server.list_tools().await
         };
-        match tokio::time::timeout(START_TIMEOUT, ready).await {
-            Ok(Ok(())) => Ok(server),
-            Ok(Err(e)) => {
-                server.end();
-                Err(e)
-            }
-            Err(_) => {
-                server.end();
-                Err("the server did not answer in time".into())
-            }
-        }
+        let error = match tokio::time::timeout(START_TIMEOUT, ready).await {
+            Ok(Ok(())) => return Ok(server),
+            Ok(Err(e)) => e,
+            Err(_) => "the server did not answer in time".to_string(),
+        };
+        // A server that just died may still have its last words in the pipe.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let said: Vec<String> = match &server.link {
+            Link::Stdio { said, .. } => said
+                .lock()
+                .map(|lines| lines.iter().cloned().collect())
+                .unwrap_or_default(),
+            Link::Http { .. } => Vec::new(),
+        };
+        server.end();
+        Err(with_said(error, &said))
     }
 
     fn spawn(config: &ServerConfig, env: Vec<(String, String)>) -> Result<Link, String> {
@@ -593,12 +626,15 @@ impl Server {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Arc::default();
         let name = config.name.clone();
         let stderr_name = name.clone();
+        let said = Said::default();
+        let heard = Arc::clone(&said);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 // Redacted before the cut, like the journal: a server that
                 // echoes its headers must not write the token into the log.
                 let safe = crate::commands::journal::redact(&line);
+                keep_said(&heard, &safe);
                 log::debug!(
                     "mcp {stderr_name}: {}",
                     safe.chars().take(500).collect::<String>()
@@ -662,6 +698,7 @@ impl Server {
         });
         Ok(Link::Stdio {
             child: Mutex::new(Some(Box::new(child))),
+            said,
             stdin,
             pending,
             dead,
@@ -1195,6 +1232,22 @@ pub async fn mcp_status(app: AppHandle) -> Vec<ServerStatus> {
         .collect()
 }
 
+/// Ends one server and starts it again: after a crash, or when its keys or
+/// its own setup changed outside the config.
+#[tauri::command]
+pub async fn mcp_restart(app: AppHandle, name: String) -> Vec<ServerStatus> {
+    {
+        let _starting = STARTING.lock().await;
+        if let Some(old) = SERVERS.lock().ok().and_then(|mut m| m.remove(&name)) {
+            old.end();
+        }
+        if let Ok(mut e) = ERRORS.lock() {
+            e.remove(&name);
+        }
+    }
+    mcp_status(app).await
+}
+
 /// Ends every server: when the window closes.
 pub fn shutdown() {
     let all: Vec<Arc<Server>> = SERVERS
@@ -1209,6 +1262,30 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_error_carries_the_last_words_of_the_server() {
+        let said = Said::default();
+        keep_said(&said, "   ");
+        for n in 0..SAID_LINES + 3 {
+            keep_said(&said, &format!("line {n}\r"));
+        }
+        keep_said(&said, &"x".repeat(SAID_LINE_CHARS * 2));
+        let lines: Vec<String> = said.lock().unwrap().iter().cloned().collect();
+        assert_eq!(lines.len(), SAID_LINES);
+        assert_eq!(lines[0], "line 4");
+        assert_eq!(lines[SAID_LINES - 1].chars().count(), SAID_LINE_CHARS);
+
+        let two = ["npm ERR! 404".to_string(), "not found".to_string()];
+        assert_eq!(
+            with_said("the server stopped".into(), &two),
+            "the server stopped\nnpm ERR! 404\nnot found"
+        );
+        assert_eq!(
+            with_said("no command given".into(), &[]),
+            "no command given"
+        );
+    }
 
     #[test]
     fn names_fit_providers() {

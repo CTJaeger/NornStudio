@@ -56,6 +56,7 @@ pub fn run() {
             commands::mcp::mcp_config,
             commands::mcp::mcp_config_save,
             commands::mcp::mcp_status,
+            commands::mcp::mcp_restart,
             commands::mcp::mcp_rename_secrets,
             commands::preview::preview_open,
             commands::preview::preview_nav,
