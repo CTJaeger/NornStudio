@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Files keep their line endings, byte order mark and encoding when the
+  assistant rewrites them; the editor opens and saves Windows-1252 and
+  UTF-16 files.
+- Fewer project files are mistaken for working files; no `.gitignore` is
+  created in folders without a repository.
+- Fewer failed edits: the assistant is shown the exact lines when its
+  text differs only in whitespace.
+- PowerShell code blocks can be run on Linux/macOS; comment lines in cmd
+  blocks are skipped.
+- scp/sftp no longer wait for a password prompt; hosts from included ssh
+  config files are known; the explorer sorts numbered files in order.
+
+### Fixed
+
+- Windows: programs left running in the terminal now end with the app,
+  also after a crash; programs a finished command started keep running.
+- Linux/macOS: stopping a turn now also ends the programs its command had
+  started.
+- Reading a very large or binary file no longer stalls the app; the
+  assistant is told to search it instead.
+- Files in Windows-1252 or UTF-16 (older VB/C# sources, .ini, .bat) are
+  read correctly and keep their encoding when the assistant changes them.
+- A file the assistant names by its full path is treated like the same
+  file named from the project folder (folder grant applies).
+- Linux/macOS: files the assistant creates are no longer readable by the
+  owner only; restored files keep their permissions.
+- The assistant is told when a folder listing is incomplete.
+- Saving a file no longer waits for an unrelated slow file operation.
+- Renaming `readme.md` to `README.md` in the explorer works.
+- No more stray `[32m` fragments in the terminal output of coloured
+  builds.
+- A command that cannot be started now shows why in the terminal.
+- Closing a running command in the terminal removes it for good.
+- "Deleted files" only lists files a command of the assistant deleted.
+- Grants and rewind points given at the same moment are no longer lost.
+- The command check reads `cmd` lines the way cmd does.
+- The command check looks behind more introducing words.
+- The key folders are protected more reliably.
+- A repository's history is protected against deletes by wildcard.
+- Project commands are checked more strictly for paths outside the
+  project.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

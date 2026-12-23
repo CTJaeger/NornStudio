@@ -26,7 +26,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 /// Hard cap for a single file read/write (5 MiB). Larger files are rejected
 /// instead of loaded, keeping webview memory bounded.
@@ -44,27 +44,32 @@ static IN_FLIGHT_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Releases the reserved paths from the in-flight set on every exit path
 /// (including a `?`-early return), the only reliable release point. Rename
 /// reserves source and target together, so the set holds several paths.
-pub(crate) struct InFlightGuard<'a> {
-    set: MutexGuard<'a, Vec<PathBuf>>,
+///
+/// The guard holds the paths, not the lock: the lock is taken only to enter
+/// and to remove them. Held for the whole operation it made every save wait
+/// for every other one — a slow network drive or the delete of a large folder
+/// stopped all saving — and no path could ever be found "in flight".
+pub(crate) struct InFlightGuard {
     paths: Vec<PathBuf>,
 }
 
-impl Drop for InFlightGuard<'_> {
+/// The set is sound after a panic elsewhere (a path is entered or removed in
+/// one step), so a poisoned lock must not end all file operations until the
+/// restart.
+fn in_flight() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    IN_FLIGHT_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        for path in &self.paths {
-            if let Some(pos) = self.set.iter().position(|p| p == path) {
-                self.set.remove(pos);
-            }
-        }
+        in_flight().retain(|p| !self.paths.contains(p));
     }
 }
 
 /// Reserves paths for one operation; a path already in flight (a save or
 /// another op) is refused instead of interleaved.
-pub(crate) fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard<'static>, String> {
-    let mut set = IN_FLIGHT_WRITES
-        .lock()
-        .map_err(|_| "save guard lock poisoned".to_string())?;
+pub(crate) fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard, String> {
+    let mut set = in_flight();
     for path in &paths {
         if set.contains(path) {
             return Err(format!(
@@ -73,10 +78,8 @@ pub(crate) fn reserve_in_flight(paths: Vec<PathBuf>) -> Result<InFlightGuard<'st
             ));
         }
     }
-    for path in &paths {
-        set.push(path.clone());
-    }
-    Ok(InFlightGuard { set, paths })
+    set.extend(paths.iter().cloned());
+    Ok(InFlightGuard { paths })
 }
 
 /// One entry of a directory listing.
@@ -183,9 +186,42 @@ fn list_dir_blocking(path: String) -> Result<DirListing, String> {
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
-            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| a.name.cmp(&b.name))
     });
     Ok(DirListing { entries, truncated })
+}
+
+/// Names in the order a reader expects: case ignored, and a run of digits
+/// counted as the number it is, so `file2` stands before `file10`.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    // The digits from `from` on, without leading zeros.
+    let number = |s: &[char], from: usize| {
+        let len = s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let zeros = s[from..from + len]
+            .iter()
+            .take_while(|c| **c == '0')
+            .count();
+        (s[from + zeros..from + len].to_vec(), from + len)
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let ((x, after_x), (y, after_y)) = (number(&a, i), number(&b, j));
+            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+            if order.is_ne() {
+                return order;
+            }
+            (i, j) = (after_x, after_y);
+        } else if a[i] != b[j] {
+            return a[i].cmp(&b[j]);
+        } else {
+            (i, j) = (i + 1, j + 1);
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
 }
 
 #[tauri::command]
@@ -232,8 +268,10 @@ fn read_text_file_blocking(path: String) -> Result<FileRead, String> {
             file.display()
         ));
     }
-    let content = String::from_utf8(buf)
-        .map_err(|_| format!("not valid UTF-8 (binary?): {}", file.display()))?;
+    // UTF-8, UTF-16 with its mark, or Windows-1252 (older Windows sources):
+    // read without loss, and saved back the same way.
+    let (content, _) = crate::commands::file_tools::decode_text(&buf)
+        .ok_or_else(|| format!("not a text file (binary?): {}", file.display()))?;
     Ok(FileRead {
         content,
         mtime_ms: mtime_ms(&meta),
@@ -242,8 +280,8 @@ fn read_text_file_blocking(path: String) -> Result<FileRead, String> {
 
 /// Reads a text file, capped at [`MAX_FILE_BYTES`].
 ///
-/// Fails on: invalid path, non-file target, oversized file, or invalid UTF-8
-/// (binary files are not offered to the editor in v0). The read itself is
+/// Fails on: invalid path, non-file target, oversized file, or a file that is
+/// no text (binary files are not offered to the editor in v0). The read itself is
 /// bounded with `take`, so a file growing during the read cannot exceed the
 /// cap.
 #[tauri::command]
@@ -305,7 +343,7 @@ pub async fn read_image_file(path: String) -> Result<tauri::ipc::Response, Strin
 /// the target — so a crash mid-write cannot truncate the original, and
 /// saving `foo.aitmp`-named files cannot collide.
 /// The caller owns path validation and any size cap.
-fn write_file_atomic(file: &Path, content: &str) -> Result<(), String> {
+fn write_file_atomic(file: &Path, content: &[u8]) -> Result<(), String> {
     let dir = file
         .parent()
         .ok_or_else(|| format!("path has no parent directory: {}", file.display()))?;
@@ -316,7 +354,7 @@ fn write_file_atomic(file: &Path, content: &str) -> Result<(), String> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|e| format!("cannot create temp file in {}: {e}", dir.display()))?;
     use std::io::Write;
-    tmp.write_all(content.as_bytes())
+    tmp.write_all(content)
         .and_then(|_| tmp.flush())
         .map_err(|e| format!("cannot write temp file: {e}"))?;
     if let Some(perms) = original_mode {
@@ -356,7 +394,16 @@ fn write_text_file_blocking(
             ));
         }
     }
-    write_file_atomic(&file, &content)?;
+    // Stored the way it was: a save turns no Windows-1252 or UTF-16 file into
+    // UTF-8 and drops no byte order mark. The editor only holds the text.
+    let form = fs::read(&file)
+        .ok()
+        .and_then(|bytes| crate::commands::file_tools::decode_text(&bytes))
+        .map_or(crate::commands::file_tools::TextForm::PLAIN, |(_, form)| {
+            form
+        });
+    let bytes = crate::commands::file_tools::encode_text(&content, form)?;
+    write_file_atomic(&file, &bytes)?;
     let after = fs::metadata(&file).map_err(|e| format!("cannot stat {}: {e}", file.display()))?;
     Ok(mtime_ms(&after))
 }
@@ -446,10 +493,37 @@ fn create_file_blocking(path: String) -> Result<(), String> {
         .map_err(|e| format!("cannot create file {}: {e}", file.display()))
 }
 
+/// The target of a rename that only changes the name's case (`readme.md` to
+/// `README.md`), where the file system does not tell the two apart: there
+/// the new name "already exists" — as the file itself. None for every other
+/// rename, and where another file really bears the new name.
+fn case_only_target(source: &Path, to: &str) -> Option<PathBuf> {
+    let to = Path::new(to);
+    if !to.is_absolute() {
+        return None;
+    }
+    let (name, old) = (to.file_name()?, source.file_name()?);
+    let parent = to.parent()?.canonicalize().ok()?;
+    let same_but_case = name != old
+        && name.to_string_lossy().to_lowercase() == old.to_string_lossy().to_lowercase();
+    if source.parent()? != parent || !same_but_case {
+        return None;
+    }
+    // Listed under exactly the new name: another file.
+    let taken = fs::read_dir(&parent)
+        .ok()?
+        .flatten()
+        .any(|entry| entry.file_name() == name);
+    (!taken).then(|| parent.join(name))
+}
+
 /// Moves one entry; a directory may not be moved into its own subtree.
 fn rename_entry_blocking(from: String, to: String) -> Result<(), String> {
     let source = validate_existing_raw(&from)?;
-    let target = validate_new_path(&to)?;
+    let target = match case_only_target(&source, &to) {
+        Some(target) => target,
+        None => validate_new_path(&to)?,
+    };
     if source.is_dir() && target.starts_with(&source) {
         return Err(format!(
             "cannot move {} into its own subtree: {}",
@@ -595,6 +669,93 @@ mod tests {
         .unwrap();
         assert!(new_mtime > 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_sort_by_their_numbers() {
+        let mut names = ["file10", "File2", "file1", "a", "file02b", "file2a", "B"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            ["a", "B", "file1", "File2", "file2a", "file02b", "file10"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["part10.txt", "part9.txt", "sub10", "sub2"] {
+            if name.starts_with("sub") {
+                fs::create_dir(dir.path().join(name)).unwrap();
+            } else {
+                fs::write(dir.path().join(name), "x").unwrap();
+            }
+        }
+        let list = list_dir_blocking(dir.path().to_string_lossy().into_owned()).unwrap();
+        let listed: Vec<&str> = list.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(listed, ["sub2", "sub10", "part9.txt", "part10.txt"]);
+    }
+
+    #[test]
+    fn one_path_is_held_by_one_operation_and_others_do_not_wait() {
+        let a = PathBuf::from("/norn-test/in-flight/a");
+        let b = PathBuf::from("/norn-test/in-flight/b");
+        let held = reserve_in_flight(vec![a.clone()]).unwrap();
+        // Another path goes on while the first is held; the same one is refused.
+        let other = reserve_in_flight(vec![b.clone()]).unwrap();
+        assert!(reserve_in_flight(vec![a.clone()]).is_err());
+        assert!(reserve_in_flight(vec![b.clone(), a.clone()]).is_err());
+        drop(held);
+        drop(other);
+        drop(reserve_in_flight(vec![a, b]).unwrap());
+    }
+
+    #[test]
+    fn a_rename_may_change_only_the_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+        fs::write(dir.path().join("readme.md"), "x").unwrap();
+        rename_entry_blocking(p("readme.md"), p("README.md")).unwrap();
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["README.md"]);
+        // Another file of that name still stands in the way.
+        fs::write(dir.path().join("other.md"), "y").unwrap();
+        assert!(rename_entry_blocking(p("README.md"), p("other.md")).is_err());
+    }
+
+    #[test]
+    fn a_file_is_saved_in_the_character_set_it_came_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = |name: &str, bytes: &[u8], change: fn(String) -> String| {
+            let file = dir.path().join(name);
+            fs::write(&file, bytes).unwrap();
+            let path = file.to_string_lossy().into_owned();
+            let read = read_text_file_blocking(path.clone()).unwrap();
+            write_text_file_blocking(path, change(read.content.clone()), None).unwrap();
+            (read.content, fs::read(&file).unwrap())
+        };
+        // Windows-1252: "für" with 0xFC.
+        let (text, bytes) = save("old.vb", b"' f\xfcr\r\n", |t| t.replace("für", "für ß"));
+        assert_eq!(text, "' für\r\n");
+        assert_eq!(bytes, b"' f\xfcr \xdf\r\n");
+        // UTF-8 with a byte order mark: the editor sees none, the file keeps it.
+        let (text, bytes) = save("bom.txt", b"\xef\xbb\xbfa\n", |t| t + "b\n");
+        assert_eq!(text, "a\n");
+        assert_eq!(bytes, b"\xef\xbb\xbfa\nb\n");
+        // UTF-16.
+        let (text, bytes) = save("wide.txt", b"\xff\xfea\x00", |t| t + "b");
+        assert_eq!(text, "a");
+        assert_eq!(bytes, b"\xff\xfea\x00b\x00");
+        // Plain UTF-8 stays plain; binary data is still refused.
+        let (_, bytes) = save("plain.txt", "ü\n".as_bytes(), |t| t);
+        assert_eq!(bytes, "ü\n".as_bytes());
+        fs::write(dir.path().join("bin.dat"), b"\x00\xff\x01").unwrap();
+        let bin = dir.path().join("bin.dat").to_string_lossy().into_owned();
+        assert!(read_text_file_blocking(bin).is_err());
+        // A character the file's set does not have is not swapped for another.
+        let old = dir.path().join("old.vb").to_string_lossy().into_owned();
+        let err = write_text_file_blocking(old, "→".to_string(), None).unwrap_err();
+        assert!(err.contains("Windows-1252"), "{err}");
     }
 
     #[cfg(windows)]

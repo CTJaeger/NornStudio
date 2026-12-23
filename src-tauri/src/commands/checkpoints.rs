@@ -94,6 +94,29 @@ fn write_doc_atomic(dir: &Path, id: &str, doc: &CheckpointDoc) -> Result<(), Str
     Ok(())
 }
 
+/// One change of a document at a time: the automatic snapshot before a
+/// compaction and a manual "Snapshot now" would each load the old document,
+/// and the later write would drop the other's snapshot.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Loads the document, lets `change` alter it and writes it back when
+/// `change` says it did. A document that cannot be read is kept beside the
+/// new one instead of being replaced without a trace.
+fn change_doc(
+    dir: &Path,
+    id: &str,
+    change: impl FnOnce(&mut CheckpointDoc) -> bool,
+) -> Result<CheckpointDoc, String> {
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = doc_path(dir, id);
+    crate::commands::write_access::keep_if_unreadable::<CheckpointDoc>(&path);
+    let mut doc = load_doc(&path);
+    if change(&mut doc) {
+        write_doc_atomic(dir, id, &doc)?;
+    }
+    Ok(doc)
+}
+
 fn info_of(cp: &Checkpoint) -> CheckpointInfo {
     CheckpointInfo {
         id: cp.id.clone(),
@@ -145,24 +168,25 @@ pub async fn checkpoint_create(
             ));
         }
         let dir = checkpoints_dir(&app)?;
-        let mut doc = load_doc(&doc_path(&dir, &id_arg));
         let at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        doc.snapshots.push(Checkpoint {
-            id: cp_id,
-            at_ms,
-            auto,
-            messages,
-        });
-        // Bounded: evict oldest first so one conversation cannot grow the
-        // config dir without limit.
-        if doc.snapshots.len() > MAX_SNAPSHOTS {
-            let drop = doc.snapshots.len() - MAX_SNAPSHOTS;
-            doc.snapshots.drain(..drop);
-        }
-        write_doc_atomic(&dir, &id_arg, &doc)?;
+        let doc = change_doc(&dir, &id_arg, |doc| {
+            doc.snapshots.push(Checkpoint {
+                id: cp_id,
+                at_ms,
+                auto,
+                messages,
+            });
+            // Bounded: evict oldest first so one conversation cannot grow the
+            // config dir without limit.
+            if doc.snapshots.len() > MAX_SNAPSHOTS {
+                let drop = doc.snapshots.len() - MAX_SNAPSHOTS;
+                doc.snapshots.drain(..drop);
+            }
+            true
+        })?;
         let cp = doc.snapshots.last().expect("just pushed");
         Ok(info_of(cp))
     })
@@ -182,13 +206,12 @@ pub async fn checkpoint_delete(
         validate_entity_id(&id_arg)?;
         validate_entity_id(&cp_id)?;
         let dir = checkpoints_dir(&app)?;
-        let mut doc = load_doc(&doc_path(&dir, &id_arg));
-        let before = doc.snapshots.len();
-        doc.snapshots.retain(|s| s.id != cp_id);
-        if doc.snapshots.len() == before {
-            return Ok(());
-        }
-        write_doc_atomic(&dir, &id_arg, &doc)
+        change_doc(&dir, &id_arg, |doc| {
+            let before = doc.snapshots.len();
+            doc.snapshots.retain(|s| s.id != cp_id);
+            doc.snapshots.len() != before
+        })
+        .map(|_| ())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -256,6 +279,41 @@ mod tests {
             loaded.snapshots.last().unwrap().id,
             format!("cp-{}", MAX_SNAPSHOTS + 2)
         );
+    }
+
+    #[test]
+    fn snapshots_taken_at_the_same_moment_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |i: usize| {
+            change_doc(dir.path(), "conv", |doc| {
+                doc.snapshots.push(Checkpoint {
+                    id: format!("cp-{i}"),
+                    at_ms: i as u64,
+                    auto: false,
+                    messages: serde_json::json!([]),
+                });
+                true
+            })
+            .unwrap();
+        };
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                scope.spawn(move || add(i));
+            }
+        });
+        assert_eq!(load_doc(&doc_path(dir.path(), "conv")).snapshots.len(), 8);
+        // Nothing changed: nothing written.
+        let doc = change_doc(dir.path(), "other", |_| false).unwrap();
+        assert!(doc.snapshots.is_empty() && !doc_path(dir.path(), "other").exists());
+    }
+
+    #[test]
+    fn a_damaged_doc_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(doc_path(dir.path(), "conv"), "{ not json").unwrap();
+        change_doc(dir.path(), "conv", |_| true).unwrap();
+        let bad = dir.path().join("conv.json.bad");
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "{ not json");
     }
 
     #[test]

@@ -40,9 +40,13 @@ struct Entry {
     out: String,
     /// A `\r` without `\n`: the next text overwrites the line.
     cr: bool,
-    /// Half a character at the end of the last chunk.
+    /// Half a character or half an escape code at the end of the last chunk.
     pending: Vec<u8>,
     stop: Option<oneshot::Sender<()>>,
+    ended_ms: Option<u64>,
+    /// The user closed it while it still ran: it is hidden, and gone once it
+    /// has ended.
+    closing: bool,
 }
 
 static ENTRIES: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -115,10 +119,20 @@ pub fn open(title: String, cwd: String) -> (Handle, oneshot::Receiver<()>) {
             cr: false,
             pending: Vec::new(),
             stop: Some(tx),
+            ended_ms: None,
+            closing: false,
         });
     }
     changed();
     (Handle { id, done: false }, rx)
+}
+
+/// A command that could not be started at all: listed as ended, with the
+/// reason as its output.
+pub fn failed(title: String, cwd: String, reason: &str) {
+    let (handle, _stop) = open(title, cwd);
+    push(handle.id(), reason.as_bytes());
+    handle.finish(Status::Exited, None);
 }
 
 impl Handle {
@@ -166,6 +180,9 @@ pub fn push(id: u64, bytes: &[u8]) {
             Err(e) if e.error_len().is_none() => e.valid_up_to(),
             Err(_) => all.len(),
         };
+        // The same for half an escape code: its start alone is no code to
+        // `clean`, and its end would stand in the output as text.
+        let cut = cut - held_escape(&all[..cut]);
         entry.pending = all.split_off(cut);
         let text = clean(&crate::commands::exec::decode(&all));
         let mut reset = false;
@@ -193,7 +210,7 @@ pub fn push(id: u64, bytes: &[u8]) {
             let at = entry.out.ceil_char_boundary(at);
             entry.out.drain(..at);
         }
-        if !added.is_empty() || reset {
+        if (!added.is_empty() || reset) && !entry.closing {
             emitted = Some((added, reset));
         }
     }
@@ -210,15 +227,47 @@ pub fn push(id: u64, bytes: &[u8]) {
 }
 
 pub fn finish(id: u64, status: Status, code: Option<i32>) {
-    if let Ok(mut entries) = ENTRIES.lock()
-        && let Some(entry) = entries.iter_mut().find(|e| e.info.id == id)
-        && entry.info.status == Status::Running
-    {
-        entry.info.status = status;
-        entry.info.code = code;
-        entry.stop = None;
+    if let Ok(mut entries) = ENTRIES.lock() {
+        if let Some(entry) = entries.iter_mut().find(|e| e.info.id == id)
+            && entry.info.status == Status::Running
+        {
+            entry.info.status = status;
+            entry.info.code = code;
+            entry.stop = None;
+            entry.ended_ms = Some(now_ms());
+        }
+        drop_closed(&mut entries);
     }
     changed();
+}
+
+/// Takes what the user closed off the list, once it has ended.
+fn drop_closed(entries: &mut Vec<Entry>) {
+    entries.retain(|e| !e.closing || e.info.status == Status::Running);
+}
+
+/// How many bytes at the end are the start of an escape code whose rest has
+/// not come yet.
+fn held_escape(bytes: &[u8]) -> usize {
+    /// A code longer than this is none: the text is shown as it is.
+    const MAX_HELD: usize = 256;
+    let Some(at) = bytes.iter().rposition(|&b| b == 0x1b) else {
+        return 0;
+    };
+    let tail = &bytes[at..];
+    let open = match tail.get(1) {
+        None => true,
+        // Parameters so far, the letter that ends the code still to come.
+        Some(b'[') => tail[2..].iter().all(|b| (0x20..=0x3f).contains(b)),
+        // Runs to a bell or to `ESC \`, whose ESC would be the last one.
+        Some(b']') => !tail[2..].contains(&0x07),
+        Some(_) => false,
+    };
+    if open && tail.len() <= MAX_HELD {
+        tail.len()
+    } else {
+        0
+    }
 }
 
 /// Colour codes and cursor moves mean nothing in the panel.
@@ -237,7 +286,13 @@ fn clean(text: &str) -> String {
 pub fn list() -> Vec<Info> {
     ENTRIES
         .lock()
-        .map(|entries| entries.iter().map(|e| e.info.clone()).collect())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|e| !e.closing)
+                .map(|e| e.info.clone())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -261,11 +316,16 @@ pub fn read_for_model(id: u64) -> Result<String, String> {
         .iter()
         .find(|e| e.info.id == id)
         .ok_or_else(|| format!("there is no command {id} in the terminal"))?;
+    let ran = entry
+        .ended_ms
+        .unwrap_or_else(now_ms)
+        .saturating_sub(entry.info.started_ms)
+        / 1000;
     let state = match (entry.info.status, entry.info.code) {
-        (Status::Running, _) => "still running".to_string(),
-        (Status::Exited, Some(code)) => format!("ended with exit code {code}"),
-        (Status::Exited, None) => "ended".to_string(),
-        (Status::Stopped, _) => "was stopped".to_string(),
+        (Status::Running, _) => format!("still running after {ran}s"),
+        (Status::Exited, Some(code)) => format!("ended with exit code {code} after {ran}s"),
+        (Status::Exited, None) => format!("ended after {ran}s"),
+        (Status::Stopped, _) => format!("was stopped after {ran}s"),
     };
     let out = &entry.out;
     let tail = if out.len() > MAX_TOOL_CHARS {
@@ -304,12 +364,18 @@ pub fn terminal_stop(id: u64) {
     stop(id);
 }
 
-/// Takes a finished command off the list; a running one is stopped first.
+/// Takes a command off the list; a running one is stopped first. That one
+/// is still running when this returns: it is hidden at once and leaves the
+/// list when it has ended, instead of coming back as "stopped" with the
+/// output the panel has already thrown away.
 #[tauri::command]
 pub fn terminal_close(id: u64) {
     stop(id);
     if let Ok(mut entries) = ENTRIES.lock() {
-        entries.retain(|e| e.info.id != id || e.info.status == Status::Running);
+        if let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) {
+            entry.closing = true;
+        }
+        drop_closed(&mut entries);
     }
     changed();
 }
@@ -333,6 +399,54 @@ mod tests {
         handle.finish(Status::Exited, Some(0));
         assert!(read_for_model(id).unwrap().contains("exit code 0"));
         assert!(!stop(id));
+    }
+
+    #[test]
+    fn a_colour_code_cut_in_two_leaves_no_rest() {
+        let (handle, _stop) = open("t".into(), ".".into());
+        handle.push(b"a\x1b[3");
+        handle.push(b"2mb\x1b");
+        handle.push(b"[0m\x1b]0;title");
+        handle.push(b"\x07c\n");
+        assert_eq!(output(handle.id()), "abc\n");
+        // No code after all: nothing is held back for good.
+        handle.push(b"1 \x1b[");
+        handle.push(b"\n2 x\n");
+        assert!(output(handle.id()).ends_with("2 x\n"));
+        assert_eq!(held_escape(b"plain"), 0);
+        assert_eq!(held_escape(b"x\x1b[32mdone"), 0);
+    }
+
+    #[test]
+    fn a_closed_command_leaves_the_list_also_while_it_runs() {
+        let (handle, mut rx) = open("t".into(), ".".into());
+        let id = handle.id();
+        terminal_close(id);
+        // Stopped, hidden at once, and still there for its own end.
+        assert!(rx.try_recv().is_ok());
+        assert!(!list().iter().any(|i| i.id == id));
+        assert!(read_for_model(id).is_ok());
+        handle.finish(Status::Stopped, None);
+        assert!(read_for_model(id).is_err());
+        // A finished one goes at once.
+        let (handle, _stop) = open("t".into(), ".".into());
+        let id = handle.id();
+        handle.finish(Status::Exited, Some(0));
+        terminal_close(id);
+        assert!(read_for_model(id).is_err());
+    }
+
+    #[test]
+    fn a_command_that_never_started_shows_why() {
+        failed("nope".into(), ".".into(), "could not start `nope`");
+        let info = list()
+            .into_iter()
+            .rev()
+            .find(|i| i.title == "nope")
+            .unwrap();
+        assert_eq!(info.status, Status::Exited);
+        assert_eq!(output(info.id), "could not start `nope`");
+        assert!(read_for_model(info.id).unwrap().contains("ended after"));
     }
 
     #[test]

@@ -12,6 +12,10 @@ use crate::commands::fs::validate_path;
 const KEEP: usize = 30;
 /// Holds the path of the file the versions next to it belong to.
 const ORIGIN: &str = "path.txt";
+/// Marks a kept file as one a command was about to delete. Only those are
+/// offered as "deleted": a file that is missing for another reason (another
+/// branch checked out, renamed or removed by the user) is no loss to undo.
+const DELETED: &str = "deleted";
 /// Deleted files offered at once.
 const MAX_DELETED: usize = 20;
 
@@ -76,6 +80,8 @@ pub fn save(base: &Path, file: &Path, next: &[u8]) -> Result<Option<u64>, String
     }
     let fail = |e: std::io::Error| format!("cannot back up {}: {e}", file.display());
     let source = file.canonicalize().map_err(fail)?;
+    // Written again: whatever deleted it once, it is not gone.
+    let _ = std::fs::remove_file(dir_for(base, &source).join(DELETED));
     let size = std::fs::metadata(&source).map_err(fail)?.len();
     if size == next.len() as u64 && std::fs::read(&source).map_err(fail)? == next {
         return Ok(None);
@@ -85,10 +91,10 @@ pub fn save(base: &Path, file: &Path, next: &[u8]) -> Result<Option<u64>, String
 
 /// Keeps a copy of a file that is about to be deleted.
 pub fn keep(base: &Path, file: &Path) -> Result<(), String> {
-    let source = file
-        .canonicalize()
-        .map_err(|e| format!("cannot back up {}: {e}", file.display()))?;
-    store(base, &source).map(|_| ())
+    let fail = |e: std::io::Error| format!("cannot back up {}: {e}", file.display());
+    let source = file.canonicalize().map_err(fail)?;
+    store(base, &source)?;
+    std::fs::write(dir_for(base, &source).join(DELETED), b"").map_err(fail)
 }
 
 fn store(base: &Path, source: &Path) -> Result<u64, String> {
@@ -125,8 +131,8 @@ fn restore(base: &Path, file: &Path, at_ms: u64) -> Result<(), String> {
     let bytes = stored(base, file, at_ms)?;
     save(base, file, &bytes)?;
     let fail = |e: std::io::Error| format!("cannot restore {}: {e}", file.display());
-    let parent = file.parent().ok_or("the path has no parent directory")?;
-    let temp = tempfile::NamedTempFile::new_in(parent).map_err(fail)?;
+    // With the rights of the file it replaces: a script stays executable.
+    let temp = crate::commands::file_tools::temp_beside(file).map_err(fail)?;
     std::fs::write(temp.path(), &bytes).map_err(fail)?;
     temp.persist(file).map_err(|e| fail(e.error))?;
     Ok(())
@@ -139,6 +145,9 @@ fn deleted_in(base: &Path, folder: &Path) -> Vec<DeletedFile> {
         .flatten()
         .filter_map(|e| {
             let dir = e.ok()?.path();
+            if !dir.join(DELETED).exists() {
+                return None;
+            }
             let file = PathBuf::from(std::fs::read_to_string(dir.join(ORIGIN)).ok()?);
             let path = file.strip_prefix(folder).ok()?.display().to_string();
             if file.exists() {
@@ -169,9 +178,10 @@ fn undelete(base: &Path, id: &str) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("cannot restore {}: {e}", file.display());
     let parent = file.parent().ok_or("the path has no parent directory")?;
     std::fs::create_dir_all(parent).map_err(fail)?;
-    let temp = tempfile::NamedTempFile::new_in(parent).map_err(fail)?;
+    let temp = crate::commands::file_tools::temp_beside(&file).map_err(fail)?;
     std::fs::write(temp.path(), &bytes).map_err(fail)?;
     temp.persist_noclobber(&file).map_err(|e| fail(e.error))?;
+    let _ = std::fs::remove_file(dir.join(DELETED));
     Ok(())
 }
 
@@ -271,6 +281,30 @@ mod tests {
         // Back already: never written over.
         assert!(undelete(&base, &list[0].id).is_err());
         assert!(undelete(&base, "../x").is_err());
+        // Brought back and removed by other means: no loss of a command.
+        std::fs::remove_file(&file).unwrap();
+        assert!(deleted_in(&base, &root).is_empty());
+    }
+
+    #[test]
+    fn a_file_missing_for_another_reason_is_not_offered_as_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("cfg");
+        let root = dir.path().join("ws");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("a.txt");
+        // Overwritten by a write, then gone (another branch, a rename).
+        std::fs::write(&file, "one").unwrap();
+        save(&base, &file, b"two").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(deleted_in(&base, &root).is_empty());
+        // Deleted by a command, written anew, then gone again.
+        std::fs::write(&file, "one").unwrap();
+        keep(&base, &file).unwrap();
+        save(&base, &file, b"two").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(deleted_in(&base, &root).is_empty());
     }
 
     #[test]

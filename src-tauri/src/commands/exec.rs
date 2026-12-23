@@ -43,8 +43,9 @@ const MAX_ARG_CHARS: usize = 8 * 1024;
 /// Env vars passed to the child: only what a normal tool (curl, git, cargo)
 /// needs. Everything else — provider keys, tokens, anything the parent holds —
 /// stays out. Proxy vars are deliberately NOT passed (they can embed
-/// credentials); neither is SSH_AUTH_SOCK (it would hand the command the
-/// user's signing capability).
+/// credentials). SSH_AUTH_SOCK IS passed (see below): every command can
+/// therefore ask the user's ssh agent to sign with the keys it holds — the
+/// price of git and ssh working without a prompt.
 const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -472,17 +473,41 @@ pub fn terminal_rerun(id: u64) -> Result<(), String> {
         .and_then(|ran| ran.get(&id).cloned())
         .ok_or_else(|| "this command is no longer known".to_string())?;
     tauri::async_runtime::spawn(async move {
-        let _ = run_shown(&argv, &cwd, background).await;
+        let result = run_shown(&argv, &cwd, background).await;
+        show_if_never_started(&argv, &cwd, &result);
     });
     Ok(())
+}
+
+/// Whether a run ended before the program was started: no such program, no
+/// such folder. Such a run has no entry in the panel.
+fn never_started(error: &str) -> bool {
+    error.starts_with("could not start `")
+        || error.starts_with("working directory is not a directory")
+}
+
+/// A command of the user that never started gets its entry in the panel
+/// after all, with the reason: the reply to the click went out before the
+/// start was tried, so nothing else would tell — and the panel would hand
+/// the next command's output to the chat in its place.
+fn show_if_never_started(argv: &[String], cwd: &Path, result: &Result<String, String>) {
+    if let Err(error) = result
+        && never_started(error)
+    {
+        terminal::failed(shown_line(argv), cwd.display().to_string(), error);
+    }
 }
 
 /// The argv for a command line the user wants run: through the shell its
 /// code block names, else the system's own.
 fn user_argv(line: &str, shell: &str) -> Vec<String> {
     let powershell = matches!(shell, "powershell" | "pwsh" | "ps1" | "ps");
-    let words: &[&str] = if powershell {
+    let cmd = !powershell && cfg!(windows);
+    let words: &[&str] = if powershell && cfg!(windows) {
         &["powershell", "-NoProfile", "-Command"]
+    } else if powershell {
+        // Off Windows PowerShell only exists under this name.
+        &["pwsh", "-NoProfile", "-Command"]
     } else if cfg!(windows) {
         &["cmd", "/c"]
     } else {
@@ -493,6 +518,12 @@ fn user_argv(line: &str, shell: &str) -> Vec<String> {
         .lines()
         .map(|l| l.trim().trim_start_matches("$ "))
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        // The notes of a cmd block.
+        .filter(|l| {
+            let rem = l.eq_ignore_ascii_case("rem")
+                || l.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("rem "));
+            !(cmd && (rem || l.starts_with("::")))
+        })
         .collect();
     let joined = steps.join(if powershell {
         "; "
@@ -524,7 +555,8 @@ pub fn terminal_run(line: String, shell: Option<String>, root: String) -> Result
         return Err("no command".to_string());
     }
     tauri::async_runtime::spawn(async move {
-        let _ = run_shown(&argv, &cwd, false).await;
+        let result = run_shown(&argv, &cwd, false).await;
+        show_if_never_started(&argv, &cwd, &result);
     });
     Ok(())
 }
@@ -762,7 +794,17 @@ impl KillTree {
     }
 
     fn end(self) {
-        if let Some(pid) = self.pid {
+        drop(self);
+    }
+}
+
+/// A turn that is cancelled drops the run where it stands: without this only
+/// the direct child would die (kill_on_drop) and what it started — the
+/// compiler behind `sh -c`, the tests behind `npm` — would run on unseen.
+#[cfg(not(windows))]
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
             end_group(pid);
         }
     }
@@ -839,16 +881,43 @@ struct BasicLimitInformation {
     scheduling_class: u32,
 }
 
+/// IO_COUNTERS: six counters. As one pointer-sized field the struct came out
+/// 40 bytes short and Windows refused the whole call, so the limit was never
+/// set.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct IoCounters {
+    counts: [u64; 6],
+}
+
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 struct ExtendedLimitInformation {
     basic_limit_information: BasicLimitInformation,
-    io_info: usize,
+    io_info: IoCounters,
     process_memory_limit: usize,
     job_memory_limit: usize,
     peak_process_memory_used: usize,
     peak_job_memory_used: usize,
+}
+
+/// Whether the job ends its processes when its last handle closes; false
+/// when Windows did not take the setting.
+#[cfg(windows)]
+fn set_kill_on_close(job: isize, on: bool) -> bool {
+    let mut info = ExtendedLimitInformation::default();
+    info.basic_limit_information.limit_flags = if on { 0x2000 } else { 0 }; // KILL_ON_JOB_CLOSE
+    // SAFETY: the struct matches the documented layout; the handle is ours.
+    unsafe {
+        SetInformationJobObject(
+            job,
+            9, // JobObjectExtendedLimitInformation
+            std::ptr::addr_of!(info) as *const u8,
+            std::mem::size_of::<ExtendedLimitInformation>() as u32,
+        ) != 0
+    }
 }
 
 #[cfg(windows)]
@@ -862,18 +931,7 @@ impl KillTree {
             log::warn!("no job object: a stop may leave programs behind");
             return Self { job: None };
         }
-        let mut info = ExtendedLimitInformation::default();
-        info.basic_limit_information.limit_flags = 0x2000; // KILL_ON_JOB_CLOSE
-        // SAFETY: the struct matches the documented layout; the handle is ours.
-        if unsafe {
-            SetInformationJobObject(
-                job,
-                9, // JobObjectExtendedLimitInformation
-                std::ptr::addr_of!(info) as *const u8,
-                std::mem::size_of::<ExtendedLimitInformation>() as u32,
-            )
-        } == 0
-        {
+        if !set_kill_on_close(job, true) {
             log::warn!("the job will not kill on close: a crash may leave programs behind");
         }
         let tree = Self { job: Some(job) };
@@ -888,6 +946,12 @@ impl KillTree {
 
     fn release(&mut self) {
         if let Some(job) = self.job.take() {
+            // Released means "what it started may run on" (`start app.exe`,
+            // a build server): with the limit still set, closing the handle
+            // would end all of that.
+            if !set_kill_on_close(job, false) {
+                log::warn!("the job keeps its limit: closing it ends what the command started");
+            }
             // SAFETY: open and ours; taken, so closed only once.
             unsafe { CloseHandle(job) };
         }
@@ -1235,10 +1299,38 @@ mod tests {
             line == "npm ci && npm test" || line == "npm ci\nnpm test",
             "{line}"
         );
+        let powershell = if cfg!(windows) { "powershell" } else { "pwsh" };
         assert_eq!(
             user_argv("dotnet build", "powershell"),
-            ["powershell", "-NoProfile", "-Command", "dotnet build"]
+            [powershell, "-NoProfile", "-Command", "dotnet build"]
         );
+        // The notes of a cmd block are no commands.
+        if cfg!(windows) {
+            assert_eq!(
+                user_argv("REM build\n:: then\nrem\ndir\nremove.cmd", "cmd"),
+                ["cmd", "/c", "dir && remove.cmd"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_never_started_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let argv = ["norn-no-such-program".to_string()];
+        let err = run(&argv, dir.path()).await.unwrap_err();
+        assert!(never_started(&err), "{err}");
+        let err = run(&argv, &dir.path().join("gone")).await.unwrap_err();
+        assert!(never_started(&err), "{err}");
+        assert!(!never_started("command exited with code 1\nexit code: 1"));
+        // It gets its entry in the panel, with the reason.
+        show_if_never_started(&argv, dir.path(), &Err(err));
+        let shown = terminal::list()
+            .into_iter()
+            .rev()
+            .find(|info| info.title == "norn-no-such-program")
+            .expect("an entry in the panel");
+        assert_eq!(shown.status, terminal::Status::Exited);
+        assert!(terminal::terminal_output(shown.id).contains("not a directory"));
     }
 
     #[test]
@@ -1283,6 +1375,46 @@ mod tests {
             .to_vec();
         run(&argv, dir.path()).await.unwrap();
         assert!(started.elapsed().as_secs() < 4);
+    }
+
+    /// The limit is set at all (Windows refuses a struct of the wrong size),
+    /// and a job whose last handle closes — the app quit or crashed — takes
+    /// its programs along.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_closed_job_ends_its_programs() {
+        let mut child = tokio::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let mut tree = KillTree::of(&child);
+        let job = tree.job.take().expect("a job");
+        assert!(set_kill_on_close(job, true));
+        // SAFETY: taken out of the tree, so closed only here.
+        unsafe { CloseHandle(job) };
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+        assert!(ended.is_ok(), "the program outlived its job");
+    }
+
+    /// The command is over, the program it started is not: closing the job
+    /// must leave that program alone.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_started_program_outlives_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let argv: Vec<String> = [
+            "cmd",
+            "/c",
+            "start /b cmd /c \"ping -n 3 127.0.0.1 >nul & echo x > mark.txt\"",
+        ]
+        .map(String::from)
+        .to_vec();
+        run(&argv, dir.path()).await.unwrap();
+        assert!(!dir.path().join("mark.txt").exists());
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        assert!(dir.path().join("mark.txt").exists());
     }
 
     #[cfg(windows)]

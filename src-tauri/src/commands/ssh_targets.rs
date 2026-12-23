@@ -31,12 +31,89 @@ pub fn names(config: &str) -> Vec<String> {
     found
 }
 
-/// The names in the user's own ssh config; none when there is no config.
+/// The names in the user's own ssh config, with the files it pulls in; none
+/// when there is no config.
 pub fn configured() -> Vec<String> {
-    crate::paths::home_dir()
-        .and_then(|home| std::fs::read_to_string(home.join(".ssh").join("config")).ok())
-        .map(|text| names(&text))
-        .unwrap_or_default()
+    let Some(dir) = crate::paths::home_dir().map(|home| home.join(".ssh")) else {
+        return Vec::new();
+    };
+    let Ok(mut text) = std::fs::read_to_string(dir.join("config")) else {
+        return Vec::new();
+    };
+    for file in included(&text, &dir) {
+        if let Ok(more) = std::fs::read_to_string(file) {
+            text.push('\n');
+            text.push_str(&more);
+        }
+    }
+    names(&text)
+}
+
+/// The files an ssh config pulls in with `Include` (hosts kept in
+/// `config.d/`), as far as they lie in the ssh folder itself: a name or a
+/// `*` pattern, relative to the folder or written `~/.ssh/…`. One level
+/// deep; nothing outside the folder is opened.
+fn included(config: &str, dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    /// More files than this are no config a person keeps by hand.
+    const MAX_FILES: usize = 20;
+    let wild = |text: &str| text.contains(['*', '?']);
+    let mut files = Vec::new();
+    for line in config.lines() {
+        let Some((keyword, rest)) = line
+            .trim()
+            .split_once(|c: char| c.is_whitespace() || c == '=')
+        else {
+            continue;
+        };
+        if !keyword.eq_ignore_ascii_case("include") {
+            continue;
+        }
+        for pattern in rest.split_whitespace() {
+            let pattern = pattern.trim_matches('"');
+            let pattern = pattern.strip_prefix("~/.ssh/").unwrap_or(pattern);
+            let path = std::path::Path::new(pattern);
+            let inside = path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            let (Some(name), true) = (path.file_name().and_then(|n| n.to_str()), inside) else {
+                continue;
+            };
+            let folder = path.parent().unwrap_or(std::path::Path::new(""));
+            if pattern.starts_with('~') || wild(&folder.to_string_lossy()) {
+                continue;
+            }
+            let folder = dir.join(folder);
+            if !wild(name) {
+                files.push(folder.join(name));
+                continue;
+            }
+            let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| name_matches(name, &entry.file_name().to_string_lossy()))
+                .map(|entry| entry.path())
+                .collect();
+            found.sort();
+            files.extend(found);
+        }
+    }
+    files.truncate(MAX_FILES);
+    files
+}
+
+/// `*` and `?` in a file name pattern.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    fn matches(p: &[char], n: &[char]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some(('*', rest)) => (0..=n.len()).any(|skip| matches(rest, &n[skip..])),
+            Some(('?', rest)) => !n.is_empty() && matches(rest, &n[1..]),
+            Some((c, rest)) => n.first() == Some(c) && matches(rest, &n[1..]),
+        }
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    matches(&p, &n)
 }
 
 /// The private key files among the names of an ssh folder: a file with its
@@ -130,13 +207,14 @@ pub fn is_ssh(argv: &[String]) -> bool {
     matches!(program(argv).as_str(), "ssh" | "scp" | "sftp")
 }
 
-/// An `ssh` line as it runs here: nobody can answer a password or passphrase
-/// prompt, so it must fail at once instead of waiting for one forever.
+/// An `ssh`, `scp` or `sftp` line as it runs here: nobody can answer a
+/// password or passphrase prompt, so it must fail at once instead of waiting
+/// for one forever. All three take the option the same way.
 pub fn without_prompt(mut argv: Vec<String>) -> Vec<String> {
     let set = argv
         .iter()
         .any(|a| a.to_ascii_lowercase().contains("batchmode"));
-    if program(&argv) == "ssh" && argv.len() > 1 && !set {
+    if is_ssh(&argv) && argv.len() > 1 && !set {
         argv.splice(1..1, ["-o".to_string(), "BatchMode=yes".to_string()]);
     }
     argv
@@ -150,7 +228,7 @@ pub const BLOCKED_HINT: &str = " For ssh: a key file may only stand right after 
 
 #[cfg(test)]
 mod tests {
-    use super::{is_ssh, key_names, names, note, without_prompt};
+    use super::{included, is_ssh, key_names, names, note, without_prompt};
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|w| w.to_string()).collect()
@@ -163,6 +241,28 @@ mod tests {
                       Host *.example.com !bad box1\nMatch host other\nHostName stray\n";
         assert_eq!(names(config), ["box1", "box2", "build"]);
         assert!(names("").is_empty());
+    }
+
+    #[test]
+    fn the_files_a_config_pulls_in_are_read_inside_the_ssh_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("config.d");
+        std::fs::create_dir(&sub).unwrap();
+        for name in ["b.conf", "a.conf", "notes.txt"] {
+            std::fs::write(sub.join(name), "Host x\n").unwrap();
+        }
+        let config = "Include config.d/*.conf\ninclude ~/.ssh/extra more\n\
+                      Include /etc/ssh/other ../up ~/elsewhere */deep\nHost box1\n";
+        assert_eq!(
+            included(config, dir.path()),
+            [
+                sub.join("a.conf"),
+                sub.join("b.conf"),
+                dir.path().join("extra"),
+                dir.path().join("more"),
+            ]
+        );
+        assert!(included("Host box1\n", dir.path()).is_empty());
     }
 
     #[test]
@@ -206,11 +306,19 @@ mod tests {
             without_prompt(words(&["SSH.EXE", "box1"])),
             words(&["SSH.EXE", "-o", "BatchMode=yes", "box1"])
         );
+        assert_eq!(
+            without_prompt(words(&["scp", "a", "box1:b"])),
+            words(&["scp", "-o", "BatchMode=yes", "a", "box1:b"])
+        );
+        assert_eq!(
+            without_prompt(words(&["sftp", "box1"])),
+            words(&["sftp", "-o", "BatchMode=yes", "box1"])
+        );
         for line in [
             &["ssh", "-o", "BatchMode=no", "box1"][..],
             &["ssh", "-oBatchMode=yes", "box1"],
             &["ssh"],
-            &["scp", "a", "box1:b"],
+            &["scp", "-o", "BatchMode=no", "a", "box1:b"],
             &["git", "push"],
         ] {
             assert_eq!(without_prompt(words(line)), words(line));

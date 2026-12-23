@@ -20,7 +20,25 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager as _};
 
-use crate::commands::file_tools::resolve_in_root;
+use crate::commands::file_tools::{below_root, resolve_in_root};
+
+/// One change of a grant list at a time: two cards answered in the same
+/// moment would each load the old list, and the later save would drop the
+/// other's grant.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Before a list that cannot be read is replaced: a copy stays beside it
+/// (`….bad`), so a damaged file does not silently become an empty one.
+pub(crate) fn keep_if_unreadable<T: serde::de::DeserializeOwned>(file: &Path) {
+    let Ok(bytes) = std::fs::read(file) else {
+        return;
+    };
+    if serde_json::from_slice::<T>(&bytes).is_err() {
+        let mut bad = file.as_os_str().to_owned();
+        bad.push(".bad");
+        let _ = std::fs::copy(file, PathBuf::from(bad));
+    }
+}
 
 const SENSITIVE_DIRS: &[&str] = &[
     ".agents",
@@ -131,7 +149,10 @@ fn rel_is_sensitive(rel: &Path) -> bool {
 /// True when writing `rel` must always ask. The real location counts too: a
 /// link inside the folder may point at a sensitive one.
 pub fn is_sensitive(root: &Path, rel: &str) -> bool {
-    if rel_is_sensitive(Path::new(rel)) {
+    // Judged from the project down: an absolute path into it names the same
+    // file, and the folders above say nothing about it (the drive's `C:`
+    // reads like a data stream, a dot folder on the way like a tool's).
+    if rel_is_sensitive(below_root(root, rel)) {
         return true;
     }
     let (Ok(path), Ok(root)) = (resolve_in_root(root, rel), root.canonicalize()) else {
@@ -195,6 +216,8 @@ fn granted_in(file: &Path, root: &Path) -> bool {
 fn set_in(file: &Path, root: &Path, on: bool) -> Result<(), String> {
     let key = grant_key(root)
         .ok_or_else(|| "this folder is too broad to allow writing in".to_string())?;
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    keep_if_unreadable::<Vec<String>>(file);
     let mut list = load(file);
     list.retain(|k| k != &key);
     if on {
@@ -245,6 +268,8 @@ fn set_machine_in(file: &Path, root: &Path, machine: &str, on: bool) -> Result<(
     if on && !machine_key_ok(machine) {
         return Err(format!("not a machine grant: {machine}"));
     }
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    keep_if_unreadable::<Machines>(file);
     let mut all = load_machines(file);
     let list = all.entry(key.clone()).or_default();
     list.retain(|m| m != machine);
@@ -377,6 +402,55 @@ mod tests {
         ] {
             assert!(!is_sensitive(root, rel), "{rel}");
         }
+    }
+
+    #[test]
+    fn an_absolute_path_into_the_project_is_judged_like_the_relative_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let full = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+        assert!(!is_sensitive(root, &full("src/app.js")));
+        assert!(can_grant(root, &full("src/app.js")) || is_broad(root));
+        assert!(is_sensitive(root, &full(".env")));
+        assert!(is_sensitive(root, &full(".git/config")));
+        // Outside the project: always asks.
+        let outside = root.parent().unwrap().join("x.js");
+        assert!(is_sensitive(root, &outside.to_string_lossy()));
+        if cfg!(windows) {
+            assert!(!is_sensitive(root, &full("src/app.js").to_lowercase()));
+            assert!(is_sensitive(root, &full("notes.txt:stream")));
+        }
+    }
+
+    #[test]
+    fn grants_given_at_the_same_moment_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cfg").join("write-access.json");
+        let folders: Vec<PathBuf> = (0..16).map(|i| dir.path().join(format!("p{i}"))).collect();
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        std::thread::scope(|scope| {
+            for folder in &folders {
+                scope.spawn(|| set_in(&file, folder, true).unwrap());
+            }
+        });
+        for folder in &folders {
+            assert!(granted_in(&file, folder), "{}", folder.display());
+        }
+    }
+
+    #[test]
+    fn a_damaged_list_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("write-access.json");
+        let a = dir.path().join("a");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::write(&file, "[\"x\", ").unwrap();
+        set_in(&file, &a, true).unwrap();
+        assert!(granted_in(&file, &a));
+        let bad = dir.path().join("write-access.json.bad");
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "[\"x\", ");
     }
 
     #[test]

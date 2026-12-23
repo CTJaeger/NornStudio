@@ -31,8 +31,15 @@ pub struct FileChange {
 
 pub fn diff(old: &[u8], new: &[u8]) -> Result<FileDiff, String> {
     let fail = |e: git2::Error| format!("comparing the file failed: {e}");
+    // Compared as text: the planned content is UTF-8 without a mark, the
+    // file on disk may be Windows-1252, UTF-16 or carry a byte order mark —
+    // side by side as bytes, every line with an umlaut would read as changed.
+    let text = |bytes: &[u8]| match crate::commands::file_tools::decode_text(bytes) {
+        Some((text, _)) => text.into_bytes(),
+        None => bytes.to_vec(),
+    };
     // Line ends are not shown: a file that only changes them reads as equal.
-    let (old, new) = (unix_lines(old), unix_lines(new));
+    let (old, new) = (unix_lines(&text(old)), unix_lines(&text(new)));
     let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None).map_err(fail)?;
     let (_, added, removed) = patch.line_stats().map_err(fail)?;
     let buf = patch.to_buf().map_err(fail)?;
@@ -109,6 +116,17 @@ mod tests {
         let same = diff(b"a\r\n", b"a\n").unwrap();
         assert_eq!((same.added, same.removed), (0, 0));
         assert_eq!(same.text, "");
+    }
+
+    #[test]
+    fn a_file_in_another_character_set_is_compared_as_text() {
+        // Windows-1252 on disk, the planned content as UTF-8.
+        let d = diff(b"f\xfcr\r\neins\r\n", "für\nzwei\n".as_bytes()).unwrap();
+        assert_eq!((d.added, d.removed), (1, 1));
+        assert!(d.text.contains("-eins\n+zwei\n"), "{}", d.text);
+        // A byte order mark is no change of the first line.
+        let same = diff(b"\xef\xbb\xbfa\n", b"a\n").unwrap();
+        assert_eq!((same.added, same.removed), (0, 0));
     }
 
     #[test]
