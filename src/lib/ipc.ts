@@ -1131,6 +1131,9 @@ export interface GitStatusEntry {
 	/** True when the index differs from HEAD for this path (staged for the
 	 *  next commit) — the source-control pane splits stage/unstage on it. */
 	staged: boolean;
+	/** True when the worktree differs from the index (also untracked and
+	 *  conflicted): a file staged and edited again carries both flags. */
+	unstaged: boolean;
 }
 
 /** Worst status inside a directory, repo-root-relative ("" = root). */
@@ -1429,8 +1432,9 @@ export function githubRepoRemotes(path: string, baseUrl: string): Promise<Github
 
 /** `owner/repo` of the open workspace repo's origin remote; null when the
  *  origin is not a GitHub-style path. */
-export function githubRepoOrigin(path: string): Promise<string | null> {
-	return invoke<string | null>('github_repo_origin', { path });
+export function githubRepoOrigin(path: string, baseUrl?: string): Promise<string | null> {
+	// With `baseUrl` an origin on another host (GitLab, Bitbucket) is null too.
+	return invoke<string | null>('github_repo_origin', { path, baseUrl });
 }
 
 // -- Source control (Phase 2c) -----------------------------------------------

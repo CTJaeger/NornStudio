@@ -9,7 +9,7 @@
 //! (listDir precedent) so a monorepo can never force a huge allocation.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use git2::{Branch, Repository, StatusOptions};
 
@@ -32,6 +32,11 @@ pub struct GitStatusEntry {
     /// next commit), independently of the worktree state in `status`. The
     /// source-control pane splits stage/unstage on this flag.
     pub staged: bool,
+    /// True when the WORKTREE differs from the index for this path (also
+    /// untracked and conflicted files). A file staged and then edited again
+    /// carries both flags: the commit takes the staged state, the newer
+    /// edit is still to stage.
+    pub unstaged: bool,
 }
 
 /// Worst status inside a directory (computed here, one walk, so the tree
@@ -163,7 +168,13 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
         }
         // Defensive: git only emits workdir-relative paths, but a path that
         // escapes the workdir must never reach the frontend tree.
-        if rel.contains("..") || Path::new(rel).is_absolute() {
+        // Per component: a name that merely contains two dots
+        // (`notes..txt`) is an ordinary file and must stay visible.
+        if Path::new(rel).is_absolute()
+            || Path::new(rel)
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+        {
             continue;
         }
         let s = status.status();
@@ -172,11 +183,19 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
         let staged = s.contains(git2::Status::INDEX_NEW)
             || s.contains(git2::Status::INDEX_DELETED)
             || s.contains(git2::Status::INDEX_RENAMED)
+            || s.contains(git2::Status::INDEX_TYPECHANGE)
             || s.contains(git2::Status::INDEX_MODIFIED);
+        let unstaged = s.contains(git2::Status::WT_NEW)
+            || s.contains(git2::Status::WT_MODIFIED)
+            || s.contains(git2::Status::WT_DELETED)
+            || s.contains(git2::Status::WT_TYPECHANGE)
+            || s.contains(git2::Status::WT_RENAMED)
+            || s.contains(git2::Status::CONFLICTED);
         entries.push(GitStatusEntry {
             path: rel.to_string(),
             status: map_status(s),
             staged,
+            unstaged,
         });
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -245,10 +264,10 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
             }
             (branch_name, short, has_upstream, ahead, behind)
         }
-        // Born-but-never-committed repo (or unreadable HEAD): no branch
-        // name, no counts — the explorer shows an empty git state, not an
-        // error.
-        Err(_) => (None, None, false, 0u32, 0u32),
+        // Born-but-never-committed repo (or unreadable HEAD): no commit and
+        // no counts. The branch the first commit will create is still named
+        // by the symbolic HEAD, so the header can show it.
+        Err(_) => (unborn_branch(&repo), None, false, 0u32, 0u32),
     };
 
     let submodules = repo
@@ -277,6 +296,13 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
         dir_rollup,
         truncated,
     })
+}
+
+/// The branch an unborn HEAD points at (`refs/heads/main` → `main`).
+fn unborn_branch(repo: &Repository) -> Option<String> {
+    let head = repo.find_reference("HEAD").ok()?;
+    let target = head.symbolic_target().ok().flatten()?;
+    target.strip_prefix("refs/heads/").map(str::to_string)
 }
 
 #[tauri::command]
@@ -441,6 +467,47 @@ mod tests {
         let status = status_of(&root);
         assert_eq!(status.ahead, 1);
         assert_eq!(status.behind, 0);
+    }
+
+    #[test]
+    fn a_file_staged_and_edited_again_is_both_staged_and_unstaged() {
+        let (_dir, repo, root) = fixture_repo();
+        fs::write(root.join("tracked.txt"), "two\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("tracked.txt")).unwrap();
+        index.write().unwrap();
+        let entry = |root: &Path| {
+            let status = status_of(root);
+            let e = status
+                .entries
+                .iter()
+                .find(|e| e.path == "tracked.txt")
+                .unwrap();
+            (e.staged, e.unstaged)
+        };
+        assert_eq!(entry(&root), (true, false));
+        fs::write(root.join("tracked.txt"), "three\n").unwrap();
+        assert_eq!(entry(&root), (true, true));
+        // Untracked and names with two dots: visible, to stage.
+        fs::write(root.join("notes..txt"), "n\n").unwrap();
+        let status = status_of(&root);
+        let dotted = status
+            .entries
+            .iter()
+            .find(|e| e.path == "notes..txt")
+            .unwrap();
+        assert_eq!((dotted.staged, dotted.unstaged), (false, true));
+    }
+
+    #[test]
+    fn a_repository_without_commits_names_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let status = status_of(dir.path());
+        assert!(status.is_repo);
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert_eq!(status.head_short, None);
     }
 
     #[test]

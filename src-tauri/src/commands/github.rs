@@ -29,11 +29,17 @@ const TOKEN_PROVIDER: &str = "github";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound on the `gh` probe / credential read.
 const GH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// One page of repos, most recently pushed first — the picker shows this.
-const MAX_LIST_REPOS: usize = 100;
+/// The repo picker's list, most recently pushed first: read page by page so
+/// accounts with organizations reach their older repositories too.
+const MAX_LIST_REPOS: usize = 300;
+const REPOS_PER_PAGE: usize = 100;
 /// The repo list is the largest body read here; a broken or hostile response
 /// must not force a large allocation before the cap fires.
 const MAX_BODY_BYTES: usize = 1 << 20;
+/// One page of 100 full repository objects sits close to 1 MiB.
+const MAX_REPO_PAGE_BYTES: usize = 2 << 20;
+/// Same-origin redirects followed for one GET (a renamed repository).
+const MAX_REDIRECTS: usize = 3;
 /// PATs are a few hundred characters; the cap only rejects paste accidents.
 const MAX_TOKEN_CHARS: usize = 1024;
 /// `gh auth token` output is small; the cap keeps a wedged child from growing
@@ -277,24 +283,43 @@ async fn api_request(
     body: Option<&serde_json::Value>,
     cap: usize,
 ) -> Result<serde_json::Value, ApiError> {
-    let url = format!("{}{}", api_root(base), path_query);
+    let mut url = format!("{}{}", api_root(base), path_query);
     let client = client().map_err(|e| ApiError {
         status: None,
         msg: e,
     })?;
-    let req = match body {
-        Some(b) => client.post(&url).json(b),
-        None => client.get(&url),
+    let mut hops = 0;
+    let resp = loop {
+        let req = match body {
+            Some(b) => client.post(&url).json(b),
+            None => client.get(&url),
+        };
+        let resp = req.bearer_auth(token).send().await.map_err(|e| ApiError {
+            status: None,
+            // The URL carries no credential (bearer is a header), so quoting
+            // the failing request is safe.
+            msg: format!("the request to {url} failed: {e}"),
+        })?;
+        // A renamed or transferred repository answers with a redirect to its
+        // new API path. Followed by hand, for reads only and only within the
+        // same origin: the token never travels to another host.
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        match same_origin_redirect(&url, resp.status().as_u16(), location) {
+            Some(next) if body.is_none() && hops < MAX_REDIRECTS => {
+                url = next;
+                hops += 1;
+            }
+            _ => break resp,
+        }
     };
-    let resp = req.bearer_auth(token).send().await.map_err(|e| ApiError {
-        status: None,
-        // The URL carries no credential (bearer is a header), so quoting
-        // the failing request is safe.
-        msg: format!("the request to {url} failed: {e}"),
-    })?;
     let status = resp.status().as_u16();
+    // The answer arrived, it was only too large: an HTTP failure, not a
+    // network one.
     let body = read_body_capped(resp, cap).await.map_err(|e| ApiError {
-        status: None,
+        status: Some(status),
         msg: e,
     })?;
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| ApiError {
@@ -370,6 +395,68 @@ async fn api_request(
     }
 }
 
+/// The target of a redirect answer when it stays on the origin (scheme, host
+/// and port) of the request; None for every other answer.
+fn same_origin_redirect(current: &str, status: u16, location: Option<&str>) -> Option<String> {
+    if !matches!(status, 301 | 302 | 307 | 308) {
+        return None;
+    }
+    let current = reqwest::Url::parse(current).ok()?;
+    let next = current.join(location?).ok()?;
+    (next.origin() == current.origin() && next.username().is_empty() && next.password().is_none())
+        .then(|| next.to_string())
+}
+
+/// Adds one page of a list answer to `out`: the entries `keep` accepts, up
+/// to `max_items`. True when a further page is worth asking for.
+fn take_page(
+    out: &mut Vec<serde_json::Value>,
+    page: &serde_json::Value,
+    per_page: usize,
+    max_items: usize,
+    keep: fn(&serde_json::Value) -> bool,
+) -> bool {
+    let Some(entries) = page.as_array() else {
+        return false;
+    };
+    for entry in entries.iter().filter(|e| keep(e)) {
+        if out.len() == max_items {
+            break;
+        }
+        out.push(entry.clone());
+    }
+    out.len() < max_items && entries.len() >= per_page
+}
+
+/// Reads a list endpoint page by page until `max_items` kept entries are
+/// there, the list ends or `MAX_PAGES` pages were read.
+async fn api_get_pages(
+    token: &str,
+    base: &reqwest::Url,
+    path_query: &str,
+    per_page: usize,
+    max_items: usize,
+    cap: usize,
+    keep: fn(&serde_json::Value) -> bool,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    let mut out = Vec::new();
+    let sep = if path_query.contains('?') { '&' } else { '?' };
+    for page in 1..=MAX_PAGES {
+        let v = api_request(
+            token,
+            base,
+            &format!("{path_query}{sep}per_page={per_page}&page={page}"),
+            None,
+            cap,
+        )
+        .await?;
+        if !take_page(&mut out, &v, per_page, max_items, keep) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 fn parse_user(v: &serde_json::Value) -> Result<GithubUser, String> {
     let login = v
         .get("login")
@@ -402,6 +489,27 @@ fn default_identity_key() -> Option<PathBuf> {
     default_identity_key_in(&home_dir())
 }
 
+/// The host `gh` knows a base URL by: its login for exactly this host is the
+/// one to import, never the github.com one for another server.
+fn gh_hostname(base: &reqwest::Url) -> String {
+    match base.host_str() {
+        Some("api.github.com" | "www.github.com") | None => "github.com".to_string(),
+        Some(host) => host.to_string(),
+    }
+}
+
+/// Environment `gh` keeps: on Windows it finds its configuration and the
+/// credential store through these folders, none of which is a secret.
+fn gh_env_kept(key: &str) -> bool {
+    key.starts_with("XDG_")
+        || key.starts_with("LC_")
+        || key.starts_with("DBUS_")
+        || (cfg!(windows)
+            && ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name)))
+}
+
 /// Runs `gh auth token` with a cleared env (only HOME/XDG_/LC_/DBUS_ survive),
 /// stdout and stderr captured SEPARATELY and capped, killed after a short
 /// timeout. Keeping stdout alone means the token can never share a string with
@@ -409,19 +517,17 @@ fn default_identity_key() -> Option<PathBuf> {
 /// reach the secret-service daemon over the session bus, and without its
 /// address gh reports "no oauth token found" even though the user is logged
 /// in (verified live 2026-12-08).
-async fn gh_auth_token() -> Result<String, String> {
+async fn gh_auth_token(hostname: &str) -> Result<String, String> {
     let home = home_dir();
     let mut command = tokio::process::Command::new("gh");
     #[cfg(windows)]
     command.creation_flags(crate::commands::exec::CREATE_NO_WINDOW);
     let mut child = command
-        .args(["auth", "token"])
+        .args(["auth", "token", "--hostname", hostname])
         .current_dir(&home)
         .env_clear()
         .env("HOME", &home)
-        .envs(std::env::vars().filter(|(k, _)| {
-            k.starts_with("XDG_") || k.starts_with("LC_") || k.starts_with("DBUS_")
-        }))
+        .envs(std::env::vars().filter(|(k, _)| gh_env_kept(k)))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
@@ -483,9 +589,31 @@ pub async fn github_auth_status(app: tauri::AppHandle) -> Result<GithubAuthStatu
     })
 }
 
-/// Stores a pasted token and verifies it against `/user`. A 401 deletes the
-/// stored token (a dead token must not show "connected" forever); network and
-/// other failures keep it — the token may be fine, the endpoint was not.
+/// Verifies a token against `/user` and stores it. The check comes first: a
+/// token GitHub rejects (401) is never stored, so a mistyped one cannot
+/// replace — and then take down — the token that works. Network and other
+/// failures store it as before: the token may be fine, the endpoint was not.
+async fn verify_and_store(
+    app: tauri::AppHandle,
+    base: &reqwest::Url,
+    token: String,
+) -> Result<GithubUser, String> {
+    match api_get(&token, base, "/user").await {
+        Ok(v) => {
+            let user = parse_user(&v)?;
+            keys::key_save(app, TOKEN_PROVIDER.to_string(), token).await?;
+            Ok(user)
+        }
+        Err(e) => {
+            if e.status != Some(401) {
+                keys::key_save(app, TOKEN_PROVIDER.to_string(), token).await?;
+            }
+            Err(e.msg)
+        }
+    }
+}
+
+/// Stores a pasted token once `/user` accepted it.
 #[tauri::command]
 pub async fn github_save_token(
     app: tauri::AppHandle,
@@ -494,16 +622,7 @@ pub async fn github_save_token(
 ) -> Result<GithubUser, String> {
     let base = validate_base_url(&base_url)?;
     let token = sanitize_token(&token)?;
-    keys::key_save(app.clone(), TOKEN_PROVIDER.to_string(), token.clone()).await?;
-    match api_get(&token, &base, "/user").await {
-        Ok(v) => parse_user(&v),
-        Err(e) => {
-            if e.status == Some(401) {
-                let _ = keys::key_delete(app, TOKEN_PROVIDER.to_string()).await;
-            }
-            Err(e.msg)
-        }
-    }
+    verify_and_store(app, &base, token).await
 }
 
 /// One-click import of the `gh` CLI credential: read here, stored here,
@@ -514,17 +633,8 @@ pub async fn gh_import_token(
     base_url: String,
 ) -> Result<GithubUser, String> {
     let base = validate_base_url(&base_url)?;
-    let token = sanitize_token(&gh_auth_token().await?)?;
-    keys::key_save(app.clone(), TOKEN_PROVIDER.to_string(), token.clone()).await?;
-    match api_get(&token, &base, "/user").await {
-        Ok(v) => parse_user(&v),
-        Err(e) => {
-            if e.status == Some(401) {
-                let _ = keys::key_delete(app, TOKEN_PROVIDER.to_string()).await;
-            }
-            Err(e.msg)
-        }
-    }
+    let token = sanitize_token(&gh_auth_token(&gh_hostname(&base)).await?)?;
+    verify_and_store(app, &base, token).await
 }
 
 #[tauri::command]
@@ -541,15 +651,38 @@ pub async fn github_list_repos(
     let token = keys::read_secret(&app, TOKEN_PROVIDER)
         .await?
         .ok_or_else(|| "no GitHub token is stored — connect first".to_string())?;
-    let v = api_get(
+    let repos = api_get_pages(
         &token,
         &base,
-        &format!("/user/repos?per_page={MAX_LIST_REPOS}&sort=pushed"),
+        "/user/repos?sort=pushed",
+        REPOS_PER_PAGE,
+        MAX_LIST_REPOS,
+        MAX_REPO_PAGE_BYTES,
+        |_| true,
     )
     .await
     .map_err(|e| e.msg)?;
-    serde_json::from_value(v)
+    serde_json::from_value(serde_json::Value::Array(repos))
         .map_err(|_| "the API returned an unexpected shape for the repository list".to_string())
+}
+
+/// What an ssh connection is offered on its n-th ask.
+#[derive(Debug, PartialEq)]
+enum SshOffer {
+    Key,
+    Agent,
+    GiveUp,
+}
+
+/// The key file first when there is one (unchanged), the agent second —
+/// it may hold the key the server knows, or the unlocked form of a key file
+/// with a passphrase — and then an end instead of the same answer again.
+fn ssh_offer(asked: u32, has_key: bool) -> SshOffer {
+    match (asked, has_key) {
+        (0, true) => SshOffer::Key,
+        (0, false) | (1, true) => SshOffer::Agent,
+        _ => SshOffer::GiveUp,
+    }
 }
 
 /// Credential callbacks shared by clone, fetch and push: the vault token is
@@ -560,7 +693,10 @@ pub fn token_callbacks(token: Option<&str>, allowed_host: &str) -> RemoteCallbac
     let owned = token.map(str::to_string);
     let host = allowed_host.to_string();
     let mut cbs = RemoteCallbacks::new();
-    cbs.credentials(move |req_url, username_from_url, _cred_type| {
+    // libgit2 asks again after every refused ssh credential, for as long as
+    // the server keeps the connection: each source is offered once.
+    let mut ssh_asked = 0u32;
+    cbs.credentials(move |req_url, username_from_url, cred_type| {
         // SSH transport (ssh://… or git@host:path): the user's identity key,
         // or the agent when no default key file exists — the same pair of
         // sources the command-line ssh falls back through. An empty agent
@@ -570,19 +706,46 @@ pub fn token_callbacks(token: Option<&str>, allowed_host: &str) -> RemoteCallbac
             || (username_from_url.is_some() && !req_url.starts_with("http"));
         if ssh {
             let user = username_from_url.unwrap_or("git");
-            if let Some(key) = default_identity_key() {
-                return Cred::ssh_key(user, None, &key, None);
+            // A URL without a user is first asked for the name alone.
+            if cred_type.contains(git2::CredentialType::USERNAME)
+                && !cred_type.contains(git2::CredentialType::SSH_KEY)
+            {
+                return Cred::username(user);
             }
-            return Cred::ssh_key_from_agent(user);
+            let key = default_identity_key();
+            let offer = ssh_offer(ssh_asked, key.is_some());
+            ssh_asked += 1;
+            return match (offer, key) {
+                (SshOffer::Key, Some(key)) => Cred::ssh_key(user, None, &key, None),
+                (SshOffer::GiveUp, _) => Err(git2::Error::from_str(
+                    "the server accepted neither the ssh key file nor a key of the ssh-agent \
+                     — a key with a passphrase has to be loaded into a running ssh-agent",
+                )),
+                _ => Cred::ssh_key_from_agent(user),
+            };
         }
         let token = owned.as_deref().unwrap_or("");
         let matches_host = reqwest::Url::parse(req_url)
             .map(|u| u.scheme() == "https" && u.host_str() == Some(host.as_str()))
             .unwrap_or(false);
         if token.is_empty() || !matches_host {
-            // Anonymous for anything but the configured host: public clones
-            // still work, private ones fail with a clear auth error.
-            return Cred::default();
+            // The callback only runs when the server wants a login. The
+            // system's own logon (Negotiate/NTLM) is offered where the server
+            // takes it; otherwise say plainly that there is no token for
+            // this host, instead of libgit2's note about credential types.
+            // The vault token never goes to a host that is not the
+            // configured one.
+            if cred_type.contains(git2::CredentialType::DEFAULT) {
+                return Cred::default();
+            }
+            let asked = reqwest::Url::parse(req_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| "the server".to_string());
+            return Err(git2::Error::from_str(&format!(
+                "{asked} asks for a login and there is no token for it — the stored GitHub \
+                 token is only sent to the GitHub address set in the settings"
+            )));
         }
         let user = username_from_url.unwrap_or("x-access-token");
         Cred::userpass_plaintext(user, token)
@@ -675,6 +838,15 @@ pub async fn github_repo_create(
 /// every body read per endpoint, so a huge repo can never flood the IPC bus.
 const MAX_LIST_ITEMS: usize = 50;
 const MAX_LIST_BYTES: usize = 512 * 1024;
+/// Pull request entries carry two whole repository objects each, issue
+/// entries their full text: one page of 50 can pass MAX_LIST_BYTES.
+const MAX_WIDE_LIST_BYTES: usize = 4 << 20;
+/// Branch names are short, and a base branch that is not in the list cannot
+/// be picked: read past the first page.
+const MAX_BRANCHES: usize = 500;
+const BRANCHES_PER_PAGE: usize = 100;
+/// Pages read at most for one list.
+const MAX_PAGES: usize = 6;
 const MAX_OBJECT_BYTES: usize = 64 * 1024;
 const MAX_RATE_BYTES: usize = 16 * 1024;
 const MAX_TITLE_CHARS: usize = 256;
@@ -872,16 +1044,8 @@ fn parse_comment(v: &serde_json::Value) -> GithubComment {
 }
 
 /// The issues endpoint also returns pull requests; the list is issues only.
-fn split_issues(v: &serde_json::Value) -> Vec<serde_json::Value> {
-    v.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter(|item| item.get("pull_request").is_none())
-                .take(MAX_LIST_ITEMS)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+fn is_issue(item: &serde_json::Value) -> bool {
+    item.get("pull_request").is_none()
 }
 
 fn parse_list<T>(v: &serde_json::Value, parse: fn(&serde_json::Value) -> T) -> Vec<T> {
@@ -897,7 +1061,7 @@ fn parse_branch_names(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
         .map(|arr| {
             arr.iter()
-                .take(MAX_LIST_ITEMS)
+                .take(MAX_BRANCHES)
                 .filter_map(|b| b.get("name").and_then(|n| n.as_str()))
                 .map(str::to_string)
                 .collect()
@@ -939,7 +1103,7 @@ pub async fn github_pr_list(
         &base,
         &format!("/repos/{owner}/{repo}/pulls?state=open&per_page={MAX_LIST_ITEMS}"),
         None,
-        MAX_LIST_BYTES,
+        MAX_WIDE_LIST_BYTES,
     )
     .await
     .map_err(map_failure)?;
@@ -957,16 +1121,18 @@ pub async fn github_branch_list(
     let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
     let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
     let token = read_token(&app).await?;
-    let v = api_request(
+    let branches = api_get_pages(
         &token,
         &base,
-        &format!("/repos/{owner}/{repo}/branches?per_page={MAX_LIST_ITEMS}"),
-        None,
+        &format!("/repos/{owner}/{repo}/branches"),
+        BRANCHES_PER_PAGE,
+        MAX_BRANCHES,
         MAX_LIST_BYTES,
+        |_| true,
     )
     .await
     .map_err(map_failure)?;
-    Ok(parse_branch_names(&v))
+    Ok(parse_branch_names(&serde_json::Value::Array(branches)))
 }
 
 #[tauri::command]
@@ -1021,16 +1187,21 @@ pub async fn github_issue_list(
     let owner = validate_slug(&owner, "owner").map_err(input_failure)?;
     let repo = validate_slug(&repo, "repository").map_err(input_failure)?;
     let token = read_token(&app).await?;
-    let v = api_request(
+    // Pull requests come mixed in and are dropped: a single page can hold
+    // nothing but them (dependency bots), so the list reads on until it has
+    // its issues.
+    let issues = api_get_pages(
         &token,
         &base,
-        &format!("/repos/{owner}/{repo}/issues?state=open&per_page={MAX_LIST_ITEMS}"),
-        None,
-        MAX_LIST_BYTES,
+        &format!("/repos/{owner}/{repo}/issues?state=open"),
+        MAX_LIST_ITEMS,
+        MAX_LIST_ITEMS,
+        MAX_WIDE_LIST_BYTES,
+        is_issue,
     )
     .await
     .map_err(map_failure)?;
-    Ok(split_issues(&v).iter().map(parse_issue).collect())
+    Ok(issues.iter().map(parse_issue).collect())
 }
 
 #[tauri::command]
@@ -1123,9 +1294,10 @@ pub async fn github_issue_comments(
     let v = api_request(
         &token,
         &base,
-        &format!("/repos/{owner}/{repo}/issues/{number}/comments"),
+        // Without it the API hands out 30, fewer than the list shows.
+        &format!("/repos/{owner}/{repo}/issues/{number}/comments?per_page={MAX_LIST_ITEMS}"),
         None,
-        MAX_LIST_BYTES,
+        MAX_WIDE_LIST_BYTES,
     )
     .await
     .map_err(map_failure)?;
@@ -1173,9 +1345,17 @@ pub async fn github_rate_limit(
 /// The GitHub identity of the open workspace repository: origin's owner/repo,
 /// parsed from https or ssh remote URLs. None when there is no origin or it
 /// names no GitHub-style path — the graph then hides its GitHub extras.
+///
+/// With `base_url` the origin also has to live on that host: a GitLab or
+/// Bitbucket origin is then None instead of an `owner/repo` the GitHub API
+/// would be asked about.
 #[tauri::command]
-pub async fn github_repo_origin(path: String) -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(move || origin_blocking(&path))
+pub async fn github_repo_origin(
+    path: String,
+    base_url: Option<String>,
+) -> Result<Option<String>, String> {
+    let base = base_url.as_deref().map(validate_base_url).transpose()?;
+    tokio::task::spawn_blocking(move || origin_blocking(&path, base.as_ref()))
         .await
         .map_err(|e| format!("origin task failed: {e}"))?
 }
@@ -1290,7 +1470,7 @@ fn slug_on_host(url: &str, base: &reqwest::Url) -> Option<String> {
     parse_origin_owner_repo(&format!("https://{host}{}", url.path()))
 }
 
-fn origin_blocking(raw: &str) -> Result<Option<String>, String> {
+fn origin_blocking(raw: &str, base: Option<&reqwest::Url>) -> Result<Option<String>, String> {
     let path = crate::commands::fs::validate_path(raw)?;
     let repo = match git2::Repository::discover(&path) {
         Ok(repo) => repo,
@@ -1302,14 +1482,27 @@ fn origin_blocking(raw: &str) -> Result<Option<String>, String> {
     let Ok(url) = remote.url() else {
         return Ok(None);
     };
-    Ok(parse_origin_owner_repo(url))
+    Ok(match base {
+        Some(base) => slug_on_host(url, base),
+        None => parse_origin_owner_repo(url),
+    })
 }
 
 /// owner/repo from a remote URL: `https://host/owner/repo(.git)`,
-/// `git@host:owner/repo(.git)` or a bare `owner/repo`. Anything else —
-/// a foreign path, extra segments — is None rather than a guess.
+/// `ssh://git@host/owner/repo(.git)`, `git@host:owner/repo(.git)` or a bare
+/// `owner/repo`. Anything else — a foreign path, extra segments — is None
+/// rather than a guess.
 fn parse_origin_owner_repo(url: &str) -> Option<String> {
     let trimmed = url.trim().trim_end_matches('/');
+    // The ssh:// form reads like the https one once user and port are gone.
+    let ssh_as_https;
+    let trimmed = if trimmed.starts_with("ssh://") {
+        let parsed = reqwest::Url::parse(trimmed).ok()?;
+        ssh_as_https = format!("https://{}{}", parsed.host_str()?, parsed.path());
+        ssh_as_https.trim_end_matches('/')
+    } else {
+        trimmed
+    };
     let path_part = if let Some(rest) = trimmed.strip_prefix("https://") {
         rest
     } else if let Some(rest) = trimmed.strip_prefix("http://") {
@@ -1524,6 +1717,18 @@ mod tests {
             parse_origin_owner_repo("https://github.com/me/repo"),
             Some("me/repo".to_string())
         );
+        assert_eq!(
+            parse_origin_owner_repo("ssh://git@github.com/me/repo.git"),
+            Some("me/repo".to_string())
+        );
+        assert_eq!(
+            parse_origin_owner_repo("ssh://git@github.com:22/me/repo.git"),
+            Some("me/repo".to_string())
+        );
+        assert_eq!(
+            parse_origin_owner_repo("ssh://git@github.com/me/repo/extra"),
+            None
+        );
         assert_eq!(parse_origin_owner_repo("https://github.com/me"), None);
         assert_eq!(
             parse_origin_owner_repo("https://github.com/me/repo/extra"),
@@ -1542,15 +1747,101 @@ mod tests {
         let repo = git2::Repository::init(dir.path()).unwrap();
         // No origin yet: the graph hides its GitHub extras.
         assert_eq!(
-            origin_blocking(&dir.path().to_string_lossy()).unwrap(),
+            origin_blocking(&dir.path().to_string_lossy(), None).unwrap(),
             None
         );
         repo.remote("origin", "https://github.com/maik/nornstudio.git")
             .unwrap();
         assert_eq!(
-            origin_blocking(&dir.path().to_string_lossy()).unwrap(),
+            origin_blocking(&dir.path().to_string_lossy(), None).unwrap(),
             Some("maik/nornstudio".to_string())
         );
+        // With the configured host given, an origin elsewhere is no GitHub
+        // repository.
+        let github = validate_base_url("https://github.com").unwrap();
+        let other = validate_base_url("https://git.example.com").unwrap();
+        let path = dir.path().to_string_lossy();
+        assert!(origin_blocking(&path, Some(&github)).unwrap().is_some());
+        assert_eq!(origin_blocking(&path, Some(&other)).unwrap(), None);
+    }
+
+    #[test]
+    fn ssh_offers_each_source_once() {
+        assert_eq!(ssh_offer(0, true), SshOffer::Key);
+        assert_eq!(ssh_offer(1, true), SshOffer::Agent);
+        assert_eq!(ssh_offer(2, true), SshOffer::GiveUp);
+        assert_eq!(ssh_offer(0, false), SshOffer::Agent);
+        assert_eq!(ssh_offer(1, false), SshOffer::GiveUp);
+    }
+
+    #[test]
+    fn redirects_are_followed_on_the_same_origin_only() {
+        let at = "https://api.github.com/repos/old/name/pulls?state=open";
+        assert_eq!(
+            same_origin_redirect(at, 301, Some("https://api.github.com/repositories/1/pulls"))
+                .as_deref(),
+            Some("https://api.github.com/repositories/1/pulls")
+        );
+        assert_eq!(
+            same_origin_redirect(at, 307, Some("/repositories/1/pulls")).as_deref(),
+            Some("https://api.github.com/repositories/1/pulls")
+        );
+        // Another host, scheme or port never gets the token.
+        for elsewhere in [
+            "https://example.com/repositories/1/pulls",
+            "http://api.github.com/repositories/1/pulls",
+            "https://api.github.com:8443/repositories/1/pulls",
+            "https://user@api.github.com/x",
+            "//example.com/x",
+        ] {
+            assert_eq!(same_origin_redirect(at, 301, Some(elsewhere)), None);
+        }
+        assert_eq!(same_origin_redirect(at, 200, Some("/x")), None);
+        assert_eq!(same_origin_redirect(at, 301, None), None);
+    }
+
+    #[test]
+    fn pages_are_read_until_the_list_is_full_or_ends() {
+        let pr = |n: u32| serde_json::json!({"number": n, "pull_request": {"url": "x"}});
+        let issue = |n: u32| serde_json::json!({"number": n});
+        // A full page of pull requests only: nothing kept, more to read.
+        let mut out = Vec::new();
+        let prs = serde_json::Value::Array((0..3).map(pr).collect());
+        assert!(take_page(&mut out, &prs, 3, 2, is_issue));
+        assert!(out.is_empty());
+        // The next page fills the list: no further page, nothing past the cap.
+        let mixed = serde_json::json!([issue(7), pr(8), issue(9), issue(10)]);
+        assert!(!take_page(&mut out, &mixed, 3, 2, is_issue));
+        assert_eq!(out.len(), 2);
+        assert_eq!(parse_issue(&out[1]).number, 9);
+        // A short page is the last one; an answer that is no list ends it too.
+        let mut out = Vec::new();
+        assert!(!take_page(
+            &mut out,
+            &serde_json::json!([issue(1)]),
+            3,
+            5,
+            is_issue
+        ));
+        assert_eq!(out.len(), 1);
+        assert!(!take_page(
+            &mut out,
+            &serde_json::json!({"message": "x"}),
+            3,
+            5,
+            is_issue
+        ));
+    }
+
+    #[test]
+    fn gh_is_asked_for_the_configured_host() {
+        let host = |raw: &str| gh_hostname(&validate_base_url(raw).unwrap());
+        assert_eq!(host("https://github.com"), "github.com");
+        assert_eq!(host("https://api.github.com"), "github.com");
+        assert_eq!(host("https://git.example.com/api/v3"), "git.example.com");
+        assert!(gh_env_kept("XDG_CONFIG_HOME"));
+        assert!(!gh_env_kept("GITHUB_TOKEN"));
+        assert_eq!(gh_env_kept("AppData"), cfg!(windows));
     }
 
     #[test]
@@ -1664,12 +1955,19 @@ mod tests {
             )
         );
 
-        // The issues endpoint also returns PRs; split_issues must drop them.
+        // The issues endpoint also returns PRs; they must be dropped.
         let mixed = serde_json::json!([
             {"number": 1, "title": "issue", "state": "open", "user": {"login": "a"}, "comments": 0, "body": "the body"},
             {"number": 2, "title": "a PR", "state": "open", "user": {"login": "a"}, "comments": 0, "pull_request": {"url": "x"}}
         ]);
-        let issues = split_issues(&mixed);
+        let mut issues = Vec::new();
+        take_page(
+            &mut issues,
+            &mixed,
+            MAX_LIST_ITEMS,
+            MAX_LIST_ITEMS,
+            is_issue,
+        );
         assert_eq!(issues.len(), 1);
         assert_eq!(parse_issue(&issues[0]).number, 1);
         assert_eq!(parse_issue(&issues[0]).body.as_str(), "the body");
@@ -1687,12 +1985,12 @@ mod tests {
             {"name": "main"}, {"name": "feature/x"}, {"nope": 1}, "stray"
         ]));
         assert_eq!(branches, vec!["main".to_string(), "feature/x".to_string()]);
-        let many: Vec<serde_json::Value> = (0..MAX_LIST_ITEMS + 5)
+        let many: Vec<serde_json::Value> = (0..MAX_BRANCHES + 5)
             .map(|i| serde_json::json!({"name": format!("b{i}")}))
             .collect();
         assert_eq!(
             parse_branch_names(&serde_json::json!(many)).len(),
-            MAX_LIST_ITEMS
+            MAX_BRANCHES
         );
     }
 

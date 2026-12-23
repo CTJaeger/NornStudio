@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Push works for a new branch when the repository has exactly one remote.
+  Not done: "Publish" button and "new branch" — new UI.
+- Builds and package installs no longer flood the app with file events.
+  Deliberately narrower than proposed: `target`, `dist`, `.svelte-kit`
+  stay (the tree shows them), and metadata changes stay (a mode change is
+  a git change).
+- Clone, pull and push say plainly when there is no token for the server.
+- Pull request and issue lists keep working after a repository was
+  renamed.
+- The repository picker lists up to 300 repositories.
+- The preview shows the page title right after loading and no longer
+  reports a missing favicon. Not done: accepting `confirm`/`prompt` —
+  changes the tool's interface, a design decision.
+- With the debug log on, Windows writes it to the app's local data
+  folder. Not done: file log always on, menu item, deleting old files —
+  the code records "rotated files are kept, never deleted" as the owner's
+  decision (2026-12-10); needs a decision.
+- Pasted images with a transparent background keep their dark content
+  readable.
+- A new repository shows its branch name before the first commit. Not
+  done: the hint for a cut-off status list — UI text.
+
+### Fixed
+
+- A file that was staged and then edited again now also appears under
+  "Changes", so the newer edit can be staged. Note for merging: the
+  one-line change in SourceControlView.svelte (the `unstaged` filter,
+  line 27) is the only view edit; without it the new flag has no effect.
+  If the stage/discard work rewrote that line, keep `e.unstaged` as the
+  filter.
+- The diff now shows for files in folders like `src/routes/[id]/`.
+- Very large diffs are cut off reliably instead of loading in full.
+- Clicking a new, untracked file shows its content as added lines.
+- Pull no longer merges a different branch when the tracked branch was
+  deleted on the server.
+- A merging pull asks to commit or unstage staged changes first instead
+  of putting them into the merge commit.
+- A pull without a configured git identity fails before it changes
+  anything.
+- The first commit of a freshly initialised repository can be made in the
+  source-control view.
+- SSH remotes fall back to the ssh-agent when the key file is not
+  accepted, and fail with a clear message instead of hanging. Not done:
+  "agent first". The existing comment records a live finding that an
+  empty agent breaks the connection, and whether a key with a passphrase
+  reaches the fallback depends on libssh2 — both need a real server to
+  verify.
+- A mistyped GitHub token no longer replaces the working one.
+- The issue list shows issues also when the newest entries of the
+  repository are all pull requests.
+- The pull request list loads for repositories with many open pull
+  requests.
+- The base branch of a pull request can be picked in repositories with
+  more than 50 branches. Not done: "more comments exist" needs a place in
+  the UI.
+- Importing the login of the GitHub CLI takes the one for the configured
+  server.
+- The repository page recognises origins written as `ssh://…`. Open for
+  the view owner: `RepositoryView.svelte` still calls
+  `githubRepoOrigin(path)` without the base URL, so the host check is not
+  active yet.
+- A site the user allows opens on the first try, also when the preview
+  was not running yet.
+- Switching the preview back to desktop also restores the desktop browser
+  identification.
+- Opening another `#/route` of the page already shown no longer waits 15
+  seconds.
+- A missing project file is reported as missing instead of asking to
+  allow a site of that name.
+- Leftover preview browser profiles of a crashed run are cleaned up. Not
+  done: the sweep on Linux/macOS — a second running instance could own
+  such a folder there.
+- Closing the preview while it is still starting really closes it.
+- Files with two dots in their name show in the git status and can be
+  staged.
+- The file tree and git status keep updating while a build or install is
+  writing files. Not done (frontend stores, not in this area): showing
+  the failure in the status line (`ui.svelte.ts` swallows it), and the
+  project check of the payload in `git.svelte.ts`.
+- Times in the log file are marked as UTC.
+- The preview's site check for the assistant was tightened.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

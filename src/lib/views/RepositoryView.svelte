@@ -39,7 +39,7 @@
 		void (async () => {
 			try {
 				const [o, status] = await Promise.all([
-					githubRepoOrigin(path),
+					githubRepoOrigin(path, baseUrl),
 					githubAuthStatus()
 				]);
 				if (!stale) {

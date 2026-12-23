@@ -178,6 +178,8 @@ struct Conn {
     out: mpsc::UnboundedSender<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     next: AtomicU64,
+    /// The browser's side ended: nothing will be answered any more.
+    closed: AtomicBool,
 }
 
 impl Conn {
@@ -185,6 +187,11 @@ impl Conn {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
+            // Checked under the lock the reader clears the list under: a call
+            // is either dropped by it or never enters.
+            if self.closed.load(Ordering::Relaxed) {
+                return Err(CLOSED.to_string());
+            }
             pending.insert(id, tx);
         }
         self.out
@@ -199,6 +206,15 @@ impl Conn {
                 }
                 Err(format!("the preview did not answer ({method})"))
             }
+        }
+    }
+
+    /// The connection ended: whoever still waits for an answer hears
+    /// "closed" now instead of running into the timeout.
+    fn close(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            self.closed.store(true, Ordering::Relaxed);
+            pending.clear();
         }
     }
 
@@ -274,9 +290,48 @@ struct Session {
     navigations: AtomicU64,
     /// The model made the last move, not the user.
     agent: AtomicBool,
+    /// Model steps in flight. While one runs, every navigation counts as the
+    /// model's, whatever the user does in the panel at the same moment.
+    acting: AtomicU64,
+    /// The phone's browser identification is set and has to be taken back
+    /// for the desktop view.
+    phone_agent: AtomicBool,
     process: Mutex<Option<Process>>,
     emit: Emit,
 }
+
+/// Marks a model step for as long as it lives.
+struct Acting<'a>(&'a AtomicU64);
+
+impl<'a> Acting<'a> {
+    fn start(count: &'a AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Acting(count)
+    }
+}
+
+impl Drop for Acting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Sites the user allowed before a preview was running; the session that
+/// starts next takes them over.
+static ALLOWED_AHEAD: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn take_allowed_ahead() -> HashSet<String> {
+    ALLOWED_AHEAD
+        .lock()
+        .map(|mut ahead| std::mem::take(&mut *ahead))
+        .unwrap_or_default()
+}
+
+/// Counts the user's "close": a preview that was still starting when it came
+/// ends as soon as it is up.
+static CLOSES: AtomicU64 = AtomicU64::new(0);
+const CLOSED_EARLY: &str = "the preview was closed while it started";
 
 static SESSION: LazyLock<Mutex<Option<Arc<Session>>>> = LazyLock::new(|| Mutex::new(None));
 static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -372,6 +427,14 @@ impl Session {
                     json!({ "userAgent": PHONE_AGENT }),
                 )
                 .await?;
+            self.phone_agent.store(true, Ordering::Relaxed);
+        } else if self.phone_agent.swap(false, Ordering::Relaxed) {
+            // An empty value restores the browser's own identification; left
+            // in place, pages would keep serving their phone layout.
+            let _ = self
+                .conn
+                .call("Emulation.setUserAgentOverride", json!({ "userAgent": "" }))
+                .await;
         }
         let frame_scale = v.scale.min(2.0);
         let _ = self.conn.call("Page.stopScreencast", json!({})).await;
@@ -488,11 +551,9 @@ impl Session {
             }
             "Network.responseReceived" => {
                 let status = params["response"]["status"].as_u64().unwrap_or(0);
-                if status >= 400 {
-                    self.problem(format!(
-                        "HTTP {status} {}",
-                        text(&params["response"]["url"])
-                    ));
+                let url = text(&params["response"]["url"]);
+                if status >= 400 && !is_favicon_probe(&url) {
+                    self.problem(format!("HTTP {status} {url}"));
                 }
             }
             "Network.loadingFailed" => {
@@ -503,10 +564,12 @@ impl Session {
                         .get(&text(&params["requestId"]))
                         .cloned()
                         .unwrap_or_default();
-                    self.problem(format!(
-                        "failed to load {url}: {}",
-                        text(&params["errorText"])
-                    ));
+                    if !is_favicon_probe(&url) {
+                        self.problem(format!(
+                            "failed to load {url}: {}",
+                            text(&params["errorText"])
+                        ));
+                    }
                 }
             }
             "Fetch.requestPaused" => self.on_request(params),
@@ -524,7 +587,8 @@ impl Session {
             && match Url::parse(url) {
                 Ok(parsed) => {
                     let inner = self.inner();
-                    let agent = self.agent.load(Ordering::Relaxed);
+                    let agent = self.agent.load(Ordering::Relaxed)
+                        || self.acting.load(Ordering::Relaxed) > 0;
                     let outside_files =
                         parsed.scheme() == "file" && !is_local(&parsed, inner.root.as_deref());
                     agent && (outside_files || !may_use(&parsed, &inner))
@@ -550,6 +614,39 @@ impl Session {
                 .send("Fetch.continueRequest", json!({ "requestId": id }));
         }
     }
+}
+
+/// The browser asks every site for `/favicon.ico` by itself; a page that
+/// has none is not faulty.
+fn is_favicon_probe(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.path() == "/favicon.ico")
+}
+
+/// Only a deliberate act makes the next navigation the user's: a click, a
+/// key, typed text. The pointer passing over the panel or the wheel leads
+/// nowhere, and must not open the way for a step of the model that is
+/// under way.
+fn is_user_act(event: &Value) -> bool {
+    match event["kind"].as_str() {
+        Some("mouse") => matches!(
+            event["type"].as_str(),
+            Some("mousePressed" | "mouseReleased")
+        ),
+        Some("key" | "text") => true,
+        _ => false,
+    }
+}
+
+/// A name that ends like a file of a web project, before any `/`, `?` or `#`.
+fn looks_like_file(input: &str) -> bool {
+    let name = input.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        [
+            "html", "htm", "xhtml", "php", "md", "svg", "pdf", "css", "js", "mjs", "json", "txt",
+            "xml", "png", "jpg", "jpeg", "gif", "webp",
+        ]
+        .contains(&ext.to_ascii_lowercase().as_str())
+    })
 }
 
 /// A local page: loopback addresses and the files of the open project.
@@ -622,6 +719,11 @@ fn address(input: &str, root: Option<&Path>, for_model: bool) -> Result<Url, Str
     };
     if let Some(file) = file {
         return Url::from_file_path(&file).map_err(|()| format!("not a file path: {input}"));
+    }
+    // `index.html` that is not there is a missing file, not a site the user
+    // would have to allow.
+    if looks_like_file(input) {
+        return Err(format!("{input} was not found in the project"));
     }
     static DOMAIN: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?$").expect("static pattern")
@@ -802,12 +904,18 @@ async fn ensure(emit: Emit, base: &Path, root: Option<&Path>) -> Result<Arc<Sess
         if let Some(root) = root {
             session.inner().root = Some(root.to_path_buf());
         }
+        session.inner().allowed.extend(take_allowed_ahead());
         return Ok(session);
     }
+    let closes = CLOSES.load(Ordering::Relaxed);
     let exe = find_browser().ok_or_else(|| {
         "no Microsoft Edge, Google Chrome, Chromium or Brave was found for the preview".to_string()
     })?;
     std::fs::create_dir_all(base).map_err(|e| format!("no folder for the preview: {e}"))?;
+    // Windows runs Norn Studio once, and no preview is up here: every
+    // profile in the folder is a leftover of a run that was ended hard.
+    #[cfg(windows)]
+    sweep_stale_profiles(base);
     let profile = tempfile::Builder::new()
         .prefix("norn-preview-")
         .tempdir_in(base)
@@ -866,12 +974,43 @@ async fn ensure(emit: Emit, base: &Path, root: Option<&Path>) -> Result<Arc<Sess
         job,
     };
     match connect(emit, process, root).await {
-        Ok(session) => Ok(session),
+        Ok(session) => {
+            // The user closed the panel while the browser was starting: there
+            // was no session to end then, so it ends now.
+            if CLOSES.load(Ordering::Relaxed) != closes {
+                close_now();
+                return Err(CLOSED_EARLY.to_string());
+            }
+            session.inner().allowed.extend(take_allowed_ahead());
+            Ok(session)
+        }
         Err((process, e)) => {
             if let Some(process) = process {
                 process.end();
             }
+            // Allowed for the preview that did not come up; asked again
+            // with the next try.
+            drop(take_allowed_ahead());
             Err(e)
+        }
+    }
+}
+
+/// Removes the browser profiles a crashed run left in the preview folder.
+#[cfg(any(windows, test))]
+fn sweep_stale_profiles(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // file_type does not follow links: only real folders of ours go.
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("norn-preview-")
+            && entry.file_type().is_ok_and(|t| t.is_dir());
+        if ours {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -960,6 +1099,7 @@ async fn connect(
             out: tx,
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
         },
         inner: Mutex::new(Inner {
             root: root.map(Path::to_path_buf),
@@ -969,6 +1109,8 @@ async fn connect(
         loaded: Notify::new(),
         navigations: AtomicU64::new(0),
         agent: AtomicBool::new(false),
+        acting: AtomicU64::new(0),
+        phone_agent: AtomicBool::new(false),
         process: Mutex::new(Some(process)),
         emit,
     });
@@ -997,9 +1139,22 @@ async fn connect(
                 }
             } else if let Some(method) = value.get("method").and_then(Value::as_str) {
                 reader.on_event(method, &value["params"]);
+                // The panel's title follows the page, not only the model's
+                // looks. Asked from a task of its own: the reader cannot
+                // wait for an answer it has to read itself.
+                if method == "Page.loadEventFired" {
+                    let session = Arc::clone(&reader);
+                    tokio::spawn(async move {
+                        if let Ok(Value::String(title)) = session.eval("document.title").await {
+                            session.inner().title = title;
+                            session.emit_state();
+                        }
+                    });
+                }
             }
         }
         // The browser went away: the preview is closed.
+        reader.conn.close();
         let mine = SESSION
             .lock()
             .ok()
@@ -1049,6 +1204,8 @@ async fn connect(
 }
 
 fn close_now() {
+    // What was allowed for a preview that ends here does not pass on.
+    drop(take_allowed_ahead());
     let session = SESSION.lock().ok().and_then(|mut s| s.take());
     if let Some(session) = session {
         if let Some(process) = session.process.lock().ok().and_then(|mut p| p.take()) {
@@ -1091,6 +1248,13 @@ impl Session {
                     ""
                 }
             ));
+        }
+        // A move inside the open document (only the #fragment changes) loads
+        // nothing: the protocol leaves `loaderId` out then, and the load
+        // event this would wait for never comes.
+        if result.get("loaderId").is_none() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            return Ok(());
         }
         if tokio::time::timeout(LOAD_TIMEOUT, notified).await.is_err() && self.inner().loading {
             // The page never said it arrived. Say so in the log the model
@@ -1370,10 +1534,24 @@ pub fn approval_target(name: &str, arguments: &str, root: &Path) -> Result<Optio
 
 /// The user allowed the site: for the rest of the preview session.
 pub fn allow(url: &str) {
-    if let (Some(session), Ok(url)) = (current(), Url::parse(url))
-        && let Some(host) = url.host_str()
-    {
-        session.inner().allowed.insert(host.to_ascii_lowercase());
+    let Some(host) = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    else {
+        return;
+    };
+    match current() {
+        Some(session) => {
+            session.inner().allowed.insert(host);
+        }
+        // No preview yet — the call that was just allowed starts it. Kept
+        // for that session, or its first request would be stopped and the
+        // user asked a second time.
+        None => {
+            if let Ok(mut ahead) = ALLOWED_AHEAD.lock() {
+                ahead.insert(host);
+            }
+        }
     }
 }
 
@@ -1414,6 +1592,7 @@ async fn execute_inner(
             .ok_or_else(|| "the preview is not open; open a page with preview_open".to_string())?
     };
     session.agent.store(true, Ordering::Relaxed);
+    let _acting = Acting::start(&session.acting);
     match name {
         "preview_open" => {
             let url = address(args["url"].as_str().unwrap_or_default(), Some(root), true)?;
@@ -1583,7 +1762,12 @@ async fn history_step(session: &Session, back: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn preview_open(app: AppHandle, url: String, root: Option<String>) -> Result<(), String> {
     let root = root.map(PathBuf::from);
-    let session = ensure(emitter(&app), &profile_base(&app)?, root.as_deref()).await?;
+    let session = match ensure(emitter(&app), &profile_base(&app)?, root.as_deref()).await {
+        Ok(session) => session,
+        // The user closed it again before it was up: nothing to report.
+        Err(e) if e == CLOSED_EARLY => return Ok(()),
+        Err(e) => return Err(e),
+    };
     session.agent.store(false, Ordering::Relaxed);
     if url.trim().is_empty() {
         return Ok(());
@@ -1651,7 +1835,9 @@ pub async fn preview_device(phone: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn preview_input(event: Value) -> Result<(), String> {
     let session = current().ok_or_else(|| CLOSED.to_string())?;
-    session.agent.store(false, Ordering::Relaxed);
+    if is_user_act(&event) {
+        session.agent.store(false, Ordering::Relaxed);
+    }
     let pick = |keys: &[&str]| {
         let mut out = serde_json::Map::new();
         for key in keys {
@@ -1739,6 +1925,7 @@ pub async fn preview_pick(x: f64, y: f64) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn preview_close() {
+    CLOSES.fetch_add(1, Ordering::Relaxed);
     close_now();
 }
 
@@ -1880,6 +2067,75 @@ mod tests {
         assert!(phone.contains("phone view"), "{phone}");
         assert!(frames.load(Ordering::Relaxed) > 0);
         shutdown();
+    }
+
+    #[test]
+    fn a_missing_project_file_is_no_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path());
+        for missing in ["index.html", "README.md", "page.php?x=1", "app.js#top"] {
+            let err = address(missing, root, true).unwrap_err();
+            assert!(err.contains("was not found in the project"), "{err}");
+        }
+        // Sites, also with a file in their path, stay sites.
+        assert_eq!(
+            address("example.com/index.html", root, true)
+                .unwrap()
+                .as_str(),
+            "https://example.com/index.html"
+        );
+        assert!(address("example.org", root, false).is_ok());
+    }
+
+    #[test]
+    fn only_deliberate_input_counts_as_the_users_move() {
+        let mouse = |kind: &str| json!({ "kind": "mouse", "type": kind });
+        assert!(!is_user_act(&mouse("mouseMoved")));
+        assert!(!is_user_act(&json!({ "kind": "wheel", "deltaY": 40 })));
+        assert!(is_user_act(&mouse("mousePressed")));
+        assert!(is_user_act(&mouse("mouseReleased")));
+        assert!(is_user_act(&json!({ "kind": "key", "type": "keyDown" })));
+        assert!(is_user_act(&json!({ "kind": "text", "text": "a" })));
+        assert!(!is_user_act(&json!({ "kind": "other" })));
+
+        let steps = AtomicU64::new(0);
+        {
+            let _one = Acting::start(&steps);
+            let _two = Acting::start(&steps);
+            assert_eq!(steps.load(Ordering::Relaxed), 2);
+        }
+        assert_eq!(steps.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_site_allowed_before_the_start_waits_for_the_session() {
+        // No preview runs in the unit tests: the host is kept for the next.
+        allow("https://Example.com/path");
+        assert!(take_allowed_ahead().contains("example.com"));
+        assert!(take_allowed_ahead().is_empty());
+        allow("not an address");
+        assert!(take_allowed_ahead().is_empty());
+    }
+
+    #[test]
+    fn leftover_profiles_are_swept_and_nothing_else() {
+        let base = tempfile::tempdir().unwrap();
+        let stale = base.path().join("norn-preview-abc123");
+        std::fs::create_dir_all(stale.join("Default")).unwrap();
+        std::fs::write(stale.join("Default/Cookies"), "x").unwrap();
+        std::fs::create_dir(base.path().join("other")).unwrap();
+        std::fs::write(base.path().join("norn-preview-file"), "x").unwrap();
+        sweep_stale_profiles(base.path());
+        assert!(!stale.exists());
+        assert!(base.path().join("other").is_dir());
+        assert!(base.path().join("norn-preview-file").is_file());
+    }
+
+    #[test]
+    fn favicon_probes_are_no_page_faults() {
+        assert!(is_favicon_probe("http://localhost:5173/favicon.ico"));
+        assert!(!is_favicon_probe("http://localhost:5173/img/favicon.ico"));
+        assert!(!is_favicon_probe("http://localhost:5173/app.js"));
     }
 
     #[test]
