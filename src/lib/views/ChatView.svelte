@@ -260,7 +260,8 @@ function stepKind(name: string): StepKind {
 	if (name.startsWith('mcp__')) return 'other';
 	if (name === 'search') return 'search';
 	if (name.startsWith('web_')) return 'web';
-	if (['memory_note', 'generate_image', 'report_finding'].includes(name)) return 'other';
+	if (['memory_note', 'generate_image', 'run_comfy_workflow', 'report_finding'].includes(name))
+		return 'other';
 	return 'read';
 }
 

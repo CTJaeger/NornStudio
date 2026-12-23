@@ -8,6 +8,7 @@ pub mod changes;
 pub mod chat;
 pub mod checkpoints;
 pub mod clipboard;
+pub mod comfy_workflows;
 pub mod command_guard;
 pub mod context;
 pub mod conversations;

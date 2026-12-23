@@ -1095,6 +1095,13 @@ pub fn start_turn(
             } else {
                 Vec::new()
             };
+            // ComfyUI's own templates that run on that server, as far as the
+            // Tools page checked them and the user left them on.
+            let comfy_workflows_spec = comfy_base
+                .as_deref()
+                .filter(|_| tools_enabled)
+                .and_then(|base| crate::commands::comfy_workflows::tool_spec(&app_for_task, base));
+            let comfy_workflows_on = comfy_workflows_spec.is_some();
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             };
@@ -1358,6 +1365,9 @@ pub fn start_turn(
                 }
                 if generate_image_on {
                     specs.push(generate_image_spec());
+                }
+                if let Some(spec) = &comfy_workflows_spec {
+                    specs.push(spec.clone());
                 }
                 // Only while the conversation holds a picture to save.
                 if file_tools_on && attached_image(&history, None).is_ok() {
@@ -1726,6 +1736,19 @@ pub fn start_turn(
                         let arguments = call.arguments.clone();
                         crate::commands::tools::generate_image(&base, &arguments, &app_for_gen)
                             .await
+                    } else if comfy_workflows_on
+                        && call.name == crate::commands::comfy_workflows::TOOL_NAME
+                    {
+                        // Same endpoint rule as generate_image: only the base
+                        // the Tools page sent on this turn.
+                        let base = comfy_base.clone().unwrap_or_default();
+                        crate::commands::comfy_workflows::run(
+                            &app_for_task,
+                            &base,
+                            &call.arguments,
+                            workspace_root.as_deref(),
+                        )
+                        .await
                     } else if web_tools_on && call.name == "web_search" {
                         crate::commands::web_search::search(&app_for_task, &call.arguments).await
                     } else if web_tools_on && call.name == "web_fetch" {

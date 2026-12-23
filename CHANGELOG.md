@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Abort merge: a pull that ended in conflicts can be taken back from the
   source control pane; the files read as before the pull, other
   uncommitted changes stay.
+- ComfyUI's own workflows as tools: the Tools page checks which of
+  ComfyUI's official templates run on a connected server as they are
+  (open-source, every model file present) and lists them, each one
+  switched on or off. The model can run the ones left on: video from text
+  or an image, segmentation, depth, 3D and more, with the fields each
+  template exposes and image, video or audio files from the project. The
+  results land next to generated images. Templates that do not run are
+  listed with the reason, such as the model file that is missing.
 
 ### Changed
 

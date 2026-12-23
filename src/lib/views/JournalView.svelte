@@ -11,7 +11,14 @@ const LIMIT = 500;
  *  the desktop: the filter is for checking what was executed. */
 const KINDS: Record<string, string[]> = {
 	commands: ['run_command', 'ssh', 'desktop'],
-	writes: ['write_file', 'edit_file', 'save_attachment', 'memory_note', 'generate_image'],
+	writes: [
+		'write_file',
+		'edit_file',
+		'save_attachment',
+		'memory_note',
+		'generate_image',
+		'run_comfy_workflow'
+	],
 	web: ['web_search', 'web_fetch']
 };
 const SORTED = Object.values(KINDS).flat();

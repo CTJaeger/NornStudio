@@ -1035,6 +1035,56 @@ export function scanHost(host: string): Promise<ScanReport> {
 	return invoke<ScanReport>('scan_host', { host });
 }
 
+/** One field of a ComfyUI workflow the model may set. */
+export interface ComfyParam {
+	key: string;
+	label: string;
+	kind: 'text' | 'int' | 'float' | 'bool' | 'choice';
+	default: unknown;
+	min: number | null;
+	max: number | null;
+	choices: string[];
+}
+
+/** ComfyUI's official templates that run on one server (commands/comfy_workflows.rs). */
+export interface ComfyCatalog {
+	base: string;
+	comfyVersion: string;
+	templatesVersion: string;
+	scannedAt: number;
+	checked: number;
+	workflows: {
+		name: string;
+		title: string;
+		description: string;
+		media: string;
+		params: ComfyParam[];
+		files: { key: string; label: string; kind: string }[];
+	}[];
+	/** Checked templates that do not run on this server, and why. */
+	skipped?: {
+		name: string;
+		title: string;
+		media: string;
+		reason: 'models' | 'unsupported' | 'fixed' | 'unreadable';
+		detail: string;
+	}[];
+	off: string[];
+}
+
+export function comfyWorkflowsGet(base: string): Promise<ComfyCatalog | null> {
+	return invoke<ComfyCatalog | null>('comfy_workflows_get', { base });
+}
+
+/** Matches the server's template list against the model files it holds. */
+export function comfyWorkflowsScan(base: string): Promise<ComfyCatalog> {
+	return invoke<ComfyCatalog>('comfy_workflows_scan', { base });
+}
+
+export function comfyWorkflowSwitch(base: string, name: string, on: boolean): Promise<ComfyCatalog> {
+	return invoke<ComfyCatalog>('comfy_workflow_switch', { base, name, on });
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1c: skills library (commands/skills.rs)
 // ---------------------------------------------------------------------------
