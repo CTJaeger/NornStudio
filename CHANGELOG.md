@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A command that takes longer is no longer ended** — a clone, a test
+  run or a download that outlasts the wait runs on in the terminal; the
+  model reads its output there and can stop it, as with a dev server.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added

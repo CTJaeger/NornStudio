@@ -138,7 +138,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                       only suggest manual steps if the command fails or is denied. \
                       The user approves every command (the card shows the exact \
                       argv and working directory), so state plainly what it does. \
-                      stdout/stderr come back with the exit code. Set `background` \
+                      stdout/stderr come back with the exit code. A command that \
+                      takes longer than the call waits is not ended: it runs on in \
+                      the terminal and the result names its number for \
+                      `command_output` and `stop_command`. Set `background` \
                       for a program that keeps running (a dev server, a watcher): \
                       it runs on in the terminal and the call returns after a few \
                       seconds with the output so far and the command's number. \
@@ -555,6 +558,24 @@ async fn run_inner(
     shown: bool,
     background: bool,
 ) -> Result<String, String> {
+    let wait = if background {
+        BACKGROUND_WAIT
+    } else {
+        timeout_for(argv)
+    };
+    run_timed(argv, cwd, shown, background, wait).await
+}
+
+/// `timeout` is how long the call waits. A command in the terminal that
+/// outlasts it runs on there and the model reads on with `command_output`;
+/// one nobody could see or stop afterwards is ended.
+async fn run_timed(
+    argv: &[String],
+    cwd: &Path,
+    shown: bool,
+    background: bool,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     if !cwd.is_dir() {
         return Err(format!(
             "working directory is not a directory: {}",
@@ -617,11 +638,6 @@ async fn run_inner(
 
     let out = Capture::of(child.stdout.take().expect("piped stdout"), term_id);
     let err = Capture::of(child.stderr.take().expect("piped stderr"), term_id);
-    let timeout = if background {
-        BACKGROUND_WAIT
-    } else {
-        timeout_for(argv)
-    };
     let ended = tokio::select! {
         status = child.wait() => Ended::Exit(status),
         () = tokio::time::sleep(timeout) => Ended::Time,
@@ -649,7 +665,9 @@ async fn run_inner(
                 Err(format!("command exited with code {code}\n{body}"))
             }
         }
-        Ended::Time if background || may_stay_open(argv) => {
+        // A clone, a test run or a download that takes longer is not broken:
+        // ending it threw the work away (and the model started it again).
+        Ended::Time if term.is_some() || background || may_stay_open(argv) => {
             let pid = child.id().unwrap_or_default();
             let note = match &term {
                 Some(term) => format!(
@@ -1304,6 +1322,29 @@ mod tests {
         assert!(stopped.is_err());
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
         assert!(!dir.path().join("mark.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_command_that_outlasts_the_wait_runs_on_in_the_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let argv = ["cmd", "/c", "ping -n 3 127.0.0.1 >nul & echo x > mark.txt"];
+        #[cfg(not(windows))]
+        let argv = ["sh", "-c", "sleep 2; echo x > mark.txt"];
+        let argv: Vec<String> = argv.map(String::from).to_vec();
+        let wait = std::time::Duration::from_millis(500);
+        let said = run_timed(&argv, dir.path(), true, false, wait)
+            .await
+            .unwrap();
+        assert!(said.contains("still running"), "{said}");
+        assert!(said.contains("command_output"), "{said}");
+        assert!(!dir.path().join("mark.txt").exists());
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert!(dir.path().join("mark.txt").exists());
+
+        // Without a terminal entry nobody could stop it later: it is ended.
+        let hidden = run_timed(&argv, dir.path(), false, false, wait).await;
+        assert!(hidden.unwrap_err().contains("was killed"));
     }
 
     #[cfg(windows)]
