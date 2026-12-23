@@ -11,28 +11,45 @@
 /** Rough chars-per-token estimate shared with the backend estimator. */
 export const CHARS_PER_TOKEN = 4;
 
+/** Flat token cost of one image, the same number the backend estimator uses
+ *  (IMAGE_TOKEN_ESTIMATE in runner.rs): a server counts image tokens from the
+ *  pixel size, never from the payload length. */
+export const IMAGE_TOKEN_ESTIMATE = 2048;
+
+/** What the counts need to know about one attachment. */
+export interface ContextAttachment {
+	data?: string | null;
+	kind?: string;
+}
+
 /** Structural message shape the char counts need. */
 export interface ContextMsg {
 	content: string;
-	attachments?: { data?: string | null }[];
+	attachments?: ContextAttachment[];
 	superseded?: boolean;
 }
 
-/** Base64 chars of a message's attachments — the token cost images/PDFs/text
- *  files add on top of `content`. Counted at the same chars/4 rate as text
- *  (the ROADMAP's base64-len/4 estimate), so the compaction trigger sees the
- *  real window pressure an attachment-heavy history creates. */
-export function attachmentChars(m: { attachments?: { data?: string | null }[] }): number {
+/** Chars a message's attachments add on top of `content`, by the backend's
+ *  rule so both sides judge the same history alike: an image is a flat
+ *  IMAGE_TOKEN_ESTIMATE, every other file its payload at the chars/4 rate of
+ *  text, a placeholder without payload nothing. Counting an image by its
+ *  base64 length made one screenshot weigh ~50k tokens here and 2k there —
+ *  the strip read far over 100% without a calibration and an image message
+ *  alone broke the keep budget of a small window. */
+export function attachmentChars(m: { attachments?: ContextAttachment[] }): number {
 	if (!m.attachments) return 0;
 	let n = 0;
-	for (const a of m.attachments) n += a.data?.length ?? 0;
+	for (const a of m.attachments) {
+		if (!a.data) continue;
+		n += a.kind === 'image' ? IMAGE_TOKEN_ESTIMATE * CHARS_PER_TOKEN : a.data.length;
+	}
 	return n;
 }
 
 /** Chars ONE message contributes to the model context. */
 export function messageInContextChars(m: {
 	content: string;
-	attachments?: { data?: string | null }[];
+	attachments?: ContextAttachment[];
 }): number {
 	return m.content.length + attachmentChars(m);
 }

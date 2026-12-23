@@ -60,7 +60,10 @@ import {
 	type Usage
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
-import { noToolsFlag, turnEstimate } from '../turn-fidelity';
+import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
+import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
+import { droppedNames, freshNames } from '../attach-notice';
+import { stoppedStreams } from '../orphans';
 import { isImageMime, visionSupported } from '../attachments';
 import {
 	CHARS_PER_TOKEN,
@@ -71,6 +74,7 @@ import {
 } from '../compaction';
 import { t } from '../i18n';
 import { notifyAway } from '../notify';
+import { agents } from './agents.svelte';
 import { rules } from './rules.svelte';
 import { settings } from './settings.svelte';
 import { ui } from './ui.svelte';
@@ -791,9 +795,9 @@ class ChatStore {
 
 	/** Messages sent while another turn runs, each bound to the conversation
 	 *  it was typed in; flushed in order when that turn ends. */
-	private queued = $state<{ conversationId: string; text: string; attachments: Attachment[] }[]>(
-		[]
-	);
+	private queued = $state<QueuedMsg<Attachment>[]>([]);
+	/** Placeholder attachments already named in a "not sent" notice. */
+	private payloadNoticed = new Set<string>();
 	/** Slugs the chat picker currently knows (ChatView keeps them in sync on
 	 *  every refresh). Extraction intersects with this, so pasted paths like
 	 *  `/etc` only become invocations when they really name a loadable
@@ -860,7 +864,12 @@ class ChatStore {
 		const idx = this.queued.findIndex((q) => q.conversationId === conversationId);
 		if (idx === -1) return;
 		const entry = this.queued[idx];
-		this.queued = this.queued.filter((_, i) => i !== idx);
+		// The turn is over: whatever it did not take is handed to nothing now,
+		// so a later turn's `injected` event can never retire it.
+		this.queued = clearInjected(
+			this.queued.filter((_, i) => i !== idx),
+			conversationId
+		);
 		// The queued notice must not linger once the queue actually drains
 		// (user report 2026-12-11 — it stayed in the status bar until a
 		// manual close). Only clear it when it is still the visible status.
@@ -937,6 +946,21 @@ class ChatStore {
 	init(): void {
 		if (this.loaded || !browser) return;
 		this.loaded = true;
+		// A turn stopped from the agents view is aborted in the backend without
+		// a closing event on its channel: settle its stream here like the
+		// chat's own Stop, or the conversation stays "running" for good.
+		$effect.root(() => {
+			$effect(() => {
+				if (stoppedStreams(agents.tasks, Object.values(this.streams)).length === 0) return;
+				// Outside the effect: stop() reads and writes the stream state.
+				// Looked up again there, so a stream settled meanwhile is not
+				// stopped twice.
+				queueMicrotask(() => {
+					const ids = stoppedStreams(agents.tasks, Object.values(this.streams));
+					for (const id of ids) void this.stop(id);
+				});
+			});
+		});
 		// Providers: validate every entry, but quarantine the rejects instead of
 		// dropping them — a drop plus any later persist made the loss permanent.
 		const rawAll = loadRawList(PROVIDERS_KEY);
@@ -1425,18 +1449,34 @@ class ChatStore {
 		}
 	}
 
+	/** An answer to a card did not reach the backend: the turn still waits
+	 *  there (without a time limit), so the card comes back and the error
+	 *  shows — a card that stayed gone left Stop as the only way out. Not when
+	 *  the backend no longer holds the card (nothing waits) or the stream has
+	 *  moved on. */
+	private answerFailed(stream: ChatStream, err: unknown, restore: () => void): void {
+		const message = String(err);
+		if (message.includes('no such pending')) return;
+		if (this.streams[stream.conversationId]?.channel !== stream.channel) return;
+		if (stream.approval || stream.question) return;
+		restore();
+		stream.waitSince = Date.now();
+		this.error = message;
+		this.errorPersistent = false;
+	}
+
 	/** Answers a parked write_file / run_command approval (Phase 1f / 3a).
-	 *  Clears the card immediately — the Rust side resumes (or denies on
-	 *  timeout) on its own;
-	 *  a failed IPC just means the answer never arrived, and the card is
-	 *  gone either way. */
+	 *  Clears the card immediately — the Rust side resumes on its own; when
+	 *  the answer does not arrive, the card comes back (answerFailed). */
 	resolveApproval(decision: 'allow' | 'always' | 'deny', reason = ''): void {
 		const stream = this.activeStream;
 		const approval = stream?.approval;
 		if (!stream || !approval) return;
 		stream.approval = undefined;
 		ChatStore.noteWaited(stream);
-		void chatToolDecision(approval.id, decision, reason).catch(() => undefined);
+		void chatToolDecision(approval.id, decision, reason).catch((err: unknown) =>
+			this.answerFailed(stream, err, () => (stream.approval = approval))
+		);
 		if (decision === 'always' && approval.forFolder) {
 			if (approval.class === 'write') this.writeAccess = true;
 			else this.commandAccess = true;
@@ -1496,8 +1536,8 @@ class ChatStore {
 	}
 
 	/** Answers a parked ask_user question with the chosen option's text or
-	 *  the free-text line; the card clears immediately, like resolveApproval
-	 *  — a failed IPC just means the answer never arrived. */
+	 *  the free-text line; the card clears immediately, like resolveApproval,
+	 *  and comes back when the answer does not arrive. */
 	answerQuestion(answer: string): void {
 		const stream = this.activeStream;
 		const question = stream?.question;
@@ -1507,7 +1547,12 @@ class ChatStore {
 		// The transcript keeps the answer next to the question.
 		const asked = stream.tools.find((tool) => tool.name === 'ask_user' && tool.ok === undefined);
 		if (asked) asked.answer = answer;
-		void chatQuestionAnswer(question.id, answer).catch(() => undefined);
+		void chatQuestionAnswer(question.id, answer).catch((err: unknown) =>
+			this.answerFailed(stream, err, () => {
+				stream.question = question;
+				if (asked) asked.answer = undefined;
+			})
+		);
 	}
 
 	addProvider(p: Provider): void {
@@ -2032,30 +2077,33 @@ class ChatStore {
 	}
 
 	/** Sends a user turn; resolves when the stream finished or failed.
+	 *  The result says whether the message was taken (written to the history
+	 *  or queued); false means nothing was written and the caller still owns
+	 *  the text.
 	 *  `attachments` (Phase 1g) ride with the turn: images/PDFs/text files the
 	 *  composer collected. An attachment-only turn (no text) is valid. */
-	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<void> {
+	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<boolean> {
 		const trimmed = text.trim();
-		if (!trimmed && attachments.length === 0) return;
+		if (!trimmed && attachments.length === 0) return false;
 		// The target conversation: the active one for the composer, an explicit
 		// id for a background queue flush (4c — a turn's queue resumes without
 		// yanking the view to it).
 		let conv = convId !== undefined ? this.conversations.find((c) => c.id === convId) : this.active;
 		if (!conv) {
-			if (convId !== undefined) return; // deleted between queue and flush
+			if (convId !== undefined) return false; // deleted between queue and flush
 			const fresh = this.activeProvider;
 			if (!fresh) {
 				this.error = t('chat.noProvider');
-				return;
+				return false;
 			}
 			this.newConversation(fresh);
 			conv = this.active;
-			if (!conv) return;
+			if (!conv) return false;
 		}
 		const provider = this.providerFor(conv);
 		if (!provider) {
 			this.error = t('chat.noProvider');
-			return;
+			return false;
 		}
 		// A turn is already running FOR THIS CONVERSATION: queue the message
 		// instead of dropping it. Other conversations stream in parallel (4c).
@@ -2063,17 +2111,29 @@ class ChatStore {
 		// land it in a conversation the user switched to. Stop discards the
 		// queue (the user cancelled on purpose).
 		if (this.isBusy(conv.id)) {
-			this.queued = [...this.queued, { conversationId: conv.id, text: trimmed, attachments }];
-			ui.setStatus(t('chat.queuedTitle'));
 			// Mid-turn injection (user ask 2026-12-10): the running turn drains
 			// the injection at its next round boundary and joins the message
 			// inline. The queued entry stays until the `injected` event retires
 			// it — if the turn ends first, the flush sends it as its own turn.
+			// Only a real turn takes one: a compaction turn has no second round,
+			// so a message handed to it would vanish there.
 			const live = this.streams[conv.id];
-			if (live && attachments.length === 0) {
-				void chatInject(live.channel, trimmed).catch(() => undefined);
+			const inject = live?.mode === 'turn' && attachments.length === 0;
+			const queuedId = newId();
+			this.queued = [
+				...this.queued,
+				{ id: queuedId, conversationId: conv.id, text: trimmed, attachments, injected: inject }
+			];
+			ui.setStatus(t('chat.queuedTitle'));
+			if (live && inject) {
+				// A hand-over that failed never produces an `injected` event:
+				// the entry is a plain queued one again.
+				void chatInject(live.channel, trimmed).catch(() => {
+					const entry = this.queued.find((q) => q.id === queuedId);
+					if (entry) entry.injected = false;
+				});
 			}
-			return;
+			return true;
 		}
 
 		// Model is captured BEFORE the status await: the await can let the user
@@ -2093,7 +2153,8 @@ class ChatStore {
 			await this.statusInflight;
 			// Stop during this await: nothing has been written yet — abort cleanly
 			// instead of launching a turn the user cancelled before it started.
-			if (this.cancelIds[conv.id]) return;
+			// Not accepted: the caller puts the text back into the composer.
+			if (this.cancelIds[conv.id]) return false;
 			// Auto-compaction: before this turn lands, a history crossing the
 			// trigger ratio is summarized first. A failed compaction leaves the
 			// history untouched; the turn proceeds and the error shows.
@@ -2114,13 +2175,13 @@ class ChatStore {
 				const outcome = await this.compact(conv, provider, model, this.contextWindow);
 				// The conversation can be deleted while compaction runs: the captured
 				// conv is then detached and the turn would vanish — drop the send.
-				if (!this.conversations.some((c) => c.id === conv.id)) return;
+				if (!this.conversations.some((c) => c.id === conv.id)) return true;
 				if (outcome === 'cancelled') {
 					// Stop during the pre-turn compaction cancels the whole send: the
 					// user message stays visible with a cancelled assistant slot and
 					// no answer is streamed. stop() already set the error.
 					this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
-					return;
+					return true;
 				}
 				// Success leaves a compacted history, failure the original — either
 				// way this turn proceeds. Errors set DURING compaction must survive
@@ -2144,13 +2205,13 @@ class ChatStore {
 				turnWindow = await this.windowForConversation(conv, provider, model);
 			}
 			// Same liveness guard for the no-compaction path.
-			if (!this.conversations.some((c) => c.id === conv.id)) return;
+			if (!this.conversations.some((c) => c.id === conv.id)) return true;
 			// Stop may have landed while compaction was finishing (stop() then only
 			// set the cancel flag); re-check before the turn is committed or the
 			// cancelled turn would stream anyway.
 			if (this.cancelIds[conv.id]) {
 				this.writeCancelledTurn(conv, trimmed, model, provider, attachments);
-				return;
+				return true;
 			}
 			// A compaction claimed the conversation WHILE this send was suspended
 			// (autoResumeAfterCompact compacts right after a paused turn's done,
@@ -2168,10 +2229,10 @@ class ChatStore {
 			) {
 				this.queued = [
 					...this.queued,
-					{ conversationId: conv.id, text: trimmed, attachments }
+					{ id: newId(), conversationId: conv.id, text: trimmed, attachments }
 				];
 				ui.setStatus(t('chat.queuedTitle'));
-				return;
+				return true;
 			}
 			conv.messages = [
 				...conv.messages,
@@ -2220,8 +2281,20 @@ class ChatStore {
 			// The calibration anchor counts attachment payload too, so it stays in
 			// the same units as the estimate (inContextChars).
 			const historyChars = active.reduce((sum, m) => sum + messageInContextChars(m), 0);
-			if (skipped.length) {
-				ui.setStatus(t('chat.attachNoPayload').replace('{names}', skipped.join(', ')));
+			// Said once per conversation and file: a reloaded chat carries its
+			// placeholders in every later turn, and the same notice on each
+			// send told nothing new.
+			const unsaid = freshNames(this.payloadNoticed, conv.id, skipped);
+			if (unsaid.length) {
+				ui.setStatus(t('chat.attachNoPayload').replace('{names}', () => unsaid.join(', ')));
+			}
+			// The NEW message's own attachments the current model cannot take
+			// (an image attached before a switch to a text-only model): the
+			// bubble shows them, the model never sees them — say so.
+			const newMsg = conv.messages[assistantIndex - 1];
+			const dropped = droppedNames(newMsg?.attachments, wireAttachments(newMsg, provider, model));
+			if (dropped.length) {
+				ui.setStatus(t('chat.attachNotAccepted').replace('{names}', () => dropped.join(', ')));
 			}
 			this.streams = {
 				...this.streams,
@@ -2373,11 +2446,9 @@ class ChatStore {
 								...conv!.messages,
 								{ role: 'user', content: event.payload.text, midTurn: true }
 							];
-							// Retire the queued entry it was typed from (the oldest
-							// injectable one; injections arrive in queue order).
-							const qi = this.queued.findIndex(
-								(q) => q.conversationId === conv!.id && q.attachments.length === 0
-							);
+							// Retire the queued entry it was typed from: the one
+							// handed to this turn with this text (see injectedIndex).
+							const qi = injectedIndex(this.queued, conv!.id, event.payload.text);
 							if (qi !== -1) {
 								this.queued = this.queued.filter((_, i) => i !== qi);
 								// Same as the flush path: an emptied queue retires
@@ -2439,8 +2510,12 @@ class ChatStore {
 								event.payload.held_without_tools
 							);
 							const workMs = Date.now() - state.startedAt;
+							// The next turn's estimate is calibrated on what the
+							// stored history cost, not on the last round with all
+							// its tool traffic (see calibrationTokens).
+							const calib = calibrationTokens(state.est0, event.payload.usage?.input_tokens);
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools, workMs);
+							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools, workMs, calib);
 							if (tools.some((tool) => tool.change)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
@@ -2471,10 +2546,10 @@ class ChatStore {
 				// leaving the streaming state stuck, and STOP the send: falling
 				// through would spawn the backend task for a turn nobody reads,
 				// holding a governor slot until the orphan ends.
-				if (this.streams[conv.id]?.channel !== channel) return;
+				if (this.streams[conv.id]?.channel !== channel) return true;
 				this.closeStream(conv.id);
 				void this.writeFinal(conv, assistantIndex, '', null, String(err));
-				return;
+				return true;
 			}
 			// Stop (or deleteConversation) may have landed DURING the listen await:
 			// spawning now would burn a governor slot on an orphan streaming to a
@@ -2484,7 +2559,7 @@ class ChatStore {
 			if (this.streams[conv.id]?.channel !== channel) {
 				this.unlistens[conv.id]?.();
 				delete this.unlistens[conv.id];
-				return;
+				return true;
 			}
 
 			try {
@@ -2551,7 +2626,7 @@ class ChatStore {
 			} catch (err) {
 				// Invoke-level failure (e.g. governor rejection) before streaming.
 				// Only finalize if nobody else already did (stop/done race).
-				if (this.streams[conv.id]?.channel !== channel) return;
+				if (this.streams[conv.id]?.channel !== channel) return true;
 				const text = this.streams[conv.id].text;
 				this.closeStream(conv.id);
 				void this.writeFinal(conv, assistantIndex, text, null, String(err));
@@ -2564,6 +2639,7 @@ class ChatStore {
 			delete rest[conv.id];
 			this.cancelIds = rest;
 		}
+		return true;
 	}
 
 	/** Aborts the running stream of one conversation (default: the active
@@ -2691,7 +2767,9 @@ class ChatStore {
 
 	/** Writes the final assistant message; single writer per turn.
 	 *  `historyChars` (the chars sent this turn) plus a reported
-	 *  `input_tokens` re-anchor the token estimate for the next turn.
+	 *  `input_tokens` re-anchor the token estimate for the next turn;
+	 *  `calibTokens` replaces that count when the caller knows what the
+	 *  history alone cost (a turn with tool rounds).
 	 *  `noTools` marks a turn that ended with zero tool calls while
 	 *  tools were available (fabrication guard): the bubble carries
 	 *  the "no tool use" mark.
@@ -2707,7 +2785,8 @@ class ChatStore {
 		tools?: ToolActivity[],
 		segments?: StreamSeg[],
 		noTools?: boolean,
-		workMs?: number
+		workMs?: number,
+		calibTokens?: number | null
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
 		const suggestion = failure ? null : findSuggestion(text);
@@ -2727,8 +2806,9 @@ class ChatStore {
 				: m
 		);
 		conv.usage = usage ?? conv.usage;
-		if (usage?.input_tokens != null && historyChars !== undefined) {
-			conv.contextBaseline = { tokens: usage.input_tokens, chars: historyChars };
+		const baseTokens = calibTokens ?? usage?.input_tokens;
+		if (baseTokens != null && historyChars !== undefined) {
+			conv.contextBaseline = { tokens: baseTokens, chars: historyChars };
 		}
 		conv.updatedAt = Date.now();
 		if (failure !== 'cancelled') {
@@ -3389,10 +3469,6 @@ class ChatStore {
 		if (this.compactingIds.has(conv.id) || this.streams[conv.id] !== undefined) {
 			return 'failed';
 		}
-		// Rewind safety net (Phase 3e): the pre-compaction history is captured
-		// before the summary replaces it. A failed capture surfaces as an error
-		// but never blocks the compaction.
-		void this.snapshot(conv, true);
 		// The window this compaction budgets against, CAPTURED up front: the
 		// caller passes the conversation's own resolved window (send(): the
 		// active one its gate just verified; autoResume: the per-conversation
@@ -3428,6 +3504,12 @@ class ChatStore {
 			}
 		}
 
+		// Rewind safety net (Phase 3e): the pre-compaction history is captured
+		// before the summary replaces it — only once the pre-check decided a
+		// summary turn runs at all, so a "fits already" exit leaves no point
+		// behind. A failed capture surfaces as an error but never blocks the
+		// compaction.
+		void this.snapshot(conv, true);
 		// One summary turn per attempt. A turn the BACKEND PAUSED mid-summary
 		// (Phase 2b) never produced a summary — its partial text must not be
 		// applied — and is retried ONCE with only the replaceable portion of

@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noToolsFlag, turnEstimate } from './turn-fidelity.ts';
+import { calibrationTokens, noToolsFlag, turnEstimate } from './turn-fidelity.ts';
 
 test('turnEstimate falls through to the raw value without a calibrated base', () => {
 	// Fresh conversation (no baseline): chars/4 is the only basis there is —
@@ -63,4 +63,20 @@ test('noToolsFlag marks only zero-round turns that reported work with tools avai
 	assert.equal(noToolsFlag(0, true, 2, true), false);
 	// Unknown payload (older backend): no flag rather than a wrong one.
 	assert.equal(noToolsFlag(undefined, true, 0, true), false);
+});
+
+test('calibrationTokens anchors on the first round, not on the tool traffic', () => {
+	// A tool-heavy turn: 60k went out in round 1, the last round carried 150k.
+	// The stored history costs what round 1 cost.
+	assert.equal(calibrationTokens(60000, 150000), 60000);
+	// A turn without tools: both are the same round.
+	assert.equal(calibrationTokens(42000, 42000), 42000);
+	// No anchored event seen: the reported usage stands, as before.
+	assert.equal(calibrationTokens(null, 42000), 42000);
+	assert.equal(calibrationTokens(undefined, 42000), 42000);
+	// The server reported less at the end (truncated prompt): never above it.
+	assert.equal(calibrationTokens(60000, 30000), 30000);
+	// No usage at all: no calibration.
+	assert.equal(calibrationTokens(60000, null), null);
+	assert.equal(calibrationTokens(null, undefined), null);
 });

@@ -352,6 +352,7 @@ export default {
 	'chat.attachRemove': 'Anhang entfernen',
 	'chat.visionUnsupported': 'Dieses Modell akzeptiert keine Bilder — Bildanhänge wurden übersprungen.',
 	'chat.attachNoPayload': 'Für {names} ist kein Inhalt gespeichert — hänge die Datei erneut an, um sie zu senden.',
+	'chat.attachNotAccepted': 'Das gewählte Modell kann {names} nicht lesen — nicht mitgesendet.',
 	'chat.visionOverride': 'Bilder',
 	'chat.visionAuto': 'Auto (vom Modell)',
 	'chat.visionAllowed': 'Erlaubt',

@@ -19,7 +19,9 @@ import { chat } from '../stores/chat.svelte';
 import { ui } from '../stores/ui.svelte';
 import { renderMarkdown } from '../markdown';
 import { baseName } from '../paths';
+import { externalHref } from '../links';
 import {
+	openExternalUrl,
 	skillsAddSource,
 	skillsRead,
 	skillsRemoveSource,
@@ -49,6 +51,16 @@ let previewLoading = $state(false);
 // rescans: the shell's startup scan prunes the registry but keeps no report
 // for the view to reuse, and the counts must reflect files changed outside
 // the app since the last scan.
+/** A link in a skill document never navigates the window: only an http(s)
+ *  address opens, in the system browser (as in the chat). */
+function onLinkClick(e: MouseEvent): void {
+	const anchor = (e.target as Element | null)?.closest('a');
+	if (!anchor) return;
+	e.preventDefault();
+	const url = externalHref(anchor.getAttribute('href'));
+	if (url) void openExternalUrl(url).catch((err: unknown) => ui.setStatus(String(err)));
+}
+
 onMount(() => {
 	rescan();
 });
@@ -423,7 +435,10 @@ $effect(() => {
 				{#if preview}
 					<!-- Skill bodies are user-authored like chat markdown; the
 					     renderer sanitizes before anything reaches the DOM. -->
-					<div class="markdown">{@html renderMarkdown(preview.body)}</div>
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div class="markdown" onclick={onLinkClick} onauxclick={onLinkClick}>
+						{@html renderMarkdown(preview.body)}
+					</div>
 				{/if}
 			{:else}
 				<div class="empty">{t('skills.previewEmpty')}</div>

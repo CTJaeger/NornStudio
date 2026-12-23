@@ -77,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The interface no longer flashes in English before switching to German.
 - Source control: the diff is up to date after staging, unstaging and
   committing.
+- Unsent text and attachments stay with their chat when you switch tabs.
+- Long answers stream more smoothly and long chats open faster.
+- The notice about attachments that are no longer stored appears once
+  instead of with every message.
+- No more superfluous automatic checkpoints when a compaction turns out
+  to be unnecessary.
 
 ### Fixed
 
@@ -278,6 +284,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   well.
 - Settings: chat, editor and image viewer can no longer be switched off
   (it left buttons without effect).
+- A message typed while the history was being compacted is no longer
+  lost, and a message added to a running turn is no longer sent twice.
+- Stopping a chat turn from the agents view now ends it in the chat as
+  well.
+- The context display after a turn with many tool calls shows what the
+  next turn really carries; needless compactions and wrong "still near
+  the limit" notices are gone.
+- A screenshot in a chat no longer makes the context display jump far
+  over 100 % or forces an early compaction.
+- When the selected model cannot read an attached file, the chat now says
+  that it was not sent.
+- A message that could not be sent stays in the message box instead of
+  disappearing.
+- A refusal reason typed for one approval card no longer carries over to
+  the next card.
+- If an answer to an approval or question card does not get through, the
+  card comes back instead of leaving the turn waiting.
+- Links in answers open in the system browser.
 
 ## [0.39.0] - 2026-12-20
 
