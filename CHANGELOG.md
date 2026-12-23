@@ -431,6 +431,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Existing files are edited where they are: a project file at the root
   whose name starts with debug, tmp, probe or scratch is no longer
   redirected into `.norn/`; only new scratch files park there.
+- Fetched pages keep their tables: table rows reached the model empty;
+  they now arrive one row per line with their cells.
 
 ## [0.39.0] - 2026-12-20
 

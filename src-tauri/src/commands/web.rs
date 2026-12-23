@@ -865,7 +865,12 @@ fn walk(node: &ego_tree::NodeRef<'_, scraper::Node>, out: &mut String, depth: us
                         walk(&child, out, depth);
                     }
                 }
-                "tr" => out.push('\n'),
+                "tr" => {
+                    for child in node.children() {
+                        walk(&child, out, depth);
+                    }
+                    out.push('\n');
+                }
                 // Inline tags and containers (div/section/article/main/
                 // body/table...) are both transparent: recurse, keep text.
                 _ => {
@@ -1461,6 +1466,25 @@ mod tests {
         // must never reach the output.
         assert!(text.contains("bad link"));
         assert!(!text.contains("void"));
+    }
+
+    #[test]
+    fn tables_keep_their_cells() {
+        let html = r##"<html><head><title>T</title></head><body><main>
+          <table>
+            <thead><tr><th>Model</th><th>Price</th></tr></thead>
+            <tbody>
+              <tr><td>Small</td><td>3 <a href="https://ex.com/p">USD</a></td></tr>
+              <tr><td>Large</td><td>15 USD</td></tr>
+            </tbody>
+          </table>
+        </main></body></html>"##;
+        let (_, text) = extract(html).unwrap();
+        let rows: Vec<&str> = text.lines().filter(|l| l.contains('|')).collect();
+        assert_eq!(rows.len(), 3, "{text}");
+        assert!(rows[0].contains("Model") && rows[0].contains("Price"));
+        assert!(rows[1].contains("Small") && rows[1].contains("[USD](https://ex.com/p)"));
+        assert!(rows[2].contains("Large") && rows[2].contains("15 USD"));
     }
 
     // -- live smoke (opt-in, NOT part of the default suite) -------------------
