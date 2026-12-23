@@ -684,6 +684,10 @@ class UiStore {
 		void git.refresh();
 	}
 
+	private isWorkspaceRoot(path: string): boolean {
+		return this.workspacePath !== null && pathWithin(this.workspacePath, path) === '';
+	}
+
 	/** Renames a tree entry to `newName` in the same directory; open tabs that
 	 *  point at the entry — or, for a folder, at anything inside it — follow
 	 *  the new path so saving keeps working. */
@@ -692,6 +696,8 @@ class UiStore {
 			this.setStatus(t('explorer.invalidName'));
 			return;
 		}
+		// Not the project folder itself: every stored path would go stale.
+		if (this.isWorkspaceRoot(oldPath)) return;
 		const parentPath = dirName(oldPath);
 		const target = joinPath(parentPath, newName);
 		try {
@@ -721,6 +727,7 @@ class UiStore {
 	async moveEntry(sourcePath: string, targetDir: string): Promise<void> {
 		const name = baseName(sourcePath);
 		const target = joinPath(targetDir, name);
+		if (this.isWorkspaceRoot(sourcePath)) return;
 		if (pathWithin(sourcePath, targetDir) !== null) {
 			this.setStatus(t('explorer.moveIntoSelf'));
 			return;
@@ -749,6 +756,7 @@ class UiStore {
 	 *  good where that fails. Directories go with everything inside; open tabs
 	 *  in the subtree are closed first, after the usual dirty-tab confirm. */
 	async deleteEntry(path: string): Promise<boolean> {
+		if (this.isWorkspaceRoot(path)) return false;
 		const name = baseName(path);
 		if (!window.confirm(t('explorer.trashConfirm').replace('{name}', name))) return false;
 		const doomed = this.tabs.filter((tab) => pathWithin(path, tab.path) !== null);

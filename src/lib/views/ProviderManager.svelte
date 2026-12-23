@@ -7,6 +7,7 @@
  * in the frontend. When the vault is locked, the store parks the request and
  * the unlock form below retries it automatically.
  */
+import { onMount } from 'svelte';
 import { t } from '../i18n';
 import {
 	CLAUDE_FAMILY_MODELS,
@@ -22,7 +23,25 @@ import { tools } from '../stores/tools.svelte';
 import Icon from '../components/Icon.svelte';
 import { providerIcon } from '../icons';
 
-let { onclose }: { onclose: () => void } = $props();
+let {
+	onclose,
+	editId = null
+}: {
+	onclose: () => void;
+	/** Opens the dialog with this provider's form. */
+	editId?: string | null;
+} = $props();
+
+/** The dialog takes the focus when it opens, so Escape works at once. */
+let backdropEl = $state<HTMLDivElement | null>(null);
+/** A click closes the dialog only when it also STARTED on the backdrop: a
+ *  text selection that ends outside is not a click on it. */
+let downOnBackdrop = false;
+onMount(() => {
+	backdropEl?.focus();
+	const p = editId === null ? undefined : chat.providers.find((x) => x.id === editId);
+	if (p) startEdit(p);
+});
 
 /** Draft of the provider being added/edited (id assigned on save). */
 let draft = $state<Provider | null>(null);
@@ -41,7 +60,11 @@ let editOriginal: Provider | null = null;
 let testingIds = $state<string[]>([]);
 let keyFor = $state<string | null>(null);
 let keyValue = $state('');
-let testResult = $state<{ id: string; ok: boolean; text: string } | null>(null);
+/** One result line per provider: two tests can run side by side. */
+let testResults = $state<Record<string, { ok: boolean; text: string }>>({});
+/** Outcome of the last key save, per provider. */
+let keyResults = $state<Record<string, { ok: boolean; text: string }>>({});
+let keySaving = $state(false);
 let unlocking = $state(false);
 let pw = $state('');
 let pw2 = $state('');
@@ -217,7 +240,7 @@ function remove(p: Provider): void {
 }
 
 async function test(p: Provider): Promise<void> {
-	testResult = { id: p.id, ok: false, text: t('chat.testing') };
+	testResults[p.id] = { ok: false, text: t('chat.testing') };
 	testingIds = [...testingIds, p.id];
 	// Status-bar "working" signal naming the provider under test; the finally
 	// below retires it on every exit (success, failure, throw) — and several
@@ -284,9 +307,9 @@ async function test(p: Provider): Promise<void> {
 				text += ` — ${t('chat.probeFound')}: ${t('chat.probeNone')}`;
 			}
 		}
-		testResult = { id: p.id, ok, text };
+		testResults[p.id] = { ok, text };
 	} catch (err) {
-		testResult = { id: p.id, ok: false, text: `${t('chat.testFail')}: ${String(err)}` };
+		testResults[p.id] = { ok: false, text: `${t('chat.testFail')}: ${String(err)}` };
 	} finally {
 		// Remove ONLY this test's id: another provider's test may still be
 		// running (testingIds is a list), and clearing the whole flag there
@@ -324,25 +347,64 @@ async function connect(p: Provider): Promise<void> {
 	}
 }
 
-function submitKey(): void {
-	const id = keyFor;
-	if (!id || !keyValue) return;
-	void chat.setKey(id, keyValue);
-	keyValue = '';
-	keyFor = null;
+/** Runs a store call that reports its failure through `chat.error` and
+ *  hands that failure back: the dialog covers the chat view (or the chat
+ *  view is not mounted at all), so the message has to appear here. */
+async function failureOf(call: () => Promise<void>): Promise<string | null> {
+	const before = chat.error;
+	chat.error = null;
+	await call();
+	const failure = chat.error;
+	chat.error = before;
+	return failure;
 }
 
-function submitUnlock(): void {
+async function submitKey(): Promise<void> {
+	const id = keyFor;
+	const value = keyValue;
+	if (!id || !value || keySaving) return;
+	keySaving = true;
+	delete keyResults[id];
+	const failure = await failureOf(() => chat.setKey(id, value));
+	keySaving = false;
+	if (failure !== null) {
+		// The form stays open with the typed key: nothing was stored.
+		keyResults[id] = { ok: false, text: failure };
+		return;
+	}
+	keyValue = '';
+	keyFor = null;
+	if (chat.pendingKey) {
+		// Parked until the vault is open: ask for the password right away.
+		unlocking = true;
+		return;
+	}
+	keyResults[id] = { ok: true, text: t('chat.keySaved') };
+	void refreshPresence();
+}
+
+async function submitUnlock(): Promise<void> {
 	if (!pw) return;
 	if (!chat.keys?.vault_exists && pw !== pw2) {
 		pwError = t('chat.passwordMismatch');
 		return;
 	}
 	pwError = null;
-	void chat.unlockVault(pw);
+	const password = pw;
+	const parked = chat.pendingKey?.providerId ?? null;
 	pw = '';
 	pw2 = '';
+	const failure = await failureOf(() => chat.unlockVault(password));
+	if (failure !== null) {
+		// Wrong password: the form stays open and says so.
+		pwError = failure;
+		return;
+	}
 	unlocking = false;
+	if (parked !== null && chat.pendingKey === null) {
+		keyResults[parked] = { ok: true, text: t('chat.keySaved') };
+		void refreshPresence();
+	}
 }
 </script>
 
@@ -351,8 +413,13 @@ function submitUnlock(): void {
 	role="dialog"
 	aria-modal="true"
 	aria-label={t('chat.providers')}
+	bind:this={backdropEl}
+	onpointerdown={(e) => {
+		downOnBackdrop = e.target === e.currentTarget;
+	}}
 	onclick={(e) => {
-		if (e.target === e.currentTarget) onclose();
+		// An open form holds unsaved input: only Cancel or Save leave it.
+		if (e.target === e.currentTarget && downOnBackdrop && draft === null) onclose();
 	}}
 	onkeydown={(e) => {
 		if (e.key === 'Escape') onclose();
@@ -563,8 +630,15 @@ function submitUnlock(): void {
 							title={armedDelete === p.id ? t('chat.deleteConfirm') : t('chat.delete')}>{armedDelete === p.id ? t('chat.deleteConfirm') : t('chat.delete')}</button
 						>
 					</div>
-					{#if testResult?.id === p.id}
-						<p class:ok={testResult.ok} class:bad={!testResult.ok}>{testResult.text}</p>
+					{#if testResults[p.id]}
+						<p class:ok={testResults[p.id].ok} class:bad={!testResults[p.id].ok}>
+							{testResults[p.id].text}
+						</p>
+					{/if}
+					{#if keyResults[p.id]}
+						<p class:ok={keyResults[p.id].ok} class:bad={!keyResults[p.id].ok}>
+							{keyResults[p.id].text}
+						</p>
 					{/if}
 					{#if connectMsg?.id === p.id}
 						<p class:ok={connectMsg.ok} class:bad={!connectMsg.ok}>{connectMsg.text}</p>
@@ -574,11 +648,11 @@ function submitUnlock(): void {
 							class="form inline"
 							onsubmit={(e) => {
 								e.preventDefault();
-								submitKey();
+								void submitKey();
 							}}
 						>
 							<input type="password" bind:value={keyValue} placeholder={t('chat.apiKey')} autocomplete="off" />
-							<button type="submit" class="primary">{t('chat.setKey')}</button>
+							<button type="submit" class="primary" disabled={keySaving}>{t('chat.setKey')}</button>
 						</form>
 					{/if}
 				</li>
@@ -597,7 +671,7 @@ function submitUnlock(): void {
 				<p>
 					{t(`chat.vaultMode.${chat.keys.mode}`)}
 					{#if chat.keys.mode === 'vaultfile'}
-						— {chat.keys.vault_unlocked ? t('chat.vaultUnlocked') : chat.keys.vault_exists ? t('chat.vaultLocked') : t('chat.noProviders')}
+						— {chat.keys.vault_unlocked ? t('chat.vaultUnlocked') : chat.keys.vault_exists ? t('chat.vaultLocked') : t('chat.vaultMissing')}
 					{/if}
 				</p>
 				{#if chat.keys.mode === 'vaultfile'}
@@ -608,7 +682,7 @@ function submitUnlock(): void {
 							class="form inline"
 							onsubmit={(e) => {
 								e.preventDefault();
-								submitUnlock();
+								void submitUnlock();
 							}}
 						>
 							<input type="password" bind:value={pw} placeholder={t('chat.masterPassword')} autocomplete="off" />
@@ -635,6 +709,8 @@ function submitUnlock(): void {
 		display: grid;
 		place-items: center;
 		z-index: 40;
+		/* Focused on open for Escape; it is not a control to mark. */
+		outline: none;
 	}
 	.dialog {
 		width: min(560px, 92vw);

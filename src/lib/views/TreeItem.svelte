@@ -6,7 +6,7 @@
  * are on screen. `empty` renders the "(empty)" placeholder of an expanded
  * empty directory (node is null then).
  */
-import { pathWithin } from '../paths';
+import { dirName, pathWithin } from '../paths';
 import type { TreeNode } from '../stores/ui.svelte';
 import { ui } from '../stores/ui.svelte';
 import { git } from '../stores/git.svelte';
@@ -37,6 +37,10 @@ const marker = $derived.by(() => {
 		? (git.dirStatus.get(rel) ?? null)
 		: (git.entryStatus.get(rel) ?? null);
 });
+
+/** The project folder itself: renaming, deleting or dragging it would pull
+ *  the open project out from under the app. */
+const isRoot = $derived(node !== null && node.entry.path === ui.rootNode?.entry.path);
 
 /** The rename input element; focused per rename session instead of an
  *  autofocus attribute (a11y: focus moves with the row, not on load). */
@@ -78,7 +82,7 @@ function onClick(): void {
 
 /** 2.5 row actions + drag & drop */
 function startRename(): void {
-	if (!node) return;
+	if (!node || isRoot) return;
 	ui.renamingPath = node.entry.path;
 	ui.renameDraft = node.entry.name;
 }
@@ -91,7 +95,7 @@ function commitRename(): void {
 }
 
 function onDragStart(e: DragEvent): void {
-	if (!node) return;
+	if (!node || isRoot) return;
 	ui.dragSource = node.entry.path;
 	e.dataTransfer?.setData('text/plain', node.entry.path);
 	if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
@@ -102,6 +106,8 @@ function onDragOver(e: DragEvent): void {
 	const src = ui.dragSource;
 	// A folder never drops onto itself or into its own subtree.
 	if (pathWithin(src, node.entry.path) !== null) return;
+	// It already lies in this folder: nothing to move.
+	if (dirName(src) === node.entry.path) return;
 	e.preventDefault();
 	if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
 	ui.dragOverPath = node.entry.path;
@@ -114,7 +120,9 @@ function onDrop(e: DragEvent): void {
 	const from = ui.dragSource;
 	ui.dragSource = null;
 	ui.dragOverPath = null;
-	if (from && from !== node.entry.path) void ui.moveEntry(from, node.entry.path);
+	if (from && from !== node.entry.path && dirName(from) !== node.entry.path) {
+		void ui.moveEntry(from, node.entry.path);
+	}
 }
 </script>
 
@@ -126,7 +134,7 @@ function onDrop(e: DragEvent): void {
 		role="treeitem"
 		aria-selected={ui.activeTabPath === node.entry.path}
 		tabindex="0"
-		draggable={ui.renamingPath !== node.entry.path}
+		draggable={!isRoot && ui.renamingPath !== node.entry.path}
 		ondragstart={onDragStart}
 		ondragend={() => {
 			ui.dragSource = null;
@@ -174,7 +182,7 @@ function onDrop(e: DragEvent): void {
 				aria-hidden="true"
 			></span>
 		{/if}
-		{#if ui.renamingPath !== node.entry.path}
+		{#if !isRoot && ui.renamingPath !== node.entry.path}
 			<span class="row-actions">
 				<button
 					class="icon-only"
@@ -204,7 +212,7 @@ function onDrop(e: DragEvent): void {
 {:else}
 	<div class="row muted" style="--depth: {depth}" role="treeitem" aria-selected={false}>
 		<span class="caret"> </span>
-		<span class="name">(empty)</span>
+		<span class="name">{t('explorer.emptyDir')}</span>
 	</div>
 {/if}
 

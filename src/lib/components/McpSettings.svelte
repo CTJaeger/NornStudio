@@ -305,6 +305,16 @@ async function saveSecrets(row: Row): Promise<boolean> {
 }
 
 async function remove(index: number): Promise<void> {
+	// The server goes with its stored secrets and there is no way back: ask,
+	// unless the row is still an empty new one.
+	const row = rows[index];
+	const name = row?.name.trim() ?? '';
+	if (
+		(name !== '' || row?.hasSecrets) &&
+		!window.confirm(t('mcp.removeConfirm').replace('{name}', name))
+	) {
+		return;
+	}
 	if (saveTimer) {
 		clearTimeout(saveTimer);
 		saveTimer = null;

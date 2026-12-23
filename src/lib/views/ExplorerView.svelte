@@ -16,7 +16,7 @@ import {
 	type FileBackup
 } from '../ipc';
 import { t } from '../i18n';
-import { baseName } from '../paths';
+import { baseName, dirName } from '../paths';
 import Icon from '../components/Icon.svelte';
 import TreeItem from './TreeItem.svelte';
 
@@ -74,9 +74,11 @@ async function pickFolder(): Promise<void> {
 }
 
 /** 2.5: inline create row — null = hidden, otherwise the kind being named.
- *  New entries land in the workspace root (drag & drop moves them after). */
+ *  The toolbar creates in the workspace root, a row's menu in its folder. */
 let creating = $state<'file' | 'dir' | null>(null);
 let createName = $state('');
+/** Folder the new entry goes into; null = the workspace root. */
+let createParent = $state<string | null>(null);
 /** The create input element; focused per session instead of an autofocus
  *  attribute (a11y: focus moves with the row, not on load). */
 let createInput = $state<HTMLInputElement | null>(null);
@@ -88,16 +90,45 @@ function submitCreate(): void {
 	const name = createName.trim();
 	const isDir = creating === 'dir';
 	const root = ui.rootNode;
+	const parent = createParent ?? root?.entry.path ?? null;
 	creating = null;
 	createName = '';
-	if (root && name !== '') void ui.createEntry(root.entry.path, name, isDir);
+	createParent = null;
+	if (root && parent && name !== '') void ui.createEntry(parent, name, isDir);
+}
+
+/** The tree row the open menu belongs to. */
+const menuNode = $derived.by(() => {
+	const path = ui.contextMenu?.path;
+	if (!path) return null;
+	return rows.find((r) => r.node?.entry.path === path)?.node ?? null;
+});
+const menuIsRoot = $derived(
+	ui.contextMenu !== null && ui.contextMenu.path === ui.rootNode?.entry.path
+);
+
+/** "New file/folder" from a row's menu: inside the folder, or next to the
+ *  file. The folder opens so the new entry is in sight. */
+function menuCreate(kind: 'file' | 'dir'): void {
+	const cm = ui.contextMenu;
+	const node = menuNode;
+	ui.contextMenu = null;
+	if (!cm) return;
+	if (node?.entry.is_dir) {
+		createParent = cm.path;
+		if (!node.expanded) void ui.toggleNode(node);
+	} else {
+		createParent = dirName(cm.path);
+	}
+	createName = '';
+	creating = kind;
 }
 
 /** 2.5: right-click row menu. Fixed-position, clamped so the menu never
  *  leaves the window; closes on outside pointerdown or Escape. */
 function contextMenuStyle(x: number, y: number): string {
 	const left = Math.max(4, Math.min(x, window.innerWidth - (showBackups ? 240 : 190)));
-	const top = Math.max(4, Math.min(y, window.innerHeight - (showBackups ? 250 : 120)));
+	const top = Math.max(4, Math.min(y, window.innerHeight - (showBackups ? 250 : 180)));
 	return `left: ${left}px; top: ${top}px`;
 }
 
@@ -172,6 +203,11 @@ $effect(() => {
 	};
 });
 
+// Selection, diff and notes of the source control belong to one project.
+$effect(() => {
+	scm.forWorkspace(ui.workspacePath);
+});
+
 // Catch-up on mount: changes that happened while the explorer wasn't
 // mounted (or a watcher that failed to start) show up without a manual
 // collapse/expand.
@@ -202,6 +238,7 @@ $effect(() => {
 				onclick={() => {
 					creating = 'file';
 					createName = '';
+					createParent = null;
 				}}
 				title={t('explorer.newFile')}
 				aria-label={t('explorer.newFile')}
@@ -213,6 +250,7 @@ $effect(() => {
 				onclick={() => {
 					creating = 'dir';
 					createName = '';
+					createParent = null;
 				}}
 				title={t('explorer.newFolder')}
 				aria-label={t('explorer.newFolder')}
@@ -236,12 +274,14 @@ $effect(() => {
 				class="create-input"
 				bind:this={createInput}
 				bind:value={createName}
+				title={createParent ?? undefined}
 				placeholder={creating === 'dir' ? t('explorer.folderName') : t('explorer.fileName')}
 				onkeydown={(e) => {
 					if (e.key === 'Enter') submitCreate();
 					if (e.key === 'Escape') {
 						creating = null;
 						createName = '';
+						createParent = null;
 					}
 				}}
 			/>
@@ -275,18 +315,28 @@ $effect(() => {
 						{t(deleted.length > 0 ? 'explorer.deletedFiles' : 'explorer.versions')}
 					</button>
 				{/if}
-				<button role="menuitem" onclick={menuRename}>{t('explorer.rename')}</button>
-				<button
-					role="menuitem"
-					class="danger"
-					onclick={() => {
-						const cm = ui.contextMenu;
-						ui.contextMenu = null;
-						if (cm) void ui.deleteEntry(cm.path);
-					}}
-				>
-					{t('explorer.delete')}
+				<button role="menuitem" onclick={() => menuCreate('file')}>
+					{t('explorer.newFile')}
 				</button>
+				<button role="menuitem" onclick={() => menuCreate('dir')}>
+					{t('explorer.newFolder')}
+				</button>
+				<!-- Not for the project folder itself: the open project would
+				     lose its path. -->
+				{#if !menuIsRoot}
+					<button role="menuitem" onclick={menuRename}>{t('explorer.rename')}</button>
+					<button
+						role="menuitem"
+						class="danger"
+						onclick={() => {
+							const cm = ui.contextMenu;
+							ui.contextMenu = null;
+							if (cm) void ui.deleteEntry(cm.path);
+						}}
+					>
+						{t('explorer.delete')}
+					</button>
+				{/if}
 			{/if}
 		</div>
 	{/if}
@@ -311,7 +361,14 @@ $effect(() => {
 					class="branch-select"
 					disabled={scm.busy !== null}
 					value={git.status.branch}
-					onchange={(e) => void scm.checkout(e.currentTarget.value)}
+					onchange={(e) => {
+						const el = e.currentTarget;
+						// A refused switch leaves the branch as it was; the field
+						// must say so too.
+						void scm.checkout(el.value).finally(() => {
+							el.value = git.status?.branch ?? el.value;
+						});
+					}}
 					title={t('scm.switchBranch')}
 				>
 					{#each scm.branches?.branches ?? [] as b (b.name)}

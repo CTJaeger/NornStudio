@@ -7,11 +7,20 @@ import { journalRead, type JournalEntry } from '../ipc';
 import { chat } from '../stores/chat.svelte';
 
 const LIMIT = 500;
+/** What runs something counts as a command, also on another machine or on
+ *  the desktop: the filter is for checking what was executed. */
 const KINDS: Record<string, string[]> = {
-	commands: ['run_command'],
-	writes: ['write_file', 'edit_file', 'memory_note', 'generate_image'],
+	commands: ['run_command', 'ssh', 'desktop'],
+	writes: ['write_file', 'edit_file', 'save_attachment', 'memory_note', 'generate_image'],
 	web: ['web_search', 'web_fetch']
 };
+const SORTED = Object.values(KINDS).flat();
+
+/** 'other' is the rest (MCP calls, the preview, reads): nothing is left
+ *  without a filter that shows it. */
+function ofKind(tool: string, wanted: string): boolean {
+	return wanted === 'other' ? !SORTED.includes(tool) : (KINDS[wanted]?.includes(tool) ?? false);
+}
 
 let entries = $state<JournalEntry[]>([]);
 let loaded = $state(false);
@@ -40,7 +49,7 @@ const shown = $derived.by(() => {
 	const q = query.trim().toLowerCase();
 	return entries.filter(
 		(e) =>
-			(!kind || KINDS[kind]?.includes(e.tool)) &&
+			(!kind || ofKind(e.tool, kind)) &&
 			(!q ||
 				`${e.tool} ${e.target} ${e.folder} ${e.detail} ${titles.get(e.chat) ?? ''}`
 					.toLowerCase()
@@ -71,6 +80,7 @@ function allowedBy(e: JournalEntry): string {
 			<option value="commands">{t('journal.kind.commands')}</option>
 			<option value="writes">{t('journal.kind.writes')}</option>
 			<option value="web">{t('journal.kind.web')}</option>
+			<option value="other">{t('journal.kind.other')}</option>
 		</select>
 	</div>
 	{#if loaded && shown.length === 0}

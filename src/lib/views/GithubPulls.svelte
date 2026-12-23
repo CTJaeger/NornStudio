@@ -13,6 +13,7 @@
 		githubRepoRemotes,
 		githubPrCreate,
 		githubIssueComments,
+		githubIssueComment,
 		openExternalUrl,
 		asGithubFailure,
 		type GithubPull,
@@ -26,7 +27,16 @@
 	import { t } from '../i18n';
 	import Icon from '../components/Icon.svelte';
 
-	let { baseUrl, origin }: { baseUrl: string; origin: string } = $props();
+	let {
+		baseUrl,
+		origin,
+		draft = $bindable()
+	}: {
+		baseUrl: string;
+		origin: string;
+		/** The create card's text; the page keeps it across tabs. */
+		draft: { open: boolean; title: string; body: string };
+	} = $props();
 	// Derived, not captured: a repository switch changes the origin prop and
 	// the list must follow it.
 	let info = $state<GithubRepoInfo | null>(null);
@@ -74,18 +84,52 @@
 	let commentsToken = 0;
 
 	async function loadComments(number: number): Promise<void> {
-		if (commentCache[number] !== undefined) return;
+		// The newest call owns the flag and the failure, also on a cache hit:
+		// another PR's failure or spinner must not stand under this one.
 		const token = ++commentsToken;
-		commentsLoading = true;
+		commentsLoading = false;
 		commentsFailure = null;
+		if (commentCache[number] !== undefined) return;
+		commentsLoading = true;
+		const list = loadToken;
 		try {
 			const result = await githubIssueComments(baseUrl, owner, repo, number);
-			if (token === commentsToken) commentCache[number] = result;
+			// The cache is per PR: an overtaken answer is still right for its
+			// own PR, as long as the list was not reloaded.
+			if (list === loadToken) commentCache[number] = result;
 		} catch (err) {
 			if (token === commentsToken) commentsFailure = asGithubFailure(err);
 		} finally {
 			if (token === commentsToken) commentsLoading = false;
 		}
+	}
+
+	/** Comment drafts per PR number, and the one being sent. */
+	let commentDrafts = $state<Record<number, string>>({});
+	let sending = $state(false);
+
+	/** A PR takes comments through the issue endpoint, like its list. */
+	async function sendComment(number: number): Promise<void> {
+		const text = commentDrafts[number] ?? '';
+		if (sending || text.trim() === '') return;
+		sending = true;
+		try {
+			await githubIssueComment(baseUrl, owner, repo, number, text);
+			ui.setStatus(t('git.issueCommented'), 'ok');
+			delete commentDrafts[number];
+			delete commentCache[number];
+			void loadComments(number);
+		} catch (err) {
+			ui.setStatus(asGithubFailure(err).message);
+		} finally {
+			sending = false;
+		}
+	}
+
+	/** GitHub's ISO time in the reader's own format. */
+	function formatWhen(iso: string): string {
+		const d = new Date(iso);
+		return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 	}
 
 	function toggleDetail(number: number): void {
@@ -106,9 +150,6 @@
 	/** Same guard for the branch list. */
 	let branchToken = 0;
 
-	let showCreate = $state(false);
-	let title = $state('');
-	let body = $state('');
 	let head = $state('');
 	let base = $state('');
 	let creating = $state(false);
@@ -228,13 +269,15 @@
 	});
 
 	function toggleCreate(): void {
-		showCreate = !showCreate;
+		draft.open = !draft.open;
 		createError = null;
 		// Discovery-first: the head branch is the one the user is on; with the
 		// branch list loaded the dropdown values are the safe ones.
-		if (showCreate) {
+		if (draft.open) {
 			if (head === '') head = currentBranch;
 			prefillBranches();
+			// A branch pushed since the tab opened belongs in the list.
+			if (ready) void loadBranches();
 		}
 	}
 
@@ -244,11 +287,19 @@
 		createError = null;
 		const headRef = sameRepo ? head : `${source.split('/')[0]}:${head}`;
 		try {
-			const pr = await githubPrCreate(baseUrl, owner, repo, title, body, headRef, base);
+			const pr = await githubPrCreate(
+				baseUrl,
+				owner,
+				repo,
+				draft.title,
+				draft.body,
+				headRef,
+				base
+			);
 			ui.setStatus(t('git.prCreated').replace('{n}', String(pr.number)), 'ok');
-			showCreate = false;
-			title = '';
-			body = '';
+			draft.open = false;
+			draft.title = '';
+			draft.body = '';
 			head = '';
 			await load();
 		} catch (err) {
@@ -277,7 +328,13 @@
 				{/each}
 			</select>
 		{/if}
-		<button title={t('git.refresh')} onclick={() => void load()}>
+		<button
+			title={t('git.refresh')}
+			onclick={() => {
+				void load();
+				if (ready) void loadBranches();
+			}}
+		>
 			<Icon name="refresh" size={13} />
 		</button>
 		<button title={t('git.prNewTitle')} onclick={toggleCreate}>
@@ -293,7 +350,7 @@
 		<p class="error">{failure.message}</p>
 	{/if}
 
-	{#if showCreate}
+	{#if draft.open}
 		<form
 			class="create"
 			onsubmit={(e) => {
@@ -304,11 +361,11 @@
 			<h3>{t('git.prNewTitle')}</h3>
 			<label>
 				<span>{t('git.prTitleLabel')}</span>
-				<input bind:value={title} maxlength={256} required />
+				<input bind:value={draft.title} maxlength={256} required />
 			</label>
 			<label>
 				<span>{t('git.prBodyLabel')}</span>
-				<textarea bind:value={body} rows={4}></textarea>
+				<textarea bind:value={draft.body} rows={4}></textarea>
 			</label>
 			{#if sources.length > 1}
 				<label>
@@ -367,7 +424,7 @@
 			<button
 				type="submit"
 				disabled={creating ||
-					title.trim() === '' ||
+					draft.title.trim() === '' ||
 					head.trim() === '' ||
 					(sameRepo && head.trim() === base.trim())}
 			>
@@ -406,7 +463,7 @@
 					</div>
 					{#if openFor === pr.number}
 						<div class="detail">
-							<p class="pr-meta mono">{pr.created_at} · {pr.state}</p>
+							<p class="pr-meta mono">{formatWhen(pr.created_at)} · {pr.state}</p>
 							{#if pr.body.trim() !== ''}
 								<p class="pr-body">{pr.body}</p>
 							{/if}
@@ -426,12 +483,32 @@
 									{#each commentCache[pr.number] ?? [] as c (c.id)}
 										<li>
 											<span class="meta">{c.author}</span>
-											<span class="meta mono">{c.created_at}</span>
+											<span class="meta mono">{formatWhen(c.created_at)}</span>
 											<p class="comment-body">{c.body}</p>
 										</li>
 									{/each}
 								</ul>
 							{/if}
+							<form
+								class="comment-box"
+								onsubmit={(e) => {
+									e.preventDefault();
+									void sendComment(pr.number);
+								}}
+							>
+								<textarea
+									value={commentDrafts[pr.number] ?? ''}
+									oninput={(e) => (commentDrafts[pr.number] = e.currentTarget.value)}
+									rows={3}
+									placeholder={t('git.issueCommentPlaceholder')}
+								></textarea>
+								<button
+									type="submit"
+									disabled={sending || (commentDrafts[pr.number] ?? '').trim() === ''}
+								>
+									{sending ? t('git.issueCommentSending') : t('git.issueCommentSend')}
+								</button>
+							</form>
 							<button
 								class="link-row"
 								onclick={() => void openExternalUrl(pr.html_url)}
@@ -674,5 +751,34 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.comment-box {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin-top: 6px;
+	}
+	.comment-box textarea {
+		font: inherit;
+		color: inherit;
+		background: var(--bg-input, rgba(255, 255, 255, 0.04));
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 5px 7px;
+		resize: vertical;
+	}
+	.comment-box button {
+		align-self: flex-start;
+		font: inherit;
+		color: inherit;
+		background: var(--bg-hover);
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 4px 12px;
+		cursor: pointer;
+	}
+	.comment-box button:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 </style>

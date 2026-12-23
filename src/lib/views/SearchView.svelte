@@ -13,8 +13,12 @@ let error = $state<string | null>(null);
 let busy = $state(false);
 let folded = $state<Record<string, boolean>>({});
 
+/** Enter searches again: the files change while the results stand. */
+let again = $state(0);
+
 let seq = 0;
 $effect(() => {
+	void again;
 	const root = ui.workspacePath;
 	const text = query;
 	const [useCase, useRegex] = [matchCase, regex];
@@ -59,6 +63,9 @@ const hits = $derived(result?.files.reduce((n, f) => n + f.hits.length, 0) ?? 0)
 		bind:value={query}
 		placeholder={t('search.placeholder')}
 		disabled={!ui.workspacePath}
+		onkeydown={(e) => {
+			if (e.key === 'Enter') again++;
+		}}
 	/>
 	<div class="options">
 		<label><input type="checkbox" bind:checked={matchCase} />{t('search.case')}</label>
@@ -78,6 +85,7 @@ const hits = $derived(result?.files.reduce((n, f) => n + f.hits.length, 0) ?? 0)
 						.replace('{n}', String(hits))
 						.replace('{f}', String(result.files.length))}
 			{#if result.truncated}· {t('search.more')}{/if}
+			{#if busy}…{/if}
 		{/if}
 	</p>
 	<div class="results">

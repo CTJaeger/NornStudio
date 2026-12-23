@@ -28,7 +28,7 @@ import {
 } from '../ipc';
 import { git } from '../stores/git.svelte';
 import { ui } from '../stores/ui.svelte';
-import { computeLanes, type LaneEdge } from '../git/lanes';
+import { computeLanes, edgesInWindow, type LaneEdge } from '../git/lanes';
 import { t } from '../i18n';
 import Icon from '../components/Icon.svelte';
 
@@ -96,8 +96,12 @@ let pulls = $state<GithubPull[] | null>(null);
  *  chip can show the count once it is known. */
 let commentCache = $state<Record<string, GithubComment[]>>({});
 let commentsLoading = $state(false);
-let commentsFailure = $state<GithubApiFailure | null>(null);
+/** The failure belongs to one commit: another selection must not show it. */
+let commentsFailure = $state<{ oid: string; failure: GithubApiFailure } | null>(null);
 let commentsToken = 0;
+/** Guards the history list: a reload or a repository switch outdates every
+ *  log request that is still on its way. */
+let logToken = 0;
 /** Draft of the commit comment box; cleared once the comment is posted. */
 let commitComment = $state('');
 let commentSending = $state(false);
@@ -121,18 +125,15 @@ const lastVisible = $derived(
 	Math.min(commits.length, Math.ceil((scrollTop + viewHeight) / ROW_H) + OVERSCAN)
 );
 const visible = $derived(commits.slice(firstVisible, lastVisible));
-/** Only edges touching the rendered window — a 5000-row history must not
+/** Only edges crossing the rendered window — a 5000-row history must not
  *  put thousands of paths in the DOM. */
-const visibleEdges = $derived(
-	layout.edges.filter(
-		(e) =>
-			(e.from >= firstVisible && e.from <= lastVisible) ||
-			(e.to >= firstVisible && e.to <= lastVisible)
-	)
-);
+const visibleEdges = $derived(edgesInWindow(layout.edges, firstVisible, lastVisible));
 
 const selectedCommit = $derived(
 	selected === null ? null : (commits.find((c) => c.oid === selected) ?? null)
+);
+const commentFailure = $derived(
+	commentsFailure !== null && commentsFailure.oid === selected ? commentsFailure.failure : null
 );
 const selectedTags = $derived(
 	selected === null ? [] : tags.filter((tag) => tag.oid === selected)
@@ -154,6 +155,12 @@ function edgePath(e: LaneEdge): string {
 	return `M${x1} ${y1}C${x1} ${midY} ${x2} ${midY} ${x2} ${y2}`;
 }
 
+/** GitHub's ISO time in the reader's own format. */
+function formatWhen(iso: string): string {
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
 function formatDate(time: number): string {
 	return new Date(time * 1000).toLocaleDateString(undefined, {
 		year: 'numeric',
@@ -169,7 +176,11 @@ function formatDate(time: number): string {
 async function refresh(keepSelection = false): Promise<void> {
 	error = null;
 	const path = repoPath;
+	const token = ++logToken;
+	// A reload in place keeps the depth the user scrolled to.
+	const wanted = keepSelection ? commits.length : 0;
 	if (!path) {
+		loading = false;
 		commits = [];
 		hasMore = false;
 		tags = [];
@@ -180,10 +191,17 @@ async function refresh(keepSelection = false): Promise<void> {
 	}
 	loading = true;
 	try {
-		const page = await gitLog(path, 0);
-		commits = page.commits;
+		let page = await gitLog(path, 0);
+		let list = page.commits;
+		while (token === logToken && page.has_more && list.length < wanted && page.commits.length > 0) {
+			page = await gitLog(path, list.length);
+			list = [...list, ...page.commits];
+		}
+		const tagList = await gitTagList(path);
+		if (token !== logToken) return;
+		commits = list;
 		hasMore = page.has_more;
-		tags = await gitTagList(path);
+		tags = tagList;
 		const keep = keepSelection && selected !== null && commits.some((c) => c.oid === selected);
 		if (!keep) {
 			selected = null;
@@ -193,9 +211,9 @@ async function refresh(keepSelection = false): Promise<void> {
 			commentsFailure = null;
 		}
 	} catch (err) {
-		error = String(err);
+		if (token === logToken) error = String(err);
 	} finally {
-		loading = false;
+		if (token === logToken) loading = false;
 	}
 }
 
@@ -225,15 +243,18 @@ async function loadPulls(): Promise<void> {
 async function loadMore(): Promise<void> {
 	const path = repoPath;
 	if (!path || loading || !hasMore) return;
+	const token = logToken;
 	loading = true;
 	try {
 		const page = await gitLog(path, commits.length);
+		// A reload replaced the list meanwhile: this page has the old offset.
+		if (token !== logToken) return;
 		commits = [...commits, ...page.commits];
 		hasMore = page.has_more;
 	} catch (err) {
-		error = String(err);
+		if (token === logToken) error = String(err);
 	} finally {
-		loading = false;
+		if (token === logToken) loading = false;
 	}
 }
 
@@ -244,6 +265,9 @@ async function selectCommit(oid: string): Promise<void> {
 	const token = ++filesToken;
 	files = null;
 	filesBusy = true;
+	// Before the await: a slow file list must not start the comments of a
+	// commit that is no longer the selected one.
+	void loadComments(oid);
 	try {
 		const result = await gitCommitFiles(path, oid);
 		if (token === filesToken) files = { oid, ...result };
@@ -252,26 +276,31 @@ async function selectCommit(oid: string): Promise<void> {
 	} finally {
 		if (token === filesToken) filesBusy = false;
 	}
-	void loadComments(oid);
 }
 
 /** One lazy fetch per sha: the cache hit returns immediately, so scrolling
  *  back to a commit never re-queries GitHub. Unpushed commits are skipped —
  *  GitHub holds no state for them and the endpoint would only 404. */
 async function loadComments(oid: string): Promise<void> {
+	// The newest call owns the loading flag, also when it has nothing to load.
+	const token = ++commentsToken;
+	commentsLoading = false;
 	if (!origin || !connected || !ghOwner || !ghRepo) return;
 	if (!commits.some((c) => c.oid === oid && c.pushed)) return;
 	if (commentCache[oid]) return;
-	const token = ++commentsToken;
 	commentsLoading = true;
-	commentsFailure = null;
+	if (commentsFailure?.oid === oid) commentsFailure = null;
+	const owner = ghOwner;
+	const repo = ghRepo;
 	try {
-		const result = await githubCommitComments(baseUrl, ghOwner, ghRepo, oid);
-		if (token === commentsToken) {
+		const result = await githubCommitComments(baseUrl, owner, repo, oid);
+		// The cache is per commit, so an overtaken answer is still right for
+		// its own commit — as long as the repository is the same.
+		if (ghOwner === owner && ghRepo === repo) {
 			commentCache = { ...commentCache, [oid]: result };
 		}
 	} catch (err) {
-		if (token === commentsToken) commentsFailure = asGithubFailure(err);
+		if (token === commentsToken) commentsFailure = { oid, failure: asGithubFailure(err) };
 	} finally {
 		if (token === commentsToken) commentsLoading = false;
 	}
@@ -351,7 +380,7 @@ $effect(() => {
 	<section class="list-pane">
 		<header class="graph-head">
 			<span class="graph-title">{t('git.graphTitle')}</span>
-			<button title={t('git.refresh')} onclick={() => void refresh()}>
+			<button title={t('git.refresh')} onclick={() => void refresh(true)}>
 				<Icon name="refresh" size={13} />
 			</button>
 		</header>
@@ -512,12 +541,12 @@ $effect(() => {
 					<!-- GitHub holds no state for an unpushed commit; asking
 					     would only 404, so say what is true instead. -->
 					<p class="hint">{t('git.commitCommentsUnpushed')}</p>
-				{:else if commentsFailure?.code === 'auth'}
+				{:else if commentFailure?.code === 'auth'}
 					<p class="hint">{t('git.ghAuthRejected')}</p>
-				{:else if commentsFailure?.code === 'rate'}
+				{:else if commentFailure?.code === 'rate'}
 					<p class="hint">{t('git.ghRateLimited')}</p>
-				{:else if commentsFailure}
-					<p class="error">{commentsFailure.message}</p>
+				{:else if commentFailure}
+					<p class="error">{commentFailure.message}</p>
 				{:else if commentsLoading}
 					<p class="hint">{t('git.graphLoading')}</p>
 				{:else if (commentCache[selectedCommit.oid]?.length ?? 0) > 0}
@@ -525,7 +554,7 @@ $effect(() => {
 						{#each commentCache[selectedCommit.oid] ?? [] as c (c.id)}
 							<li>
 								<span class="comment-meta">
-									{c.author} · {c.created_at.slice(0, 10)}
+									{c.author} · {formatWhen(c.created_at)}
 								</span>
 								<p class="comment-body">{c.body}</p>
 							</li>

@@ -147,6 +147,14 @@ const groups = $derived.by(() => {
 		.sort((a, b) => a.group.localeCompare(b.group));
 });
 
+// A group filter whose group is gone (its source was removed) would leave
+// an empty list with nothing marked in the rail.
+$effect(() => {
+	if (activeGroup !== null && report !== null && !groups.some((g) => g.group === activeGroup)) {
+		activeGroup = null;
+	}
+});
+
 function groupLabel(group: string): string {
 	return group === UNGROUPED ? t('skills.ungrouped') : group;
 }
@@ -202,8 +210,11 @@ const selectedRefs = $derived(
 // Token-guarded like the shell's view loading: fast selection changes must
 // not let an older read overwrite a newer one.
 let previewToken = 0;
+/** Only the path: every toggle swaps in a new report and with it a new
+ *  `selected` object, which must not reload the preview from disk. */
+const previewPath = $derived(selected?.path ?? null);
 $effect(() => {
-	const path = selected?.path ?? null;
+	const path = previewPath;
 	const token = ++previewToken;
 	preview = null;
 	if (path === null) {
@@ -326,7 +337,7 @@ $effect(() => {
 					<button
 						type="button"
 						class="rail-toggle"
-						title={g.active > 0 ? t('skills.disable') : t('skills.enable')}
+						title={g.active === g.total ? t('skills.disable') : t('skills.enable')}
 						onclick={() => toggleGroup(g.group)}
 					>
 						{g.active > 0 ? t('skills.state.on') : t('skills.state.off')}
@@ -340,7 +351,7 @@ $effect(() => {
 					<div class="source-row" title={src.path}>
 						<span class="source-info">
 							<span class="source-name">
-								{baseName(src.path)}
+								{baseName(src.path.replace(/[\\/]+$/, '')) || src.path}
 							</span>
 							<span class="source-meta">
 								{src.kind === 'dir' ? t('skills.kind.dir') : t('skills.kind.file')}

@@ -4,11 +4,47 @@
  * module `core.editor`. Tab switching remounts the editor via {#key} so each
  * file gets a fresh CM6 state.
  */
+import { onMount } from 'svelte';
+import { listen } from '@tauri-apps/api/event';
+import { readTextFile } from '../ipc';
 import { ui } from '../stores/ui.svelte';
 import CodeEditor from '../components/CodeEditor.svelte';
 import { t } from '../i18n';
 
 const active = $derived(ui.activeTab);
+
+/** Open tabs without edits follow the disk: the model (or another program)
+ *  writes a file that is open here, and the tab would keep showing the old
+ *  text until a save runs into the changed-on-disk refusal. A tab with
+ *  unsaved edits is never touched. */
+async function followDisk(): Promise<void> {
+	for (const path of ui.tabs.filter((tab) => !tab.dirty).map((tab) => tab.path)) {
+		try {
+			const { content, mtime_ms } = await readTextFile(path);
+			// Looked up again after the read: the user may have typed meanwhile.
+			const tab = ui.tabs.find((x) => x.path === path);
+			if (!tab || tab.dirty || tab.baseMtime === mtime_ms) continue;
+			tab.baseMtime = mtime_ms;
+			if (tab.content !== content) tab.content = content;
+		} catch {
+			// Deleted or unreadable: the tab keeps what it shows.
+		}
+	}
+}
+
+onMount(() => {
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	const unlisten = listen<string>('workspace://changed', (e) => {
+		if (e.payload !== ui.workspacePath) return;
+		// One save fires several events.
+		if (timer) clearTimeout(timer);
+		timer = setTimeout(() => void followDisk(), 500);
+	});
+	return () => {
+		if (timer) clearTimeout(timer);
+		void unlisten.then((off) => off()).catch(() => undefined);
+	};
+});
 </script>
 
 <div class="editor-host">

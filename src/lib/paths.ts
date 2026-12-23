@@ -17,6 +17,12 @@ export function joinPath(dir: string, name: string): string {
 	return dir.endsWith(sep) ? dir + name : dir + sep + name;
 }
 
+/** Whether `path` starts at a root: `/…`, a drive (`C:\…`, `C:/…`) or a
+ *  share (`\\host\…`). */
+export function isAbsolutePath(path: string): boolean {
+	return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
+}
+
 /** `path` relative to `dir` with `/` in between, '' for `dir` itself, null
  *  when it lies elsewhere. */
 export function pathWithin(dir: string, path: string): string | null {

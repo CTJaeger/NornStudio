@@ -100,3 +100,12 @@ export function computeLanes(commits: LaneCommit[]): LaneLayout {
 		laneCount: Math.max(1, laneCount)
 	};
 }
+
+/** The edges a window of rows has to draw: every edge that overlaps
+ *  `first..last`, not only those ending inside it — a long branch line
+ *  crosses the window with both ends outside. */
+export function edgesInWindow(edges: LaneEdge[], first: number, last: number): LaneEdge[] {
+	return edges.filter(
+		(e) => Math.min(e.from, e.to) <= last && Math.max(e.from, e.to) >= first
+	);
+}

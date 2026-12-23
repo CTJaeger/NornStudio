@@ -39,6 +39,21 @@ class ScmStore {
 	/** Conflicted paths from the last pull; null when the last pull was clean. */
 	conflicts = $state<string[] | null>(null);
 
+	/** The project the selection, diff and notes below belong to. */
+	private owner: string | null = null;
+
+	/** Drops what belongs to another project; the views call it with the
+	 *  open one. */
+	forWorkspace(path: string | null): void {
+		if (path === this.owner) return;
+		this.owner = path;
+		this.selected = null;
+		this.diff = null;
+		this.error = null;
+		this.lastResult = null;
+		this.conflicts = null;
+	}
+
 	/** Changed files, staged first: the index side is what the commit takes. */
 	get changed(): GitStatusEntry[] {
 		const entries = git.status?.entries ?? [];

@@ -6,6 +6,7 @@
  * in the section their manifest declares; the Modules page keeps the
  * on/off switches (see ModulesSection).
  */
+import { tick } from 'svelte';
 import { settings } from '../stores/settings.svelte';
 import { t } from '../i18n';
 import { SECTIONS, searchIndex, type SectionId } from '../components/settings/settingsSections';
@@ -33,9 +34,34 @@ const results = $derived(
 		: []
 );
 
-function goTo(section: SectionId): void {
+let contentEl = $state<HTMLDivElement | null>(null);
+
+/** "Saved" is only true once something was saved: an untouched page shows
+ *  no state. */
+let touched = $state(false);
+$effect(() => {
+	if (settings.saveState !== 'saved') touched = true;
+});
+
+/** `label`: the row a search hit stands for; it scrolls into sight and
+ *  lights up briefly, so the section is not all the user gets. */
+function goTo(section: SectionId, label?: string): void {
 	active = section;
 	query = '';
+	if (label === undefined) return;
+	void tick().then(() => {
+		const hit = [...(contentEl?.querySelectorAll('.row .label') ?? [])].find(
+			(el) => el.textContent?.trim() === label
+		);
+		const row = hit?.closest('.row');
+		if (!row) return;
+		row.scrollIntoView({ block: 'center' });
+		try {
+			row.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 700 });
+		} catch {
+			// The row is in sight; the flash is only a help.
+		}
+	});
 }
 </script>
 
@@ -54,7 +80,7 @@ function goTo(section: SectionId): void {
 			<span class="save saving">{t('settings.saving')}</span>
 		{:else if settings.saveState === 'failed'}
 			<span class="save failed">✕ {t('settings.saveFailed')}</span>
-		{:else}
+		{:else if touched}
 			<span class="save ok">✓ {t('settings.saved')}</span>
 		{/if}
 	</header>
@@ -68,14 +94,14 @@ function goTo(section: SectionId): void {
 			{/each}
 		</nav>
 
-		<div class="content">
+		<div class="content" bind:this={contentEl}>
 			{#if searching}
 				{#if results.length === 0}
 					<p class="no-results">{t('settings.noResults')}</p>
 				{:else}
 					<div class="results">
 					{#each results as r, i (r.section + '|' + r.label + '|' + i)}
-							<button type="button" class="result" onclick={() => goTo(r.section)}>
+							<button type="button" class="result" onclick={() => goTo(r.section, r.label)}>
 								<span class="result-label">{r.label}</span>
 								<span class="result-section">{t(r.sectionTitleKey)}</span>
 							</button>

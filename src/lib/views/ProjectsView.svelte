@@ -225,6 +225,10 @@ async function startRename(key: string, id: string, title: string): Promise<void
 	renameEl?.select();
 }
 
+/** A click closes the name dialog only when it also STARTED on the backdrop:
+ *  a text selection that ends outside is not a click on it. */
+let downOnBackdrop = false;
+
 function removeProject(p: Project): void {
 	menu = null;
 	if (!window.confirm(t('projects.removeConfirm').replace('{name}', p.label))) return;
@@ -245,7 +249,8 @@ async function relinkProject(path: string): Promise<void> {
 		ui.setStatus(t('projects.alreadyRegistered'));
 		return;
 	}
-	chat.unstampWorkspace(path);
+	// The chats move with the folder; only removing a project lets them go.
+	chat.restampWorkspace(path, selected);
 	missing = new Set([...missing].filter((p) => p !== path));
 	if (ui.workspacePath === path) void ui.openWorkspace(selected);
 	ui.setStatus(t('projects.relinked'), 'ok');
@@ -445,8 +450,11 @@ function commitRename(): void {
 		role="dialog"
 		aria-modal="true"
 		aria-label={t('sessions.newProject')}
+		onpointerdown={(e) => {
+			downOnBackdrop = e.target === e.currentTarget;
+		}}
 		onclick={(e) => {
-			if (e.target === e.currentTarget && !creating) namePrompt = false;
+			if (e.target === e.currentTarget && downOnBackdrop && !creating) namePrompt = false;
 		}}
 		onkeydown={(e) => {
 			if (e.key === 'Escape' && !creating) namePrompt = false;

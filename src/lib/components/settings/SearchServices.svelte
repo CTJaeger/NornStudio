@@ -38,6 +38,8 @@ let draft = $state<Record<string, string>>({});
 let url = $state('');
 let result = $state<Record<string, { ok: boolean; text: string }>>({});
 let testing = $state<string | null>(null);
+/** Why the list could not be loaded; without a list no row can carry it. */
+let loadError = $state<string | null>(null);
 
 onMount(async () => {
 	try {
@@ -45,22 +47,24 @@ onMount(async () => {
 		url = config.searxngUrl;
 		for (const id of KEYED) hasKey[id] = await keyPresent(`search:${id}`);
 	} catch (e) {
-		result.duckduckgo = { ok: false, text: String(e) };
+		if (config === null) loadError = String(e);
+		else result.duckduckgo = { ok: false, text: String(e) };
 	}
 });
 
-async function save(next: SearchConfig): Promise<void> {
+/** `id`: the service the change was made on; a failure shows on its row. */
+async function save(next: SearchConfig, id: string): Promise<void> {
 	try {
 		config = await searchConfigSet(next);
 	} catch (e) {
-		result.searxng = { ok: false, text: String(e) };
+		result[id] = { ok: false, text: String(e) };
 	}
 }
 
 function setOn(id: string, on: boolean): void {
 	if (!config) return;
 	const list = config.on.filter((x) => x !== id);
-	void save({ ...config, on: on ? [...list, id] : list });
+	void save({ ...config, on: on ? [...list, id] : list }, id);
 }
 
 function move(id: string, by: number): void {
@@ -70,7 +74,7 @@ function move(id: string, by: number): void {
 	const j = i + by;
 	if (i < 0 || j < 0 || j >= order.length) return;
 	[order[i], order[j]] = [order[j], order[i]];
-	void save({ ...config, order });
+	void save({ ...config, order }, id);
 }
 
 async function storeKey(id: string): Promise<void> {
@@ -98,11 +102,14 @@ async function dropKey(id: string): Promise<void> {
 function storeUrl(): void {
 	if (!config || url.trim() === config.searxngUrl) return;
 	const fresh = config.searxngUrl === '' && !config.on.includes('searxng');
-	void save({
-		...config,
-		searxngUrl: url.trim(),
-		on: fresh && url.trim() ? [...config.on, 'searxng'] : config.on
-	});
+	void save(
+		{
+			...config,
+			searxngUrl: url.trim(),
+			on: fresh && url.trim() ? [...config.on, 'searxng'] : config.on
+		},
+		'searxng'
+	);
 }
 
 async function test(id: string): Promise<void> {
@@ -181,6 +188,8 @@ async function test(id: string): Promise<void> {
 				{/if}
 			</div>
 		{/each}
+	{:else if loadError}
+		<p class="svc load-error">{loadError}</p>
 	{/if}
 </SettingGroup>
 
@@ -224,6 +233,11 @@ async function test(id: string): Promise<void> {
 		text-overflow: ellipsis;
 	}
 	.result.bad {
+		color: var(--fg-error);
+	}
+	.load-error {
+		margin: 0;
+		font-size: 12px;
 		color: var(--fg-error);
 	}
 	.test {

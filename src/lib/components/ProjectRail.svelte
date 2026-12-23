@@ -76,7 +76,7 @@ function buildFiles(conv: Conversation): PanelFile[] {
 					path: change.path,
 					fullPath: change.full_path,
 					backup: change.backup,
-					created: change.backup === null,
+					created: false,
 					added: 0,
 					removed: 0,
 					undone: change.undone === true,
@@ -84,7 +84,15 @@ function buildFiles(conv: Conversation): PanelFile[] {
 				};
 				seen.set(change.full_path, file);
 				files.push(file);
+			} else if (file.undone && change.undone !== true) {
+				// The newer write was taken back, this older one still stands:
+				// it is the one the row shows and the undo takes back next.
+				file.backup = change.backup;
+				file.undone = false;
+				file.msg = msg;
 			}
+			// A write that was taken back changed nothing that is still there.
+			if (change.undone === true) continue;
 			// A file written twice: the newer write carries the backup the
 			// undo restores, the older one still counts as its creation.
 			file.created ||= change.backup === null;
@@ -163,9 +171,20 @@ const sessionSig = $derived.by(() =>
 
 /** The open project's facts, loaded together; a project switch drops a late
  *  load of the old one (same latest-wins posture as the rules store). */
+/** Counts finished turns: an approval given "for good" during a turn changes
+ *  the access state the rail shows. */
+let turnsEnded = $state(0);
+let wasLive = false;
+$effect(() => {
+	const live = anyLive;
+	if (wasLive && !live) untrack(() => turnsEnded++);
+	wasLive = live;
+});
+
 $effect(() => {
 	const root = ui.workspacePath;
 	void sessionSig;
+	void turnsEnded;
 	const seq = ++detailSeq;
 	if (root === null) {
 		detail = null;
@@ -233,8 +252,12 @@ async function forgetMachine(key: string): Promise<void> {
 }
 
 async function undo(file: PanelFile): Promise<void> {
-	sideFile.close(file.fullPath);
 	await chat.undoChange(file.msg, file.fullPath);
+	// The undo asks before it deletes a created file: a "no" keeps the tab.
+	const undone = (file.msg.tools ?? []).some(
+		(tool) => tool.change?.full_path === file.fullPath && tool.change.undone === true
+	);
+	if (undone) sideFile.close(file.fullPath);
 }
 
 </script>

@@ -81,14 +81,20 @@ export function searchIndex(): SearchEntry[] {
 	add('general', t('settings.theme'));
 	add('general', t('settings.language'));
 	add('general', t('settings.chatTextSize'), t('settings.chatTextSizeHint'));
+	add('general', t('settings.answerSymbols'), t('settings.answerSymbolsHint'));
+	add('general', t('settings.chatReading'), t('settings.chatReadingHint'));
+	add('general', t('settings.answerFrame'), t('settings.answerFrameHint'));
 	add('general', t('settings.notifications'), t('settings.notificationsHint'));
 
 	add('tools', t('settings.webTools'), t('settings.webToolsHint'));
+	add('tools', t('settings.faultsToModel'), t('settings.faultsToModelHint'));
 	add('tools', t('settings.searchServices'));
 	add('tools', t('settings.commandTools'), t('settings.commandToolsHint'));
+	add('tools', t('settings.sshTargets'), t('settings.sshTargetsHint'));
 
 	add('ai', t('settings.localServers'), t('settings.localServersHint'));
 	add('ai', t('settings.providers'), t('settings.providersHint'));
+	add('integrations', moduleName({ id: 'core.github', name: 'GitHub' }), t('settings.githubHint'));
 	add('integrations', t('mcp.title'));
 	add('workspace', t('settings.workBase'), t('settings.workBaseHint'));
 

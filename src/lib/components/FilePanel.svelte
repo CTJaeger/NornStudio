@@ -12,7 +12,11 @@ let { file }: { file: SideFile } = $props();
 
 async function undo(): Promise<void> {
 	await chat.undoChange(file.msg, file.fullPath);
-	sideFile.close(file.fullPath);
+	// The undo asks before it deletes a created file: a "no" keeps the tab.
+	const undone = (file.msg.tools ?? []).some(
+		(tool) => tool.change?.full_path === file.fullPath && tool.change.undone === true
+	);
+	if (undone) sideFile.close(file.fullPath);
 }
 </script>
 

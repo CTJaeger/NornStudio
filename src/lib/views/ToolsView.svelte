@@ -73,10 +73,24 @@ function submitRegister(): void {
 
 // -- formatting ---------------------------------------------------------------
 
+/** The clock the "x ago" texts read: it ticks every minute, so they stay
+ *  true while nothing else on the page changes. */
+let now = $state(Date.now());
+$effect(() => {
+	const timer = setInterval(() => (now = Date.now()), 60_000);
+	return () => clearInterval(timer);
+});
+
+/** The registration behind a found tool, if it has one. */
+function registrationOf(baseUrl: string): RegisteredTool | undefined {
+	const lower = baseUrl.toLowerCase();
+	return tools.registered.find((r) => r.baseUrl.toLowerCase() === lower);
+}
+
 /** Human "x ago" for a timestamp; null passes through (never scanned). */
 function ago(ts: number | null): string | null {
 	if (ts === null) return null;
-	const minutes = Math.floor((Date.now() - ts) / 60_000);
+	const minutes = Math.max(0, Math.floor((now - ts) / 60_000));
 	if (minutes < 1) return t('tools.justNow');
 	if (minutes < 60) return t('tools.minAgo').replace('{n}', String(minutes));
 	const hours = Math.floor(minutes / 60);
@@ -103,6 +117,7 @@ function offlineBadge(reg: RegisteredTool): string {
 	<!-- One tool row — shared by the scan list and the host-scan results
 	     (2026-12-07: host scan lists what it found for one-click Register). -->
 	{#snippet toolRow(tool: DiscoveredTool)}
+		{@const reg = registrationOf(tool.base_url)}
 		<div class="row">
 			<div class="row-main">
 				<div class="row-title">
@@ -150,7 +165,13 @@ function offlineBadge(reg: RegisteredTool): string {
 				     keeps probing it and an offline row (with last-seen)
 				     replaces it when the tool dies. Hidden once it is in
 				     the list. -->
-				{#if !tools.isRegistered(tool.base_url)}
+				{#if reg}
+					<!-- A registered tool can go while it answers too, not only
+					     once it is offline. -->
+					<button class="remove" onclick={() => tools.removeTool(reg.id)}>
+						{t('tools.remove')}
+					</button>
+				{:else}
 					<button
 						class="keep"
 						onclick={() =>
