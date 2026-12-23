@@ -64,6 +64,7 @@ import { findSuggestion, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { regenerateFrom } from '../regenerate';
 import { filesToRewind } from '../rewind-files';
+import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
 import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
 import { droppedNames, freshNames } from '../attach-notice';
 import { stoppedStreams } from '../orphans';
@@ -320,8 +321,6 @@ const CONVERSATIONS_KEY = 'ai-studio.conversations';
 /** Per-chat toggles as set BEFORE any conversation exists (the composer shows
  *  them from the first open): new conversations seed from these. */
 const NEW_CHAT_PREFS_KEY = 'ai-studio.chat.newChatPrefs';
-/** Keep the history bounded; oldest conversations are dropped first. */
-const MAX_CONVERSATIONS = 50;
 /** Auto-compaction trigger: at this fraction of the context window the
  *  history is summarized — early enough that the next turn always fits.
  *  Deliberately BELOW the backend mid-turn pause threshold (0.85,
@@ -944,6 +943,8 @@ class ChatStore {
 	/** One Tauri listener per running stream, keyed by conversation id. */
 	private unlistens: Record<string, UnlistenFn> = {};
 	private loaded = false;
+	/** The stored history is in `conversations`; saving starts with it. */
+	private historyLoaded = false;
 
 	/** Reads persisted state once (called from the view's mount). */
 	init(): void {
@@ -1029,18 +1030,27 @@ class ChatStore {
 	 *  here, once the load has landed. */
 	private async loadStoredConversations(): Promise<void> {
 		const rawConversations = await this.loadConversations();
-		this.conversations = rawConversations.map(sanitizeConversation);
-		if (this.conversations.some((c, i) => c !== rawConversations[i])) {
+		// A chat started while the history was still loading stays: it joins
+		// the list instead of being replaced by it.
+		const stored = rawConversations.map(sanitizeConversation);
+		const known = new Set(stored.map((c) => c.id));
+		const early = this.conversations.filter((c) => !known.has(c.id));
+		this.conversations = [...early, ...stored];
+		this.historyLoaded = true;
+		if (early.length > 0 || stored.some((c, i) => c !== rawConversations[i])) {
 			void this.persistConversations();
 		}
 		this.conversations = this.conversations.map(markInterrupted);
 		// Remembered state: the last open conversation — only when its id
 		// still resolves to a record (a stale id falls through to the newest).
 		const storedActive = this.readString(ACTIVE_CONVERSATION_KEY);
+		// The chat the user is already in (started during the load) stays open.
+		const current = early.find((c) => c.id === this.activeId)?.id;
 		this.activeId =
-			storedActive && this.conversations.some((c) => c.id === storedActive)
+			current ??
+			(storedActive && this.conversations.some((c) => c.id === storedActive)
 				? storedActive
-				: (this.conversations[0]?.id ?? null);
+				: (this.conversations[0]?.id ?? null));
 		// 4a: the startup project restore can set the current project before
 		// conversations exist (the chat view may not be mounted yet); re-run
 		// the apply now that the list is loaded.
@@ -1103,15 +1113,34 @@ class ChatStore {
 		return { good, damaged: !whole || good.length < entries.length };
 	}
 
-	/** The stored chats: the disk document is the store. The old localStorage
-	 *  copy is migrated once, then removed so the webview quota is freed. What
-	 *  cannot be read is set aside first, because the next save replaces the
-	 *  whole list. */
+	/** What the disk holds, by conversation: a save writes only the ones
+	 *  whose stored form differs. */
+	private saved: Saved = new Map();
+
+	private static storedForm(list: Conversation[]): StoredForm[] {
+		return list.map((c) => ({ id: c.id, json: JSON.stringify(c) }));
+	}
+
+	/** Writes what differs from the disk; throws when the write failed. */
+	private async writeStored(list: StoredForm[]): Promise<void> {
+		const { order, changed } = pendingWrites(this.saved, list);
+		await conversationsSave(order, changed);
+		markSaved(this.saved, list);
+	}
+
+	/** The stored chats: the disk is the store. The old localStorage copy is
+	 *  migrated once, then removed so the webview quota is freed. What cannot
+	 *  be read is set aside first, because a save drops what is not in the
+	 *  list. */
 	private async loadConversations(): Promise<Conversation[]> {
 		let raw: string | null = null;
 		let unreadable = false;
+		let perFile = false;
 		try {
-			raw = await conversationsLoad();
+			const stored = await conversationsLoad();
+			raw = stored.json;
+			perFile = !stored.legacy;
+			if (stored.set_aside > 0) ui.setStatus(t('chat.unreadable'));
 		} catch {
 			unreadable = true;
 		}
@@ -1128,7 +1157,12 @@ class ChatStore {
 		}
 		if (raw !== null) {
 			const { good, damaged } = this.parseStoredList(raw);
-			if (!damaged) return good;
+			if (!damaged) {
+				// Each of these has its file already: only changes are written.
+				// From the single document of older builds nothing has one yet.
+				if (perFile) markSaved(this.saved, ChatStore.storedForm(good));
+				return good;
+			}
 			// Damaged: set the bytes aside so the next save cannot overwrite
 			// them, then fall back to the legacy copy when nothing parsed.
 			try {
@@ -1140,7 +1174,16 @@ class ChatStore {
 				this.errorPersistent = true;
 				return [];
 			}
-			if (good.length) return good;
+			if (good.length) {
+				// The readable ones go back at once: until the next change
+				// nothing else would write them, and the store would be empty.
+				try {
+					await this.writeStored(ChatStore.storedForm(good));
+				} catch {
+					// The next save tries again.
+				}
+				return good;
+			}
 		}
 		return this.migrateLegacyConversations();
 	}
@@ -1168,7 +1211,7 @@ class ChatStore {
 			}
 		}
 		try {
-			await conversationsSave(JSON.stringify(good));
+			await this.writeStored(ChatStore.storedForm(good));
 		} catch (err) {
 			// The disk write failed: the legacy copy stays — it is the only
 			// copy left — and the next start tries the migration again.
@@ -1226,43 +1269,28 @@ class ChatStore {
 	 *  still goes). */
 	private saveChain: Promise<unknown> = Promise.resolve();
 
-	/** Persists the conversation list to disk; false when the write FAILED —
+	/** Persists the conversations to disk — every one of them: none is dropped
+	 *  for age, the user removes what they no longer want. False when the
+	 *  write FAILED —
 	 *  writeFinal must not let a turn error overwrite the persistent "history
 	 *  could not be saved" error that just landed. */
 	private persistConversations(): Promise<boolean> {
 		if (!browser) return Promise.resolve(true);
 		if (this.keepStored) return Promise.resolve(false);
-		if (this.conversations.length > MAX_CONVERSATIONS) {
-			// Protected ids (open tabs, the active chat, every project's
-			// remembered ones — across ALL sessions, not just live tabs) and
-			// every chat that belongs to a project are
-			// never evicted: deleting a chat the user still has somewhere in
-			// front of them is silent data loss. If everything is protected the
-			// cap is temporarily exceeded instead — the bounded store shrinks
-			// again as tabs close.
-			const protectedIds = new Set<string>(this.chatTabs);
-			if (this.activeId !== null) protectedIds.add(this.activeId);
-			for (const session of Object.values(workspaces.sessions)) {
-				if (session.activeConversation !== null) protectedIds.add(session.activeConversation);
-				for (const tab of session.chatTabs) protectedIds.add(tab);
-			}
-			const byOldest = this.conversations.slice().sort((a, b) => a.updatedAt - b.updatedAt);
-			const excess = this.conversations.length - MAX_CONVERSATIONS;
-			const evictable = byOldest.filter(
-				(c) => c.workspace === undefined && !protectedIds.has(c.id)
-			);
-			const doomed = new Set(evictable.slice(0, excess).map((c) => c.id));
-			this.conversations = this.conversations.filter((c) => !doomed.has(c.id));
-			this.chatTabs = this.chatTabs.filter((t) => !doomed.has(t));
-		}
+		// Not before the history has landed: the list is still empty, and a
+		// save drops from the disk what is not in it. The load saves what was
+		// started meanwhile.
+		if (!this.historyLoaded) return Promise.resolve(true);
 		// Images (already downscaled) and text stay inline; PDFs are stripped
 		// to placeholder chips for storage only — the in-memory state keeps
 		// every payload for the session (Phase 1g). The disk has no quota, so
 		// there is no slimmed retry tier: a failing write is a real I/O error.
-		const payload = JSON.stringify(toPersistedConversations(this.conversationsToStore()));
+		// The stored form is taken now; what of it has to be written is decided
+		// when its turn in the chain comes, against what the disk holds then.
+		const list = ChatStore.storedForm(toPersistedConversations(this.conversationsToStore()));
 		const write = this.saveChain.then(async () => {
 			try {
-				await conversationsSave(payload);
+				await this.writeStored(list);
 				return true;
 			} catch (err) {
 				// The history is NOT saved. Must not throw inside send/finalize;
@@ -3839,10 +3867,7 @@ class ChatStore {
 	 *  below the calibrated estimate and let the guard re-fire on every turn. */
 	private anchorCompactAttempt(conv: Conversation): void {
 		conv.lastCompactTokens = this.estimateTokensOf(conv);
-		// Refresh updatedAt BEFORE persisting: persistConversations truncates to
-		// MAX_CONVERSATIONS ordered by updatedAt, so a stale anchor could slice
-		// off the very conversation a send is running in. The anchor IS
-		// activity on this conversation.
+		// The anchor IS activity on this conversation.
 		conv.updatedAt = Date.now();
 		void this.persistConversations();
 	}
