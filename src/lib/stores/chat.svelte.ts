@@ -68,7 +68,7 @@ import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conver
 import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
 import { droppedNames, freshNames } from '../attach-notice';
 import { stoppedStreams } from '../orphans';
-import { isImageMime, visionSupported } from '../attachments';
+import { MAX_TEXT_BYTES, isImageMime, visionSupported } from '../attachments';
 import {
 	CHARS_PER_TOKEN,
 	inContextChars,
@@ -405,11 +405,9 @@ function wireAttachments(
 	const atts = sendableAttachments(m);
 	if (!atts) return undefined;
 	const vision = visionSupported(provider.kind, model, provider.vision_override);
-	const kept = atts.filter((a) => {
-		if (a.kind === 'image') return vision;
-		if (a.mime === 'application/pdf') return provider.kind === 'anthropic';
-		return true;
-	});
+	// Every other file reaches every provider: Rust renders it as text or a
+	// note where the provider cannot read it natively.
+	const kept = atts.filter((a) => a.kind !== 'image' || vision);
 	return kept.length ? kept : undefined;
 }
 /** Names of a message's payload-less placeholder chips — surfaced at send time
@@ -423,7 +421,10 @@ function placeholderNames(m: ChatMsg): string[] {
  *  up to 2 MiB each) would blow the localStorage quota and become name+size
  *  placeholder chips on disk instead (Phase 1g). */
 function persistableAttachment(a: Attachment): boolean {
-	return isImageMime(a.mime) || a.mime.startsWith('text/') || a.mime === 'application/json';
+	return (
+		isImageMime(a.mime) ||
+		((a.mime.startsWith('text/') || a.mime === 'application/json') && a.size <= MAX_TEXT_BYTES)
+	);
 }
 /** The serialization view of the conversations: binary attachment payloads
  *  stripped for storage. Builds fresh objects — the live `$state` (and its

@@ -30,21 +30,16 @@ fn max_base64_len(byte_cap: usize) -> usize {
     (byte_cap / 3 + 1) * 4
 }
 
-/// The mime allowlist: the exact image types every supported wire shape
-/// accepts, PDF (Anthropic only — routed by kind below), and text-ish types
-/// that ride as fenced text blocks everywhere. Deliberately concrete:
-/// `image/*` would let SVG through (scriptable, and no provider wire shape
-/// accepts it), and an open `text/*`... is fine — text is text on every bus.
-fn attachment_mime_allowed(mime: &str) -> bool {
+/// Any file may be attached: what is not a picture reaches the model as
+/// `providers::attachment_text` renders it. A picture rides as an image
+/// only with a type every provider takes — `image/*` would let SVG through
+/// (scriptable, and no provider wire shape accepts it); the composer sends
+/// other pictures as plain files.
+fn image_mime_allowed(mime: &str) -> bool {
     matches!(
         mime,
-        "image/png"
-            | "image/jpeg"
-            | "image/webp"
-            | "image/gif"
-            | "application/pdf"
-            | "application/json"
-    ) || mime.starts_with("text/")
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
 }
 
 /// Validates every attachment riding the turn BEFORE the governor slot is
@@ -76,7 +71,7 @@ fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Re
                     a.name, a.kind
                 ));
             }
-            if !attachment_mime_allowed(&a.mime) {
+            if a.mime.starts_with("image/") && !image_mime_allowed(&a.mime) {
                 return Err(format!(
                     "attachment `{}`: file type {} is not supported",
                     a.name, a.mime
@@ -115,17 +110,6 @@ fn validate_attachments(messages: &[ChatMessage], config: &ProviderConfig) -> Re
                 return Err(format!(
                     "model `{}` does not accept images — attach one via the provider's image setting, or pick a vision model",
                     config.model
-                ));
-            }
-            if a.mime == "application/pdf" && config.kind != providers::ProviderKind::Anthropic {
-                return Err(format!(
-                    "PDF attachments need an Anthropic provider this phase (`{}` is {})",
-                    config.name,
-                    match config.kind {
-                        providers::ProviderKind::OpenAiCompat => "OpenAI-compatible",
-                        providers::ProviderKind::Anthropic => "Anthropic",
-                        providers::ProviderKind::Gemini => "Gemini",
-                    }
                 ));
             }
         }
@@ -415,17 +399,17 @@ mod tests {
     }
 
     #[test]
-    fn pdfs_route_to_anthropic_only() {
-        let claude = config(
-            providers::ProviderKind::Anthropic,
-            "claude-sonnet-5-5",
-            None,
-        );
-        let ok = turn(vec![att("file", "application/pdf", Some("aGk="))]);
-        assert!(validate_attachments(&ok, &claude).is_ok());
+    fn any_file_reaches_every_provider() {
         let llama = config(providers::ProviderKind::OpenAiCompat, "llama3.1", None);
-        let err = validate_attachments(&ok, &llama).unwrap_err();
-        assert!(err.contains("Anthropic"), "{err}");
+        for mime in [
+            "application/pdf",
+            "application/octet-stream",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/plain",
+        ] {
+            let msgs = turn(vec![att("file", mime, Some("aGk="))]);
+            assert!(validate_attachments(&msgs, &llama).is_ok(), "{mime}");
+        }
     }
 
     #[test]

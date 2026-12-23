@@ -15,16 +15,17 @@ import type { Attachment, ProviderKind } from './ipc';
  *  (MAX_ATTACHMENT_BYTES); the composer refuses earlier so the user sees why
  *  before a turn is even composed. Bound changes go in both. */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 256 * 1024;
 
 /** The image mimes every supported wire shape accepts. SVG is deliberately
  *  absent: it is scriptable and no provider image block takes it. */
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-/** Extension → mime for the types the composer accepts. Anything else sniffs
- *  to `null` (refused). Code/text files all collapse to `text/plain`: the
- *  wire fences them as text regardless of language. */
+/** Extension → mime for the types the composer knows by name. Every other
+ *  file is accepted too: `sniffMime` reads its first bytes. Code/text files
+ *  all collapse to `text/plain`: the wire fences them as text regardless of
+ *  language. */
 const EXT_MIMES: Record<string, string> = {
 	png: 'image/png',
 	jpg: 'image/jpeg',
@@ -61,6 +62,20 @@ const EXT_MIMES: Record<string, string> = {
 	sh: 'text/plain',
 	sql: 'text/plain'
 };
+
+/** The mime of a file the extension does not name: text when its first
+ *  bytes are UTF-8 without NUL, else a plain binary file (Rust renders
+ *  spreadsheets and Office files by their extension). */
+export function sniffMime(bytes: Uint8Array): string {
+	const head = bytes.subarray(0, 8192);
+	if (head.includes(0)) return 'application/octet-stream';
+	try {
+		new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: bytes.length > 8192 });
+		return 'text/plain';
+	} catch {
+		return 'application/octet-stream';
+	}
+}
 
 /** Sniffs a mime from a file name's extension. Null when unknown. */
 export function mimeFromName(name: string): string | null {
@@ -236,10 +251,10 @@ export function imageAttachment(
 
 /** A refused file; the view words the reason in the user's language. */
 export class AttachmentError extends Error {
-	reason: 'tooLarge' | 'unreadable' | 'unsupported';
+	reason: 'tooLarge' | 'unreadable';
 	file: string;
 	limit: string;
-	constructor(reason: 'tooLarge' | 'unreadable' | 'unsupported', file: string, limit = '') {
+	constructor(reason: 'tooLarge' | 'unreadable', file: string, limit = '') {
 		super(`${reason}: ${file}`);
 		this.reason = reason;
 		this.file = file;
@@ -249,10 +264,11 @@ export class AttachmentError extends Error {
 
 /**
  * Builds an attachment from raw bytes, enforcing the composer's caps and
- * branching on mime: images are downscaled to a quota-safe JPEG, PDFs ride as
- * base64 (Anthropic only — the Rust boundary routes them), text/json decode to
- * UTF-8 and ride as base64. Throws an AttachmentError on an unsupported
- * type or an oversized file, so the caller can surface WHY a file was refused.
+ * branching on mime: images are downscaled to a quota-safe JPEG, small
+ * text/json decode to UTF-8 and ride as base64, and every other file rides
+ * as its bytes in base64 (Rust turns it into what the model can read).
+ * Throws an AttachmentError on an oversized file, so the caller can surface
+ * WHY a file was refused.
  *
  * The image branch needs the DOM (canvas); the rest is pure.
  */
@@ -275,18 +291,14 @@ export async function attachmentFromBytes(
 			result.thumb ?? undefined
 		);
 	}
-	if (mime === 'application/pdf') {
-		if (bytes.length > MAX_FILE_BYTES) {
-			throw new AttachmentError('tooLarge', name, `${MAX_FILE_BYTES >> 20} MiB`);
-		}
-		return { kind: 'file', name, mime, size: bytes.length, data: bytesToBase64(bytes) };
-	}
-	if (mime.startsWith('text/') || mime === 'application/json') {
-		if (bytes.length > MAX_TEXT_BYTES) {
-			throw new AttachmentError('tooLarge', name, `${MAX_TEXT_BYTES >> 10} KiB`);
-		}
+	if ((mime.startsWith('text/') || mime === 'application/json') && bytes.length <= MAX_TEXT_BYTES) {
 		const text = new TextDecoder().decode(bytes);
 		return { kind: 'file', name, mime, size: bytes.length, data: textToBase64(text) };
 	}
-	throw new AttachmentError('unsupported', name);
+	if (bytes.length > MAX_FILE_BYTES) {
+		throw new AttachmentError('tooLarge', name, `${MAX_FILE_BYTES >> 20} MiB`);
+	}
+	// A picture of a type the providers do not take rides as a plain file.
+	const fileMime = mime.startsWith('image/') ? 'application/octet-stream' : mime;
+	return { kind: 'file', name, mime: fileMime, size: bytes.length, data: bytesToBase64(bytes) };
 }

@@ -282,8 +282,15 @@ fn estimate_history_tokens(history: &[ChatMessage], system: Option<&str>) -> u64
                 };
                 if a.kind == "image" {
                     image_tokens = image_tokens.saturating_add(IMAGE_TOKEN_ESTIMATE);
-                } else {
+                } else if a.mime == "application/pdf" {
+                    // Read natively by some providers: counted by size.
                     chars += data.chars().count() as u64;
+                } else {
+                    // What the model reads: the rendered text, not the
+                    // base64 of a spreadsheet or archive.
+                    chars += providers::attachment_text::attachment_text(a)
+                        .chars()
+                        .count() as u64;
                 }
             }
         }
@@ -1369,8 +1376,8 @@ pub fn start_turn(
                 if let Some(spec) = &comfy_workflows_spec {
                     specs.push(spec.clone());
                 }
-                // Only while the conversation holds a picture to save.
-                if file_tools_on && attached_image(&history, None).is_ok() {
+                // Only while the conversation holds an attachment to save.
+                if file_tools_on && attached_file(&history, None).is_ok() {
                     specs.push(save_attachment_spec());
                 }
                 let specs = (!specs.is_empty()).then_some(specs);
@@ -2370,50 +2377,50 @@ fn local_tools_note(endpoints: Option<&[LocalToolEndpoint]>) -> Option<String> {
     ))
 }
 
-/// The save_attachment tool spec. A picture the user attached reaches the
-/// model as an image, not as a file: no tool and no command can work on it
-/// until it lies in the project.
+/// The save_attachment tool spec. An attached picture reaches the model as
+/// an image and any other file as text or a note: no tool and no command can
+/// work on the file itself until it lies in the project.
 fn save_attachment_spec() -> ToolSpec {
     ToolSpec {
         name: "save_attachment".to_string(),
-        description: "Save a picture the user attached in this conversation as a file in \
-                      the project, so that commands and other tools can work on it. Takes \
-                      the newest attached picture unless \"name\" picks another. The file \
-                      must not exist yet."
+        description: "Save a file the user attached in this conversation (a picture, a \
+                      spreadsheet, a document, any file) into the project, so that \
+                      commands and other tools can work on it. Takes the newest attached \
+                      file unless \"name\" picks another. The file must not exist yet."
             .to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Where to save it, relative to the project folder, with the picture's own extension (for example assets/photo.png)" },
-                "name": { "type": "string", "description": "File name of the attachment, when several pictures were attached" }
+                "path": { "type": "string", "description": "Where to save it, relative to the project folder, with the file's own extension (for example data/sales.xlsx or assets/photo.png)" },
+                "name": { "type": "string", "description": "File name of the attachment, when several files were attached" }
             },
             "required": ["path"]
         }),
     }
 }
 
-/// The newest picture the user attached, or the newest of that name. Only
+/// The newest file the user attached, or the newest of that name. Only
 /// attachments that still carry their payload count.
-fn attached_image<'a>(
+fn attached_file<'a>(
     history: &'a [ChatMessage],
     name: Option<&str>,
 ) -> Result<&'a providers::Attachment, String> {
-    let mut images = history
+    let mut files = history
         .iter()
         .rev()
         .filter(|m| m.role == "user")
         .flat_map(|m| m.attachments.iter().flatten().rev())
-        .filter(|a| a.mime.starts_with("image/") && a.data.is_some());
+        .filter(|a| a.data.is_some());
     match name {
-        None => images
+        None => files
             .next()
-            .ok_or_else(|| "no picture is attached in this conversation".to_string()),
+            .ok_or_else(|| "no file is attached in this conversation".to_string()),
         Some(name) => {
-            let all: Vec<_> = images.collect();
+            let all: Vec<_> = files.collect();
             all.iter().find(|a| a.name == name).copied().ok_or_else(|| {
                 let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
                 format!(
-                    "no attached picture is named {name:?}; attached: {}",
+                    "no attached file is named {name:?}; attached: {}",
                     if names.is_empty() {
                         "none".to_string()
                     } else {
@@ -2456,25 +2463,41 @@ async fn save_attachment_approved(
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "missing or invalid 'path' argument".to_string())?
         .to_string();
-    let image = attached_image(
+    let image = attached_file(
         history,
         args.get("name").and_then(serde_json::Value::as_str),
     )?;
     let path = file_tools::resolve_in_root(root, &target)?;
-    let allowed = image_extensions(&image.mime);
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_lowercase)
         .unwrap_or_default();
-    if !allowed.contains(&extension.as_str()) {
-        return Err(if allowed.is_empty() {
-            format!("a picture of type {} cannot be saved", image.mime)
-        } else {
-            format!(
-                "{} is {}: save it with the extension .{}",
-                image.name, image.mime, allowed[0]
-            )
+    // A picture keeps the extension of its (re-encoded) type, any other file
+    // its own: a file whose name lies about its content breaks the tools
+    // that open it.
+    let own = image
+        .name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
+        .unwrap_or_default();
+    let allowed: Vec<String> = if image.kind == "image" {
+        image_extensions(&image.mime)
+            .iter()
+            .map(|e| e.to_string())
+            .collect()
+    } else {
+        vec![own]
+    };
+    if !allowed.contains(&extension) {
+        return Err(match allowed.first().map(String::as_str) {
+            None => format!("a picture of type {} cannot be saved", image.mime),
+            Some("") => format!("{} has no extension: save it without one", image.name),
+            Some(first) if image.kind == "image" => format!(
+                "{} is {}: save it with the extension .{first}",
+                image.name, image.mime
+            ),
+            Some(first) => format!("save {} with its extension .{first}", image.name),
         });
     }
     if path.exists() {
@@ -2956,7 +2979,7 @@ mod tests {
     }
 
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotLease, anchored_estimate, attached_image,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotLease, anchored_estimate, attached_file,
         cap_system_section, claims_work, enforced_estimate, estimate_history_tokens,
         image_extensions, is_refusal, result_print, take_slot,
     };
@@ -3079,15 +3102,19 @@ mod tests {
                 Some(vec![named("old.png", "image/png", None)]),
             ),
         ];
-        assert_eq!(attached_image(&history, None).unwrap().name, "b.jpg");
+        assert_eq!(attached_file(&history, None).unwrap().name, "b.jpg");
         assert_eq!(
-            attached_image(&history, Some("a.png")).unwrap().name,
+            attached_file(&history, Some("a.png")).unwrap().name,
             "a.png"
         );
-        let err = attached_image(&history, Some("old.png")).unwrap_err();
+        let err = attached_file(&history, Some("old.png")).unwrap_err();
         assert!(err.contains("b.jpg") && err.contains("a.png"), "{err}");
-        assert!(attached_image(&history, Some("notes.txt")).is_err());
-        assert!(attached_image(&[msg("user", "plain", None)], None).is_err());
+        // Any file counts, not only pictures.
+        assert_eq!(
+            attached_file(&history, Some("notes.txt")).unwrap().name,
+            "notes.txt"
+        );
+        assert!(attached_file(&[msg("user", "plain", None)], None).is_err());
     }
 
     #[test]
@@ -3143,13 +3170,13 @@ mod tests {
         let chip = msg("user", "", Some(vec![att("image", "image/jpeg", None)]));
         assert_eq!(estimate_history_tokens(&[chip], None), 0);
 
-        // 400 base64 chars ≈ 100 tokens, on top of the text.
-        let file = msg(
-            "user",
-            &"a".repeat(400),
-            Some(vec![att("file", "text/plain", Some(&"Y".repeat(400)))]),
-        );
-        assert_eq!(estimate_history_tokens(&[file], None), 200);
+        // A file counts as the text the model reads, not its base64.
+        let text = att("file", "text/plain", Some(&"Y".repeat(400)));
+        let rendered = crate::providers::attachment_text::attachment_text(&text)
+            .chars()
+            .count() as u64;
+        let file = msg("user", &"a".repeat(400), Some(vec![text]));
+        assert_eq!(estimate_history_tokens(&[file], None), (400 + rendered) / 4);
 
         // Images and files add up across messages.
         let both = msg(
