@@ -352,6 +352,7 @@ export default {
 	'chat.attachRemove': 'Remove attachment',
 	'chat.visionUnsupported': 'This model does not accept images — image attachments were skipped.',
 	'chat.attachNoPayload': 'No payload stored for {names} — re-attach the file to send it.',
+	'chat.attachNotAccepted': 'The selected model cannot read {names} — not sent.',
 	'chat.visionOverride': 'Images',
 	'chat.visionAuto': 'Auto (from model)',
 	'chat.visionAllowed': 'Allowed',

@@ -36,6 +36,27 @@ export function turnEstimate(
 	return estBase + Math.max(0, streamed - est0);
 }
 
+/** The token count a finished turn calibrates the NEXT turn's estimate on,
+ *  or null without a usage report (no calibration, as before).
+ *
+ *  The usage of `done` is the LAST round's: its input holds the whole tool
+ *  traffic of the turn, which is never stored as messages and does not ride
+ *  the next turn. Anchoring on it left the estimate far too high after a
+ *  tool-heavy turn (60k of history read as 150k): the next send compacted
+ *  without need, "still near the limit" showed wrongly, and a paused task
+ *  could stay stopped. The backend's first anchored estimate of the turn IS
+ *  the first reporting round's input — system section plus the history that
+ *  was sent — which is exactly what the stored history costs. The smaller of
+ *  the two is taken, so a server that reports less at the end still wins. */
+export function calibrationTokens(
+	firstAnchored: number | null | undefined,
+	lastInput: number | null | undefined
+): number | null {
+	if (lastInput === null || lastInput === undefined) return null;
+	if (firstAnchored === null || firstAnchored === undefined) return lastInput;
+	return Math.min(firstAnchored, lastInput);
+}
+
 /** Whether a finished turn gets the no-tool-use flag: its answer reported
  *  work (`held`, the backend's guard) while the model called nothing though
  *  tools WERE available. A plain reply is never flagged. `toolActivity` is

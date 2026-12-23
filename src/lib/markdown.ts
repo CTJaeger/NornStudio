@@ -7,14 +7,17 @@
  * audio, style with url(), iframe, object, embed, form) — the CSP in
  * tauri.conf.json is the second line of defense, not the first. Local
  * images are surfaced as explicit thumbnail chips opened via the built-in
- * viewer instead, so no message can trigger an outbound fetch, script
- * execution, or window navigation to remote content.
+ * viewer instead, so no message can trigger an outbound fetch or script
+ * execution. Links stay in the output as plain anchors: the view that shows
+ * the HTML takes over every click on one (see links.ts), so none navigates
+ * the window.
  */
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { classHighlighter, highlightCode } from '@lezer/highlight';
 import { languageFor } from './languages';
 import { t } from './i18n';
+import { LruCache } from './lru';
 
 /** Longer blocks stay plain: they render again with every streamed token. */
 const MAX_COLORED = 20_000;
@@ -124,13 +127,25 @@ function isLocalPath(candidate: string): boolean {
 	return candidate.startsWith('/') || /^[A-Za-z]:[\\/]/.test(candidate);
 }
 
+/** The last rendered texts. A streaming answer re-renders every prose block
+ *  of its turn on each tick, though only the last one grows, and opening a
+ *  long chat renders every message again; the sanitized result of a text
+ *  never changes, so it is kept. */
+const rendered = new LruCache(400, 4_000_000);
+
 /** Renders untrusted markdown to sanitized HTML (no remote resources). */
 export function renderMarkdown(text: string): string {
+	// The button labels inside code blocks follow the interface language.
+	const key = `${t('chat.copyCode')}\n${t('chat.runCode')}\n${text}`;
+	const hit = rendered.get(key);
+	if (hit !== undefined) return hit;
 	const raw = marked.parse(text, { async: false }) as string;
-	return DOMPurify.sanitize(raw, {
+	const html = DOMPurify.sanitize(raw, {
 		FORBID_TAGS: ['img', 'svg', 'video', 'audio', 'style', 'iframe', 'object', 'embed', 'form'],
 		FORBID_ATTR: ['srcset']
 	});
+	rendered.set(key, html);
+	return html;
 }
 
 /** http(s) URLs in message text, deduped and capped — the citation chips.

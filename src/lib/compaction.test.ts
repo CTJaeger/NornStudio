@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	CHARS_PER_TOKEN,
+	IMAGE_TOKEN_ESTIMATE,
+	attachmentChars,
 	inContextChars,
 	keepFromIndex,
 	messageInContextChars,
@@ -66,6 +69,21 @@ test('over budget means a replaceable slice, under budget means none', () => {
 		// tail fits.)
 		if (total > budget) assert.ok(keepFrom >= 1, `total ${total} > budget ${budget}`);
 	}
+});
+
+test('an image counts flat, like the backend estimate, whatever its payload size', () => {
+	const flat = IMAGE_TOKEN_ESTIMATE * CHARS_PER_TOKEN;
+	const small = { attachments: [{ kind: 'image', data: 'a'.repeat(100) }] };
+	const large = { attachments: [{ kind: 'image', data: 'a'.repeat(250_000) }] };
+	assert.equal(attachmentChars(small), flat);
+	assert.equal(attachmentChars(large), flat);
+	// Other files keep their payload length; a placeholder counts nothing.
+	assert.equal(attachmentChars({ attachments: [{ kind: 'file', data: 'a'.repeat(300) }] }), 300);
+	assert.equal(attachmentChars({ attachments: [{ kind: 'image' }, { kind: 'file', data: null }] }), 0);
+	// One screenshot no longer breaks the keep budget of a 32k window
+	// (32000 * 0.25 * 4 = 32000 chars): the image message stays in the tail.
+	const msgs = [{ content: 'look at this', ...large }, { content: 'newest' }];
+	assert.equal(keepFromIndex(msgs, 32_000, 0.25), 0);
 });
 
 test('messageInContextChars is content plus attachment payload', () => {

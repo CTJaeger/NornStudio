@@ -9,7 +9,7 @@
  *   cap, context estimate vs. the resolved window, the auto-compaction
  *   toggle and its threshold warning (Phase 1 close-out, 2026-12-06)
  */
-import { onMount, tick } from 'svelte';
+import { onMount, tick, untrack } from 'svelte';
 import { t } from '../i18n';
 import {
 	chat,
@@ -32,6 +32,8 @@ import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
 import { baseName } from '../paths';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
+import { externalHref } from '../links';
+import { restoreDraft, switchDraft, type ComposerDraft } from '../composer-drafts';
 import {
 	rulesGlobalEnsure,
 	skillsScan,
@@ -208,6 +210,17 @@ function deny(): void {
 	chat.resolveApproval('deny', denyWhy);
 	denyWhy = '';
 }
+// A NEW card starts without a reason: one typed for a card that was then
+// allowed (or left behind in another chat) must not go to the model with
+// the next refusal.
+let seenApprovalId: string | null = null;
+$effect(() => {
+	const id = chat.activeStream?.approval?.id ?? null;
+	if (id !== seenApprovalId) {
+		seenApprovalId = id;
+		denyWhy = '';
+	}
+});
 
 /** A settled turn: the trailing prose is the bubble's report, the rest is
  *  flat. Null when the message has no segments (one bubble). */
@@ -332,13 +345,27 @@ function onCopyClick(e: MouseEvent): void {
 		})
 		.catch((err: unknown) => ui.setStatus(String(err)));
 }
+/** A link inside a rendered message never navigates the window: every click
+ *  on one is taken over (middle click included), and only an http(s) address
+ *  opens — in the system browser, like the source chips. */
+function onLinkClick(e: MouseEvent): void {
+	const anchor = (e.target as Element | null)?.closest('a');
+	if (!anchor) return;
+	e.preventDefault();
+	const url = externalHref(anchor.getAttribute('href'));
+	if (url) openCitation(url);
+}
 function copyButtons(node: HTMLElement): { destroy(): void } {
 	node.addEventListener('click', onCopyClick);
 	node.addEventListener('click', onRunClick);
+	node.addEventListener('click', onLinkClick);
+	node.addEventListener('auxclick', onLinkClick);
 	return {
 		destroy: () => {
 			node.removeEventListener('click', onCopyClick);
 			node.removeEventListener('click', onRunClick);
+			node.removeEventListener('click', onLinkClick);
+			node.removeEventListener('auxclick', onLinkClick);
 		}
 	};
 }
@@ -982,7 +1009,14 @@ function send(): void {
 	pending = [];
 	// Own send always lands at the bottom, even if history was being read.
 	pendingScroll = true;
-	void chat.send(text, atts);
+	void chat.send(text, atts).then((taken) => {
+		// Not taken (no provider, stopped before anything was written): the
+		// message is nowhere in the history, so it goes back into the box.
+		if (taken) return;
+		const back = restoreDraft({ input, pending }, { input: text, pending: atts });
+		input = back.input;
+		pending = back.pending;
+	});
 }
 
 // -- Phase 1g attachments: clipboard screenshots & file upload --------------
@@ -990,6 +1024,19 @@ function send(): void {
 /** Pending attachments in the composer (images / PDFs / text files), cleared
  *  on send. Images arrive already downscaled to a quota-safe JPEG. */
 let pending = $state<Attachment[]>([]);
+
+// What is typed but not sent belongs to its conversation: on a switch it
+// stays behind and the other chat's own draft shows.
+const drafts = new Map<string, ComposerDraft<Attachment>>();
+let draftOf: string | null = chat.activeId;
+$effect(() => {
+	const id = chat.activeId;
+	if (id === draftOf) return;
+	const next = untrack(() => switchDraft(drafts, draftOf, id, { input, pending }));
+	draftOf = id;
+	input = next.input;
+	pending = next.pending;
+});
 
 /** Whether the active provider + model accepts images (Phase 1g gating): the
  *  record's vision_override, else the mirrored vision table. */
