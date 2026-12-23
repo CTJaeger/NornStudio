@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stage all and discard in source control: one button stages every
   change; a file's unstaged changes can be discarded after a question
   (an untracked file goes to the system trash).
+- Regenerate the last answer: a button under the last answer drops it and
+  sends the message before it again. What the dropped turn changed in
+  files stays as it is.
 
 ### Changed
 

@@ -1781,6 +1781,15 @@ function newChat(): void {
 					</div>
 				{/each}
 
+				{#if chat.canRegenerate}
+					<div class="regenerate">
+						<button type="button" onclick={() => void chat.regenerate()}>
+							<Icon name="refresh" size={12} />
+							{t('chat.regenerate')}
+						</button>
+					</div>
+				{/if}
+
 				<!-- The streaming bubble belongs to ITS conversation only: while a
 				     (compaction) turn runs in the background, another chat's view
 				     must not show its text. 4c: several conversations stream at
@@ -3246,6 +3255,22 @@ function newChat(): void {
 		color: var(--fg-muted);
 		font-size: 11px;
 		white-space: nowrap;
+	}
+	.regenerate button {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 2px 8px;
+		font-size: 12px;
+		color: var(--fg-muted);
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		cursor: pointer;
+	}
+	.regenerate button:hover {
+		color: var(--fg);
+		border-color: var(--border);
 	}
 	.stopped-note {
 		margin: 6px 0;
