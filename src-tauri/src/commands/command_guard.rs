@@ -61,6 +61,10 @@ fn stem(program: &str) -> String {
         .next()
         .unwrap_or("")
         .to_lowercase();
+    // The dot that runs what follows it (PowerShell, POSIX shells).
+    if name == "." {
+        return name;
+    }
     let name = name.trim_end_matches(['.', ' ']);
     for ext in [".exe", ".com", ".cmd", ".bat", ".ps1"] {
         if let Some(base) = name.strip_suffix(ext) {
@@ -101,6 +105,93 @@ fn is_prefix(name: &str) -> bool {
     )
 }
 
+/// Where the command behind an introducing word may start: after its
+/// switches, and after each word a switch may have taken as its value
+/// (`nice -n 10 rm`, `env -u X rm`, `start "title" format`). None when the
+/// word introduces nothing.
+fn behind_prefix(name: &str, args: &[String]) -> Option<Vec<usize>> {
+    let conditional = matches!(name, "if" | "elif");
+    if !conditional
+        && !is_prefix(name)
+        && !matches!(name, "." | "timeout" | "while" | "until" | "!")
+    {
+        return None;
+    }
+    let takes_value: &[&str] = match name {
+        "env" => &["-u", "--unset", "-c", "--chdir", "-s", "--split-string"],
+        "nice" => &["-n", "--adjustment"],
+        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "xargs" => &["-i", "-n", "-p", "-l", "-s", "-d", "-e", "-a"],
+        "exec" => &["-a"],
+        "time" => &["-o", "-f"],
+        "start" => &["/d"],
+        _ => &[],
+    };
+    // PowerShell parameters take their value as the next word.
+    let every_flag = matches!(name, "start-process" | "saps");
+    // The window title of `start`, the duration of `timeout`.
+    let mut values = usize::from(matches!(name, "start" | "timeout"));
+    let mut starts = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        // `/b` is a switch, `/usr/bin/rm` a program.
+        let flag = a.is_empty()
+            || a.starts_with('-')
+            || (a.starts_with('/') && !a[1..].contains('/'))
+            || a.contains('=');
+        if flag {
+            if every_flag || takes_value.contains(&a.to_lowercase().as_str()) {
+                values += 1;
+            }
+            continue;
+        }
+        starts.push(i);
+        if values == 0 || starts.len() == 4 {
+            break;
+        }
+        values -= 1;
+    }
+    if conditional {
+        let at = after_condition(args);
+        if at < args.len() && !starts.contains(&at) {
+            starts.push(at);
+        }
+    }
+    Some(starts)
+}
+
+/// Where the command of a cmd `if` starts: behind `exist <file>`,
+/// `defined <name>`, `errorlevel <n>` or a comparison, each with `not`
+/// and `/i` in front.
+fn after_condition(args: &[String]) -> usize {
+    let word = |i: usize| args.get(i).map(|a| a.to_lowercase()).unwrap_or_default();
+    let mut i = 0;
+    while matches!(word(i).as_str(), "/i" | "not") {
+        i += 1;
+    }
+    let (first, next) = (word(i), word(i + 1));
+    match first.as_str() {
+        "exist" | "defined" | "errorlevel" | "cmdextversion" => i + 2,
+        _ if matches!(
+            next.as_str(),
+            "==" | "equ" | "neq" | "lss" | "leq" | "gtr" | "geq"
+        ) =>
+        {
+            i + 3
+        }
+        _ if first.ends_with("==") || next.starts_with("==") => i + 2,
+        _ => i + 1,
+    }
+}
+
+/// `NAME=value` in front of a command: a shell sets it for that command.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// The flag that hands an interpreter its code in the command line itself
 /// (`node -e`, `python -c`, …), also inside `cmd /c` or `sh -c`. Such a line
 /// is refused in manual mode instead of asking: a model checking its work
@@ -109,10 +200,11 @@ fn is_prefix(name: &str) -> bool {
 /// without a card once its commands are allowed. PowerShell stays out: its
 /// `-Command` is how the shell runs at all, with a grant of its own.
 pub fn inline_code(argv: &[String]) -> Option<String> {
-    inline_code_at(argv, 0)
+    inline_code_at(argv, 0, 0)
 }
 
-fn inline_code_at(argv: &[String], depth: usize) -> Option<String> {
+/// `depth` counts the shells on the way, `hops` the introducing words.
+fn inline_code_at(argv: &[String], depth: usize, hops: usize) -> Option<String> {
     let (program, args) = argv.split_first()?;
     let name = stem(program);
     if matches!(name.as_str(), "powershell" | "pwsh") {
@@ -122,12 +214,17 @@ fn inline_code_at(argv: &[String], depth: usize) -> Option<String> {
         if depth >= 2 {
             return None;
         }
-        return commands_in(&shell_script(args))
+        return commands_in(&shell_script(args), name != "cmd")
             .iter()
-            .find_map(|words| inline_code_at(words, depth + 1));
+            .find_map(|words| inline_code_at(words, depth + 1, hops));
     }
-    if is_prefix(&name) {
-        return inline_code_at(args, depth);
+    if let Some(starts) = behind_prefix(&name, args) {
+        if hops > 5 {
+            return None;
+        }
+        return starts
+            .iter()
+            .find_map(|&i| inline_code_at(&args[i..], depth, hops + 1));
     }
     if name == "deno" && args.first().is_some_and(|a| a == "eval") {
         return Some("deno eval".to_string());
@@ -152,8 +249,9 @@ fn inline_code_at(argv: &[String], depth: usize) -> Option<String> {
 
 /// Splits a shell script into its commands, each into words. Quotes group;
 /// the escape characters of cmd (`^`) and PowerShell (`` ` ``) are dropped so
-/// they cannot break a name apart.
-fn commands_in(script: &str) -> Vec<Vec<String>> {
+/// they cannot break a name apart. `single_quotes`: whether `'` groups too —
+/// it does in every shell but cmd, where `echo 'a & b'` is two commands.
+fn commands_in(script: &str, single_quotes: bool) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -169,7 +267,7 @@ fn commands_in(script: &str) -> Vec<Vec<String>> {
             continue;
         }
         match c {
-            '"' | '\'' => {
+            '"' | '\'' if c == '"' || single_quotes => {
                 quote = Some(c);
                 started = true;
             }
@@ -231,6 +329,16 @@ fn shell_script(args: &[String]) -> String {
             script.push_str(a);
         }
     }
+    // `cmd /c bash -c 'rm -rf x'`: cmd knows no single quotes and hands the
+    // words on with them; to the shell that gets them they are one script.
+    let whole = script.trim();
+    if let Some(inner) = whole
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+        && !inner.contains('\'')
+    {
+        return inner.to_string();
+    }
     script
 }
 
@@ -255,21 +363,35 @@ fn blocked(argv: &[String], cwd: &Path, broad: bool, depth: usize) -> Option<&'s
         {
             return Some(HIDDEN);
         }
-        return commands_in(&shell_script(args))
+        return commands_in(&shell_script(args), name != "cmd")
             .iter()
-            .find_map(|words| blocked(words, cwd, broad, depth + 1));
+            .find_map(|words| {
+                // `X=1 rm -rf ~`: the command stands behind what it sets.
+                let set = words.iter().take_while(|w| is_assignment(w)).count();
+                blocked(&words[set..], cwd, broad, depth + 1)
+                    .or_else(|| blocked(words, cwd, broad, depth + 1))
+            });
     }
-    if is_prefix(&name) {
-        let rest: Vec<String> = args
+    if let Some(starts) = behind_prefix(&name, args) {
+        return starts
             .iter()
-            .skip_while(|a| a.is_empty() || a.starts_with(['-', '/']) || a.contains('='))
-            .cloned()
-            .collect();
-        return blocked(&rest, cwd, broad, depth + 1);
+            .find_map(|&i| blocked(&args[i..], cwd, broad, depth + 1));
+    }
+    // `forfiles /c "<command>"` runs the command for every file it finds.
+    if name == "forfiles" {
+        return args
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("-c"))
+            .and_then(|at| args.get(at + 1))
+            .and_then(|script| {
+                commands_in(script, false)
+                    .iter()
+                    .find_map(|words| blocked(words, cwd, broad, depth + 1))
+            });
     }
     let args: Vec<String> = args.iter().map(|a| a.to_lowercase()).collect();
     blocked_program(&name, &args)
-        .or_else(|| deletes_repo(&name, &args).then_some(REPO))
+        .or_else(|| deletes_repo(&name, &args, cwd).then_some(REPO))
         .or_else(|| (deletes_folders(&name, &args, cwd, broad)).then_some(DELETE))
 }
 
@@ -316,10 +438,16 @@ fn blocked_text(argv: &[String]) -> Option<&'static str> {
     if has(&["app.nornstudio"]) {
         return Some(OWN_DATA);
     }
+    // The key folders by their name, wherever it stands as a path part:
+    // `cd ~/.ssh && cat id_rsa` names no file in one piece.
+    let folder = |name: &str| {
+        text.split(|c: char| c.is_whitespace() || "/=:,;&|()<>".contains(c))
+            .any(|part| part.trim_end_matches('.') == name)
+    };
+    if folder(".ssh") || folder(".gnupg") || folder(".aws") {
+        return Some(SECRETS);
+    }
     if has(&[
-        "/.ssh/",
-        "/.gnupg/",
-        "/.aws/credentials",
         "/login data",
         "/key4.db",
         "/logins.json",
@@ -462,9 +590,13 @@ fn deletes_recursive(name: &str, args: &[String]) -> bool {
 /// with it, wherever the folder stands. A plain `del .git/config` counts —
 /// the repository is gone with its config. `.gitignore` and `.github` are
 /// no repository and stay past this floor.
-fn deletes_repo(name: &str, args: &[String]) -> bool {
+///
+/// A wildcard that takes `.git` along counts the same when the delete is
+/// recursive: `rm -rf .g*`, `Remove-Item -Recurse -Force *`.
+fn deletes_repo(name: &str, args: &[String], cwd: &Path) -> bool {
+    let recursive = deletes_recursive(name, args);
     let deletes = if name == "robocopy" {
-        deletes_recursive(name, args)
+        recursive
     } else {
         matches!(
             name,
@@ -476,9 +608,54 @@ fn deletes_repo(name: &str, args: &[String]) -> bool {
             !a.is_empty()
                 && !a.starts_with('-')
                 && !(name == "robocopy" && a.starts_with('/'))
-                && a.split(['/', '\\'])
+                && (a
+                    .split(['/', '\\'])
                     .any(|p| p.trim_end_matches(['.', ' ']) == ".git")
+                    || (recursive && wildcard_takes_repo(name, a, cwd)))
         })
+}
+
+/// Whether a wildcard in this delete target matches a `.git` that is there.
+/// Where the folder in front cannot be told, it counts as a match.
+fn wildcard_takes_repo(name: &str, target: &str, cwd: &Path) -> bool {
+    let parts: Vec<&str> = target.split(['/', '\\']).collect();
+    parts.iter().enumerate().any(|(i, part)| {
+        if !part.contains(['*', '?', '[']) {
+            return false;
+        }
+        // A shell's `*` leaves names with a leading dot alone; the Windows
+        // tools take them along.
+        if name == "rm" && !part.starts_with('.') {
+            return false;
+        }
+        if !glob_matches(part, ".git") {
+            return false;
+        }
+        let before = parts[..i].join("/");
+        if before.contains(['*', '?', '[', '$', '%', '~']) {
+            return true;
+        }
+        let dir = cwd.join(before);
+        !dir.is_dir() || dir.join(".git").exists()
+    })
+}
+
+/// `*` and `?` as a shell reads them. A bracket set is not worked out: it
+/// counts as a match.
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    fn matches(p: &[char], n: &[char]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some(('*', rest)) => (0..=n.len()).any(|skip| matches(rest, &n[skip..])),
+            Some(('?', rest)) => !n.is_empty() && matches(rest, &n[1..]),
+            Some((c, rest)) => n.first() == Some(c) && matches(rest, &n[1..]),
+        }
+    }
+    if pattern.contains('[') {
+        return true;
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    matches(&p, &n)
 }
 
 /// A recursive delete with a target the project does not contain.
@@ -710,7 +887,7 @@ fn project_work(argv: &[String], cwd: &Path) -> Option<Vec<PathBuf>> {
     }
     let mut base = root.clone();
     let only_and = !script.replace("&&", "").contains(['&', '|', ';']);
-    for words in commands_in(&script) {
+    for words in commands_in(&script, stem(program) != "cmd") {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words[..] {
             ["cd" | "chdir", dir] | ["cd" | "chdir", "/d" | "/D", dir] if only_and => {
@@ -792,12 +969,18 @@ fn project_step(
             .any(|w| a.starts_with(w))
     });
     match name.as_str() {
-        "dir" | "ls" | "type" | "cat" | "echo" | "findstr" | "grep" | "where" | "cls"
-        | "timeout"
-            if shell =>
-        {
-            true
+        "dir" | "ls" | "type" | "cat" | "echo" | "findstr" | "grep" | "where" | "cls" if shell => {
+            // The tools Windows only has from Git take `/x` as a path from
+            // the drive's root, never as a switch.
+            !(cfg!(windows)
+                && matches!(name.as_str(), "ls" | "cat" | "grep")
+                && args.iter().any(|a| a.starts_with('/')))
         }
+        // Waiting only: the `timeout` of other systems runs what follows.
+        "timeout" if shell => args.iter().all(|a| {
+            matches!(a.to_lowercase().as_str(), "/t" | "/nobreak")
+                || (!a.is_empty() && a.chars().all(|c| c.is_ascii_digit()))
+        }),
         "md" | "mkdir" => !args.is_empty() && args.iter().all(|a| inside(a, base, root).is_some()),
         "call" if shell => project_step(args, base, root, shell, deletes),
         "start" if shell => {
@@ -911,8 +1094,25 @@ fn argument_stays(arg: &str, base: &Path, root: &Path) -> bool {
         if part.starts_with(['\\', '~']) {
             return false;
         }
-        // On Windows a slash starts a switch.
-        !part.starts_with('/') || cfg!(windows) || inside(part, base, root).is_some()
+        if !part.starts_with('/') {
+            return true;
+        }
+        // On Windows a slash starts a switch, also several glued together
+        // (`/s/b`); `/Users/name/file` is a path from the drive's root.
+        if cfg!(windows) && (!part[1..].contains('/') || glued_switches(part)) {
+            return true;
+        }
+        inside(part, base, root).is_some()
+    })
+}
+
+/// `/s/b`, `/a-d/o:n`: every piece one or two letters, a value behind `:`
+/// or `-` allowed.
+fn glued_switches(word: &str) -> bool {
+    word.split('/').skip(1).all(|piece| {
+        let letters = piece.chars().take_while(char::is_ascii_alphabetic).count();
+        let rest = &piece[letters..];
+        (1..=2).contains(&letters) && (rest.is_empty() || rest.starts_with([':', '-']))
     })
 }
 
@@ -1753,6 +1953,11 @@ mod tests {
             &["cmd", "/c", "start", "C:\\Windows\\System32\\calc.exe"],
             &["cmd", "/c", "dotnet build > C:\\x.txt"],
             &["cmd", "/c", "npm", "install"],
+            // A path from the drive's root is no switch.
+            &["cmd", "/c", "cat /Users/name/Documents/private.txt"],
+            &["cmd", "/c", "grep -r secret /Users"],
+            &["cmd", "/c", "type /Users/name/x.txt"],
+            &["cmd", "/c", "timeout 5 curl x"],
             &["cmd", "/c", "rd", "/s", "/q", "app"],
             &["dotnet", "build", "-o", "C:\\x"],
             &["dotnet", "build", "--output=../x"],
@@ -1778,6 +1983,8 @@ mod tests {
                 &["cmd", "/c", "build.cmd"][..],
                 &["cmd", "/c", "start", "", "app\\bin\\x.exe"],
                 &["app\\bin\\x.exe"],
+                &["cmd", "/c", "dir /s/b"],
+                &["cmd", "/c", "timeout /t 2"],
             ] {
                 assert!(matches!(verdict(words), Verdict::Project(_)), "{words:?}");
             }
@@ -1800,6 +2007,112 @@ mod tests {
                 verdict(&["cmd", "/c", "del", full.as_str()]),
                 Verdict::Project(vec![a])
             );
+        }
+    }
+
+    #[test]
+    fn cmd_takes_single_quotes_as_text() {
+        for words in [
+            &[
+                "cmd",
+                "/c",
+                "echo 'x & rd /s /q C:\\Users\\name\\Documents & echo '",
+            ][..],
+            &["cmd", "/c", "echo 'a & format d: & echo '"],
+            &["cmd", "/c", "bash -c 'rm -rf /'"],
+        ] {
+            assert!(matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
+        // Elsewhere the quotes group: the text is printed, nothing runs.
+        assert!(!matches!(
+            check(&["bash", "-c", "echo 'a & format d:'"]),
+            Verdict::Blocked(_)
+        ));
+    }
+
+    #[test]
+    fn a_word_in_front_does_not_hide_the_command() {
+        for words in [
+            &["cmd", "/c", "if exist x rd /s /q C:\\Users\\name"][..],
+            &["cmd", "/c", "if not exist x format d:"],
+            &["cmd", "/c", "if /i a==b format d:"],
+            &["cmd", "/c", "if a == b format d:"],
+            &["cmd", "/c", "if a== b format d:"],
+            &["cmd", "/c", "start \"Title\" format d:"],
+            &["cmd", "/c", "start", "/d", "C:\\x", "format", "d:"],
+            &["nice", "-n", "10", "rm", "-rf", "/"],
+            &["env", "-u", "X", "rm", "-rf", "~"],
+            &["env", "/bin/rm", "-rf", "/"],
+            &["timeout", "5", "rm", "-rf", "/"],
+            &["timeout", "-s", "KILL", "5", "rm", "-rf", "/"],
+            &["powershell", "-c", ". format d:"],
+            &["bash", "-c", "X=1 rm -rf ~"],
+            &["bash", "-c", "if sudo true; then echo x; fi"],
+            &["bash", "-c", "while ! sudo true; do sleep 1; done"],
+            &["forfiles", "/p", "x", "/c", "cmd /c rd /s /q C:\\Users"],
+        ] {
+            assert!(matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
+        // A script named like a blocked program is no program.
+        for words in [
+            &["cmd", "/c", "call npm run format"][..],
+            &["cmd", "/c", "start /b npm run format"],
+            &["cmd", "/c", "if exist package.json npm run format"],
+            &["env", "NODE_ENV=test", "npm", "run", "format"],
+            &["nice", "-n", "10", "npm", "run", "format"],
+            &["cmd", "/c", "timeout /t 5"],
+        ] {
+            assert!(!matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_key_folders_are_closed_however_the_line_gets_there() {
+        for words in [
+            &["cmd", "/c", "cd /d %USERPROFILE%\\.ssh && type id_ed25519"][..],
+            &["bash", "-c", "cd ~/.ssh && cat id_rsa"],
+            &["cmd", "/c", "dir %USERPROFILE%\\.ssh"],
+            &["ls", "~/.gnupg"],
+            &["cat", ".aws/credentials"],
+        ] {
+            assert!(matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
+        for words in [&["cat", "docs/ssh.md"][..], &["git", "add", ".sshrc"]] {
+            assert!(!matches!(check(words), Verdict::Blocked(_)), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_does_not_take_the_repository_along() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("build")).unwrap();
+        let verdict = |words: &[&str]| classify(&argv(words), dir.path(), false);
+        let wild: [&[&str]; 5] = [
+            &["rm", "-rf", ".g*"],
+            &["rm", "-rf", ".[!.]*"],
+            &["rm", "-rf", "./.gi?"],
+            &["powershell", "-c", "Remove-Item -Recurse -Force *"],
+            &["cmd", "/c", "del /s /q *"],
+        ];
+        // No repository here: nothing to lose.
+        for words in wild {
+            assert!(!matches!(verdict(words), Verdict::Blocked(_)), "{words:?}");
+        }
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        for words in wild {
+            assert!(matches!(verdict(words), Verdict::Blocked(_)), "{words:?}");
+        }
+        for words in [
+            // A shell's `*` leaves `.git` alone.
+            &["rm", "-rf", "*"][..],
+            &["rm", "-rf", "build/*"],
+            &["rm", "-rf", ".cache*"],
+            &["cmd", "/c", "del /s /q *.tmp"],
+            &["cmd", "/c", "del /s /q build\\*"],
+            // Not recursive: the folder stays.
+            &["cmd", "/c", "del /q *"],
+        ] {
+            assert!(!matches!(verdict(words), Verdict::Blocked(_)), "{words:?}");
         }
     }
 
