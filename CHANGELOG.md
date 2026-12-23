@@ -423,6 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the status bar names it.
 - Cloning over https works: the git library was built without TLS, so
   every https clone failed with "there is no TLS stream available".
+- Switching branches keeps local changes: a changed file that is the
+  same on both branches is no longer reset by the switch.
 
 ## [0.39.0] - 2026-12-20
 
