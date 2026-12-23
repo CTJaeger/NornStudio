@@ -51,11 +51,81 @@ pub const ERR_VAULT_NO_PASSWORD: &str = "vault:no-password";
 struct VaultState {
     /// Master password for the session; None while locked.
     password: Option<String>,
+    /// The decrypted vault while unlocked. Opening the file costs a scrypt
+    /// derivation (0.5–1 s), and a secret is read before every turn and for
+    /// every MCP server. Held no longer than the password that opens it.
+    cache: Option<Vault>,
 }
 
 fn vault_state() -> &'static Mutex<VaultState> {
     static STATE: OnceLock<Mutex<VaultState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(VaultState { password: None }))
+    STATE.get_or_init(|| {
+        Mutex::new(VaultState {
+            password: None,
+            cache: None,
+        })
+    })
+}
+
+/// One vault change at a time: a change is read, modify, write, and two of
+/// them at once would each write back a copy that lacks the other's entry.
+fn vault_write_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Keeps a freshly read or written vault for later reads — unless the vault
+/// was locked or reopened with another password in the meantime.
+fn remember_vault(password: &str, vault: Vault) -> Result<(), String> {
+    let mut state = lock_state()?;
+    if state.password.as_deref() == Some(password) {
+        state.cache = Some(vault);
+    }
+    Ok(())
+}
+
+/// One secret from the unlocked vault at `path`; `Ok(None)` without a vault
+/// file. Decrypts the file only when nothing is held from an earlier read.
+async fn vault_read(path: std::path::PathBuf, provider_id: &str) -> Result<Option<String>, String> {
+    let password = {
+        let state = lock_state()?;
+        if let Some(vault) = &state.cache {
+            return Ok(vault.get(provider_id).cloned());
+        }
+        if !path.exists() {
+            return Ok(None);
+        }
+        state
+            .password
+            .clone()
+            .ok_or_else(|| ERR_VAULT_LOCKED.to_string())?
+    };
+    let pw = password.clone();
+    let vault = tokio::task::spawn_blocking(move || vault_load(&path, &pw))
+        .await
+        .map_err(|e| format!("vault read failed: {e}"))??;
+    let found = vault.get(provider_id).cloned();
+    remember_vault(&password, vault)?;
+    Ok(found)
+}
+
+/// Applies `change` to the vault at `path` and writes it back.
+async fn vault_change(
+    path: std::path::PathBuf,
+    password: String,
+    change: impl FnOnce(&mut Vault) + Send + 'static,
+) -> Result<(), String> {
+    let _writing = vault_write_lock().lock().await;
+    let pw = password.clone();
+    let vault = tokio::task::spawn_blocking(move || {
+        let mut vault = vault_load(&path, &pw)?;
+        change(&mut vault);
+        vault_save(&path, &pw, &vault)?;
+        Ok::<Vault, String>(vault)
+    })
+    .await
+    .map_err(|e| format!("vault write failed: {e}"))??;
+    remember_vault(&password, vault)
 }
 
 /// Locks the vault state, mapping poisoning to an error instead of panicking
@@ -130,6 +200,25 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
 /// persisted — which once made the app believe secrets were safe (user
 /// report 2026-12-06). Only trust a backend that stores and returns a value.
 fn keyring_backend_available() -> bool {
+    static PROBED: Mutex<bool> = Mutex::new(false);
+    probe_once(&PROBED, probe_keyring)
+}
+
+/// Runs `probe` under the lock until it succeeds once; after that the answer
+/// stands for the rest of the run. The probe writes, reads and deletes ONE
+/// fixed entry, so two probes at a time would delete each other's entry and
+/// report a working keyring as missing. A failed probe is not kept: a
+/// keyring service may still come up.
+fn probe_once(probed: &Mutex<bool>, probe: impl FnOnce() -> bool) -> bool {
+    // A poisoned lock only means an earlier probe panicked; probe again.
+    let mut available = probed.lock().unwrap_or_else(|e| e.into_inner());
+    if !*available {
+        *available = probe();
+    }
+    *available
+}
+
+fn probe_keyring() -> bool {
     let Ok(entry) = keyring::Entry::new("ai-studio:probe", "probe") else {
         return false;
     };
@@ -160,9 +249,14 @@ fn keyring_set(provider_id: &str, secret: &str) -> Result<(), String> {
     let service = format!("ai-studio:{provider_id}");
     let entry = keyring::Entry::new(&service, "api-key")
         .map_err(|e| format!("keyring init failed: {e}"))?;
-    entry
-        .set_password(secret)
-        .map_err(|e| format!("keyring write failed: {e}"))
+    entry.set_password(secret).map_err(|e| match e {
+        // The system store caps an entry (Windows: 2560 bytes); say so
+        // instead of a bare write failure.
+        keyring::Error::TooLong(_, limit) => format!(
+            "the secret is too long for the system credential store (limit {limit}); shorten it or split it"
+        ),
+        e => format!("keyring write failed: {e}"),
+    })
 }
 
 /// Reports which store is active and the vault lock state.
@@ -190,21 +284,27 @@ pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(),
     let path = vault_path(&app)?;
     // Validates the password against an existing vault; for a new vault any
     // password defines it (the UI asks twice on first creation).
-    if path.exists() {
+    let opened = if path.exists() {
         let pw = password.clone();
         let check = tokio::task::spawn_blocking(move || vault_load(&path, &pw))
             .await
             .map_err(|e| format!("vault check failed: {e}"))?;
-        check?;
-    }
-    lock_state()?.password = Some(password);
+        Some(check?)
+    } else {
+        None
+    };
+    let mut state = lock_state()?;
+    state.password = Some(password);
+    state.cache = opened;
     Ok(())
 }
 
 /// Drops the in-memory master password; the vault file stays encrypted.
 #[tauri::command]
 pub fn vault_lock() -> Result<(), String> {
-    lock_state()?.password = None;
+    let mut state = lock_state()?;
+    state.password = None;
+    state.cache = None;
     Ok(())
 }
 
@@ -230,14 +330,10 @@ pub async fn key_save(
             None => return Err(ERR_VAULT_NO_PASSWORD.to_string()),
         }
     };
-    let pid = provider_id.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut vault = vault_load(&path, &password)?;
-        vault.insert(pid, secret);
-        vault_save(&path, &password, &vault)
+    vault_change(path, password, move |vault| {
+        vault.insert(provider_id, secret);
     })
     .await
-    .map_err(|e| format!("vault save failed: {e}"))?
 }
 
 /// Reads a secret from keyring or vault (vault must be unlocked).
@@ -252,24 +348,7 @@ pub async fn read_secret(
     if keyring_backend_available() {
         return keyring_get(provider_id);
     }
-    let path = vault_path(app)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let password = {
-        let state = lock_state()?;
-        state
-            .password
-            .clone()
-            .ok_or_else(|| ERR_VAULT_LOCKED.to_string())?
-    };
-    let pid = provider_id.to_string();
-    tokio::task::spawn_blocking(move || {
-        let vault = vault_load(&path, &password)?;
-        Ok(vault.get(&pid).cloned())
-    })
-    .await
-    .map_err(|e| format!("vault read failed: {e}"))?
+    vault_read(vault_path(app)?, provider_id).await
 }
 
 /// Whether a secret is stored for a provider — presence only, never the value
@@ -290,21 +369,21 @@ pub async fn key_delete(app: tauri::AppHandle, provider_id: String) -> Result<()
     if !path.exists() {
         return Ok(());
     }
-    let password = {
-        let state = lock_state()?;
-        state
-            .password
-            .clone()
-            .ok_or_else(|| ERR_VAULT_LOCKED.to_string())?
+    let password = lock_state()?.password.clone();
+    let Some(password) = password else {
+        // With a working keyring the secret lived there and is gone now; a
+        // vault file left over from earlier is never read in that mode, so
+        // its lock is no reason to fail the removal.
+        return if keyring_backend_available() {
+            Ok(())
+        } else {
+            Err(ERR_VAULT_LOCKED.to_string())
+        };
     };
-    let pid = provider_id.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut vault = vault_load(&path, &password)?;
-        vault.remove(&pid);
-        vault_save(&path, &password, &vault)
+    vault_change(path, password, move |vault| {
+        vault.remove(&provider_id);
     })
     .await
-    .map_err(|e| format!("vault delete failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -331,6 +410,53 @@ mod tests {
         // Wrong master password must fail with the stable error code.
         let err = vault_load(&path, "wrong password").expect_err("wrong password");
         assert!(err.contains(ERR_VAULT_LOCKED));
+    }
+
+    /// A probe that succeeded is not repeated; one that failed is.
+    #[test]
+    fn keyring_probe_runs_until_it_succeeds_once() {
+        let probed = Mutex::new(false);
+        let runs = std::cell::Cell::new(0);
+        let probe = |answer: bool| {
+            probe_once(&probed, || {
+                runs.set(runs.get() + 1);
+                answer
+            })
+        };
+        assert!(!probe(false));
+        assert!(probe(true));
+        assert!(probe(false), "the earlier success stands");
+        assert_eq!(runs.get(), 2);
+    }
+
+    /// An unlocked vault is decrypted once: later reads are answered from
+    /// memory, see what was changed since, and stop when the vault locks.
+    #[tokio::test]
+    async fn unlocked_vault_is_read_from_memory_until_locked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("secrets.age");
+        {
+            let mut state = lock_state().expect("state");
+            state.password = Some("pw".to_string());
+            state.cache = None;
+        }
+        vault_change(path.clone(), "pw".to_string(), |vault| {
+            vault.insert("alpha".to_string(), "one".to_string());
+        })
+        .await
+        .expect("change");
+        assert!(path.exists());
+        // The file is gone, the answer still comes: nothing was decrypted.
+        std::fs::remove_file(&path).expect("remove");
+        let read = vault_read(path.clone(), "alpha").await.expect("read");
+        assert_eq!(read.as_deref(), Some("one"));
+        assert_eq!(vault_read(path.clone(), "beta").await.expect("read"), None);
+
+        vault_lock().expect("lock");
+        assert_eq!(vault_read(path.clone(), "alpha").await.expect("read"), None);
+        // A kept copy must not outlive a lock that happened meanwhile.
+        remember_vault("pw", Vault::new()).expect("remember");
+        assert!(lock_state().expect("state").cache.is_none());
     }
 
     #[test]

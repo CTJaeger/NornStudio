@@ -154,6 +154,54 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client init failed: {e}"))
 }
 
+/// Marks where the request may be cached: the end of the fixed part (tool
+/// list and rules) and the end of the history. A tool loop sends the same
+/// growing request round after round; with the marks every round after the
+/// first reads what it already sent from the cache instead of paying for it
+/// in full. A request too short to cache is simply not cached.
+fn mark_cache_points(body: &mut serde_json::Value, rules_block: bool) {
+    let mark = serde_json::json!({ "type": "ephemeral" });
+    // The system block comes after the tools, so one mark covers both. The
+    // billing block is never marked: it has to stay exactly as it is.
+    // (`get_mut`, not indexing: indexing would add the field as null.)
+    let fixed = body
+        .get_mut(if rules_block { "system" } else { "tools" })
+        .and_then(|v| v.as_array_mut())
+        .and_then(|b| b.last_mut());
+    if let Some(block) = fixed {
+        block["cache_control"] = mark.clone();
+    }
+    let last = body
+        .get_mut("messages")
+        .and_then(|v| v.as_array_mut())
+        .and_then(|m| m.last_mut())
+        .and_then(|m| m.get_mut("content"))
+        .and_then(|v| v.as_array_mut())
+        .and_then(|c| c.last_mut())
+        // An empty text block cannot carry a mark, and neither can thinking.
+        .filter(|b| match b["type"].as_str() {
+            Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
+            Some("thinking" | "redacted_thinking") => false,
+            _ => true,
+        });
+    if let Some(block) = last {
+        block["cache_control"] = mark;
+    }
+}
+
+/// The whole prompt in tokens. With caching, `input_tokens` counts only the
+/// part that was neither read from nor written to the cache; the context
+/// display needs all three.
+fn total_input_tokens(usage: &serde_json::Value) -> Option<u64> {
+    let part = |key: &str| usage.get(key).and_then(|v| v.as_u64());
+    let fresh = part("input_tokens")?;
+    Some(
+        fresh
+            + part("cache_creation_input_tokens").unwrap_or(0)
+            + part("cache_read_input_tokens").unwrap_or(0),
+    )
+}
+
 /// How much one answer may hold. The API wants a number and refuses one above
 /// the model's own limit; every Claude since generation 4 takes 32k, for the
 /// rest the old value stays.
@@ -206,12 +254,14 @@ pub async fn stream(
     if is_oauth_secret(key) {
         system_blocks.extend(billing_system_blocks());
     }
-    if let Some(rules) = system.filter(|s| !s.trim().is_empty()) {
+    let rules = system.filter(|s| !s.trim().is_empty());
+    if let Some(rules) = rules {
         system_blocks.push(serde_json::json!({ "type": "text", "text": rules }));
     }
     if !system_blocks.is_empty() {
         body["system"] = serde_json::Value::Array(system_blocks);
     }
+    mark_cache_points(&mut body, rules.is_some());
     // 429s are retried with backoff (honouring `retry-after` when present):
     // burst limits clear in seconds, and the user's first subscription turn
     // hit one.
@@ -265,9 +315,11 @@ pub async fn stream(
     let mut tools_acc: Vec<(String, String, String)> = Vec::new();
     let mut current: Option<usize> = None;
     let mut draft = super::draft::DraftEmitter::new();
+    let mut progress = super::StreamProgress::new();
 
     use futures_util::StreamExt;
     loop {
+        progress.check()?;
         let next = tokio::time::timeout(super::STREAM_IDLE_TIMEOUT, stream.next()).await;
         let chunk = match next {
             Ok(Some(chunk)) => chunk.map_err(|e| format!("stream interrupted: {e}"))?,
@@ -280,6 +332,7 @@ pub async fn stream(
             };
             match value.get("type").and_then(|t| t.as_str()) {
                 Some("content_block_start") => {
+                    progress.mark();
                     let block = value.get("content_block");
                     if block.and_then(|b| b.get("type")).and_then(|v| v.as_str())
                         == Some("tool_use")
@@ -303,6 +356,7 @@ pub async fn stream(
                     }
                 }
                 Some("content_block_delta") => {
+                    progress.mark();
                     let delta = value.get("delta");
                     if delta.and_then(|d| d.get("type")).and_then(|v| v.as_str())
                         == Some("input_json_delta")
@@ -321,6 +375,9 @@ pub async fn stream(
                         draft.reasoning(text, on_event);
                     }
                     if let Some(text) = delta.and_then(|d| d.get("text")).and_then(|v| v.as_str()) {
+                        // The rest of the reasoning goes out before the
+                        // answer it led to, not after it.
+                        draft.flush(on_event);
                         on_event(ChatEvent::Delta {
                             text: text.to_string(),
                         });
@@ -328,7 +385,7 @@ pub async fn stream(
                 }
                 Some("message_start") => {
                     if let Some(u) = value.get("message").and_then(|m| m.get("usage")) {
-                        usage.input_tokens = u.get("input_tokens").and_then(|v| v.as_u64());
+                        usage.input_tokens = total_input_tokens(u);
                     }
                 }
                 Some("message_delta") => {
@@ -474,6 +531,68 @@ mod tests {
         let blocks = out[0]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["type"], "text");
+    }
+
+    /// The marks sit on the rules block and on the last block of the
+    /// history; the billing block and an empty text block stay unmarked.
+    #[test]
+    fn cache_points_mark_the_fixed_part_and_the_history_end() {
+        use serde_json::json;
+        let mark = json!({ "type": "ephemeral" });
+        let mut body = json!({
+            "tools": [{ "name": "a" }, { "name": "b" }],
+            "system": [{ "type": "text", "text": "billing" }, { "type": "text", "text": "rules" }],
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "hi" }] },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "t", "content": "ok" },
+                ] },
+            ],
+        });
+        mark_cache_points(&mut body, true);
+        assert!(body["system"][0].get("cache_control").is_none());
+        assert_eq!(body["system"][1]["cache_control"], mark);
+        assert!(body["tools"][1].get("cache_control").is_none());
+        assert!(
+            body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(body["messages"][1]["content"][0]["cache_control"], mark);
+
+        // No rules: the tool list ends the fixed part, the billing block
+        // stays untouched.
+        let mut body = json!({
+            "tools": [{ "name": "a" }],
+            "system": [{ "type": "text", "text": "billing" }],
+            "messages": [{ "role": "assistant", "content": [{ "type": "text", "text": "" }] }],
+        });
+        mark_cache_points(&mut body, false);
+        assert_eq!(body["tools"][0]["cache_control"], mark);
+        assert!(body["system"][0].get("cache_control").is_none());
+        assert!(
+            body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+
+        // Nothing to mark is fine and adds no fields.
+        let mut body = json!({ "messages": [] });
+        mark_cache_points(&mut body, false);
+        assert_eq!(body, json!({ "messages": [] }));
+    }
+
+    #[test]
+    fn input_tokens_include_what_the_cache_served() {
+        use serde_json::json;
+        let cached = json!({
+            "input_tokens": 12,
+            "cache_creation_input_tokens": 300,
+            "cache_read_input_tokens": 5000,
+        });
+        assert_eq!(total_input_tokens(&cached), Some(5312));
+        assert_eq!(total_input_tokens(&json!({ "input_tokens": 40 })), Some(40));
+        assert_eq!(total_input_tokens(&json!({})), None);
     }
 
     /// A turn WITHOUT attachments keeps the plain single-text-block shape —

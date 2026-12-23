@@ -36,9 +36,8 @@ pub struct GitCommitInfo {
     /// Parent oids in order — the first parent is the line the commit
     /// continues, the rest are the merged-in side branches.
     pub parents: Vec<String>,
-    /// Refs sitting exactly on this commit: local branch names, tag names and
-    /// the HEAD marker. Remote refs stay out — the graph is about local
-    /// history, and remote names would make every fetch repaint the lanes.
+    /// Refs sitting exactly on this commit: the HEAD marker, local branch
+    /// names, remote-tracking heads (`origin/main`) and tag names.
     pub refs: Vec<String>,
     /// True when a local remote-tracking ref (refs/remotes/*) reaches this
     /// commit, i.e. the commit is on the remote as of the last fetch/push.
@@ -153,6 +152,50 @@ fn remote_reachable(repo: &Repository) -> HashSet<git2::Oid> {
     set
 }
 
+/// Where the remote-tracking refs stand: name and target, sorted. Two equal
+/// states reach the same commits.
+fn remote_ref_state(repo: &Repository) -> Vec<(String, git2::Oid)> {
+    let mut state = Vec::new();
+    if let Ok(remotes) = repo.references_glob("refs/remotes/*") {
+        for reference in remotes.flatten() {
+            let Ok(name) = reference.name().map(str::to_string) else {
+                continue;
+            };
+            if let Some(target) = reference.resolve().ok().and_then(|r| r.target()) {
+                state.push((name, target));
+            }
+        }
+    }
+    state.sort();
+    state
+}
+
+/// [`remote_reachable`], kept for the repository last asked about while its
+/// remote refs stand where they stood. The set is the same for every page
+/// of one history, and walking everything the remotes reach again for each
+/// page made every further page of a large repository slower.
+fn remote_reachable_cached(repo: &Repository) -> std::sync::Arc<HashSet<git2::Oid>> {
+    type Kept = (
+        std::path::PathBuf,
+        Vec<(String, git2::Oid)>,
+        std::sync::Arc<HashSet<git2::Oid>>,
+    );
+    static LAST: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let git_dir = repo.path().to_path_buf();
+    let state = remote_ref_state(repo);
+    // A poisoned lock only means another walk panicked; the kept value is
+    // checked against the refs before use either way.
+    if let Some((dir, refs, set)) = &*LAST.lock().unwrap_or_else(|e| e.into_inner())
+        && *dir == git_dir
+        && *refs == state
+    {
+        return set.clone();
+    }
+    let set = std::sync::Arc::new(remote_reachable(repo));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((git_dir, state, set.clone()));
+    set
+}
+
 fn commit_info(
     commit: &git2::Commit<'_>,
     refs: Option<&Vec<String>>,
@@ -198,7 +241,7 @@ fn log_blocking(raw: &str, skip: usize) -> Result<GitLogPage, String> {
     let _ = walk.push_head();
 
     let refs = decorate_refs(&repo);
-    let pushed = remote_reachable(&repo);
+    let pushed = remote_reachable_cached(&repo);
     let mut commits = Vec::new();
     let mut seen = 0usize;
     let mut has_more = false;
@@ -384,6 +427,31 @@ mod tests {
 
     fn write(root: &Path, name: &str, content: &str) {
         fs::write(root.join(name), content).unwrap();
+    }
+
+    /// The kept set follows the remote refs: after a ref moved (a fetch, a
+    /// push) the next page sees the new commits as pushed.
+    #[test]
+    fn pushed_marks_follow_the_remote_refs() {
+        let (_dir, repo, root) = fixture();
+        write(&root, "a.txt", "1\n");
+        let c1 = commit_all(&repo, "main", "initial", &[]);
+        write(&root, "b.txt", "2\n");
+        let c2 = commit_all(&repo, "main", "second", &[&repo.find_commit(c1).unwrap()]);
+        assert!(remote_reachable_cached(&repo).is_empty());
+
+        repo.reference("refs/remotes/origin/main", c1, true, "test")
+            .unwrap();
+        let first = remote_reachable_cached(&repo);
+        assert!(first.contains(&c1) && !first.contains(&c2));
+        assert_eq!(*remote_reachable_cached(&repo), *first);
+
+        repo.reference("refs/remotes/origin/main", c2, true, "test")
+            .unwrap();
+        let moved = remote_reachable_cached(&repo);
+        assert!(moved.contains(&c1) && moved.contains(&c2));
+        let page = log_blocking(&root_str(&root), 0).unwrap();
+        assert!(page.commits.iter().all(|c| c.pushed));
     }
 
     #[test]

@@ -441,12 +441,50 @@ pub enum ChatEvent {
 /// long is treated as stalled (the task — and its governor slot — would
 /// otherwise hang forever while the frontend already saw a final answer).
 pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-/// The wall-clock cap for one model call. The idle timeout bounds silence,
-/// but a server that keeps the connection open with keep-alive payloads
-/// never goes idle — it can stream nothing useful forever (user report
-/// 2026-12-11: a turn sat silent for an hour until the user stopped it).
-/// Beyond the cap the call fails with a readable error instead.
+/// How long one model call may go without delivering anything useful. The
+/// idle timeout bounds silence, but a server that keeps the connection open
+/// with keep-alive payloads never goes idle — it can stream nothing useful
+/// forever (user report 2026-12-11: a turn sat silent for an hour until the
+/// user stopped it). Beyond the cap the call fails with a readable error
+/// instead. Measured from the last useful piece, not from the start: a slow
+/// local model that is still writing must not be cut off mid-answer.
 pub const STREAM_WALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// When a stream last delivered something useful (text, reasoning, a piece
+/// of a tool call). One copy of the stuck-server rule for all three
+/// providers.
+pub(crate) struct StreamProgress {
+    last: std::time::Instant,
+}
+
+impl StreamProgress {
+    pub(crate) fn new() -> Self {
+        Self {
+            last: std::time::Instant::now(),
+        }
+    }
+
+    /// Something useful arrived.
+    pub(crate) fn mark(&mut self) {
+        self.last = std::time::Instant::now();
+    }
+
+    fn stuck_at(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.last) > STREAM_WALL_TIMEOUT
+    }
+
+    /// The error for a server that has delivered nothing useful for too
+    /// long; `Ok` while the call is still making progress.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.stuck_at(std::time::Instant::now()) {
+            return Err(format!(
+                "the model call delivered nothing for {}s — the server is most likely stuck; stop and retry the turn",
+                STREAM_WALL_TIMEOUT.as_secs()
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Caps a backend error body before it reaches the UI: a hostile or broken
 /// endpoint must not force large allocations or dump arbitrary content into
@@ -533,6 +571,21 @@ pub async fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cap counts from the last useful piece: a call that is still
+    /// delivering is never stuck, however long it has been running.
+    #[test]
+    fn progress_is_measured_from_the_last_useful_piece() {
+        let mut progress = StreamProgress::new();
+        let start = progress.last;
+        let later = start + STREAM_WALL_TIMEOUT + std::time::Duration::from_secs(1);
+        assert!(!progress.stuck_at(start + STREAM_WALL_TIMEOUT));
+        assert!(progress.stuck_at(later));
+        progress.last = later;
+        assert!(!progress.stuck_at(later + STREAM_WALL_TIMEOUT));
+        progress.mark();
+        assert!(progress.check().is_ok());
+    }
 
     #[test]
     fn several_pictures_are_named_in_their_order() {

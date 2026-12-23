@@ -12,7 +12,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::keys;
 
@@ -27,6 +27,9 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(300);
 /// connect button.
 const TOKEN_MARK: &str = "sk-ant-";
 const TOKEN_MIN_BODY: usize = 8;
+/// How long a token at the end of the output may stay the last thing
+/// printed before it counts as complete.
+const TOKEN_SETTLE: Duration = Duration::from_secs(2);
 
 /// First plausible token run in the CLI output, or None. Token characters are
 /// alphanumeric plus `-`/`_`; anything shorter than a real token is ignored.
@@ -73,17 +76,62 @@ fn shell_quote(s: &str) -> String {
 #[cfg(unix)]
 fn wizard_command(bin: &std::path::Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("script");
+    cmd.args(script_args(
+        &bin.to_string_lossy(),
+        cfg!(target_os = "macos"),
+    ));
+    cmd
+}
+
+/// The arguments for `script(1)`. The Linux one takes the command line
+/// behind `-c`, the file last; the BSD one of macOS knows no `-c` and takes
+/// the file first, then the command and its arguments.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn script_args(bin: &str, bsd: bool) -> Vec<String> {
     // `stty cols 500` keeps the TUI from wrapping a ~110-char token at the
     // default 80 columns (a wrapped token could not be reassembled reliably).
-    cmd.args([
-        "-qec",
-        &format!(
-            "stty cols 500 2>/dev/null; {} setup-token",
-            shell_quote(&bin.to_string_lossy())
-        ),
-        "/dev/null",
-    ]);
-    cmd
+    let line = format!(
+        "stty cols 500 2>/dev/null; {} setup-token",
+        shell_quote(bin)
+    );
+    let args: Vec<&str> = if bsd {
+        vec!["-q", "/dev/null", "sh", "-c", &line]
+    } else {
+        vec!["-qec", &line, "/dev/null"]
+    };
+    args.into_iter().map(str::to_string).collect()
+}
+
+/// What may be shown of CLI output in an error: everything from the first
+/// thing that looks like the start of a key is cut. A token the scan could
+/// not use (wrapped, reshaped) must not reach the UI through the message.
+fn without_secrets(text: &str) -> String {
+    match text.find("sk-") {
+        Some(at) => format!("{}[removed]", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+/// Set while a connect is running: a second click must not start a second
+/// wizard (and a second browser hand-off) next to the first.
+static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct ConnectGuard;
+
+impl ConnectGuard {
+    fn take() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        CONNECTING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            .then_some(Self)
+    }
+}
+
+impl Drop for ConnectGuard {
+    fn drop(&mut self) {
+        CONNECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[cfg(not(unix))]
@@ -134,7 +182,7 @@ fn visible_text(raw: &str) -> String {
 /// and stores it under `provider_id`. Fails (without leaking the token) when
 /// the CLI is missing, the browser auth is abandoned, or no token is printed.
 ///
-/// stdout is streamed line by line instead of collected after exit: the CLI
+/// stdout is read as it arrives instead of collected after exit: the CLI
 /// can print the token and then linger, and a wait-for-exit version would
 /// time out with the token already on the pipe (user run 2026-12-06 — the
 /// browser auth succeeded but the process stayed alive). The moment a token
@@ -144,6 +192,8 @@ pub async fn subscription_connect(
     app: tauri::AppHandle,
     provider_id: String,
 ) -> Result<(), String> {
+    let _running = ConnectGuard::take()
+        .ok_or("a subscription connect is already running; finish it in the browser first")?;
     let mut child = wizard_command(&claude_bin())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -168,31 +218,45 @@ pub async fn subscription_connect(
         });
     }
 
-    let stdout = child
+    let mut stdout = child
         .stdout
         .take()
         .ok_or("could not capture claude setup-token output")?;
-    let mut reader = tokio::io::BufReader::new(stdout);
     let deadline = tokio::time::Instant::now() + SETUP_TIMEOUT;
-    let mut buffer = String::new();
+    // Read in pieces, not lines: a token on a last line without a line end
+    // would otherwise only be seen when the CLI exits, or never.
+    let mut raw: Vec<u8> = Vec::new();
+    let mut piece = [0u8; 4096];
+    // A token at the very end of what arrived may still be growing: it
+    // counts once something follows it, or nothing more comes for a moment.
+    let mut at_end: Option<String> = None;
     let token = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            break None;
+            break at_end;
         }
-        let mut line = String::new();
-        match tokio::time::timeout(remaining, reader.read_line(&mut line)).await {
-            Ok(Ok(0)) => break None, // CLI exited without printing a token
-            Ok(Ok(_)) => {
-                buffer.push_str(&line);
-                if let Some(found) = extract_token(&visible_text(&buffer)) {
-                    break Some(found);
+        let wait = if at_end.is_some() {
+            remaining.min(TOKEN_SETTLE)
+        } else {
+            remaining
+        };
+        match tokio::time::timeout(wait, stdout.read(&mut piece)).await {
+            Ok(Ok(0)) => break at_end, // CLI exited
+            Ok(Ok(n)) => {
+                raw.extend_from_slice(&piece[..n]);
+                let seen = visible_text(&String::from_utf8_lossy(&raw));
+                match extract_token(&seen) {
+                    Some(found) if !seen.ends_with(&found) => break Some(found),
+                    found => at_end = found,
                 }
             }
             Ok(Err(e)) => return Err(format!("reading claude output failed: {e}")),
-            Err(_) => break None, // browser auth abandoned or the deadline passed
+            // Browser auth abandoned, the deadline passed, or the token at
+            // the end is complete.
+            Err(_) => break at_end,
         }
     };
+    let buffer = String::from_utf8_lossy(&raw).into_owned();
     // The CLI may keep running after printing (or while we give up); stop it
     // so no orphan lingers on the browser session.
     let _ = child.kill().await;
@@ -207,7 +271,9 @@ pub async fn subscription_connect(
         let visible = visible_text(&buffer);
         let chars: Vec<char> = visible.chars().collect();
         let tail: String = chars[chars.len().saturating_sub(240)..].iter().collect();
+        let tail = without_secrets(&tail);
         let err_tail: String = err_text.chars().take(240).collect();
+        let err_tail = without_secrets(&err_tail);
         format!(
             "claude setup-token printed no subscription token; run it in a terminal and paste the token instead (last output: {tail} stderr: {err_tail})"
         )
@@ -217,7 +283,42 @@ pub async fn subscription_connect(
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_token, visible_text};
+    use super::{extract_token, script_args, visible_text, without_secrets};
+
+    #[test]
+    fn script_arguments_follow_the_platform() {
+        let linux = script_args("/opt/it's/claude", false);
+        assert_eq!(linux.len(), 3);
+        assert_eq!(linux[0], "-qec");
+        assert!(linux[1].ends_with("'/opt/it'\\''s/claude' setup-token"));
+        assert_eq!(linux[2], "/dev/null");
+        let mac = script_args("claude", true);
+        assert_eq!(mac[..4], ["-q", "/dev/null", "sh", "-c"]);
+        assert_eq!(
+            mac[4],
+            linux[1].replace("'/opt/it'\\''s/claude'", "'claude'")
+        );
+    }
+
+    /// Nothing from the start of a key on reaches an error message, also
+    /// when the token is too oddly shaped for the scan.
+    #[test]
+    fn error_output_is_cut_at_a_key() {
+        assert_eq!(without_secrets("all fine"), "all fine");
+        assert_eq!(
+            without_secrets("Token: sk-ant-oat01-Ab\nCdEf1234 done"),
+            "Token: [removed]"
+        );
+    }
+
+    #[test]
+    fn only_one_connect_runs_at_a_time() {
+        let first = super::ConnectGuard::take();
+        assert!(first.is_some());
+        assert!(super::ConnectGuard::take().is_none());
+        drop(first);
+        assert!(super::ConnectGuard::take().is_some());
+    }
 
     #[test]
     fn finds_token_amid_surrounding_output() {

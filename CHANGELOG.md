@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks are skipped.
 - scp/sftp no longer wait for a password prompt; hosts from included ssh
   config files are known; the explorer sorts numbered files in order.
+- Anthropic: long turns reuse the already sent part of the conversation,
+  which lowers cost and waiting time.
+- Gemini: tools of MCP servers with richer schemas no longer make the
+  request fail.
+- With the password vault, turns start without the second-long key
+  lookup.
+- Subscription connect: a second click no longer starts a second sign-in.
+- Further pages of a long commit history load faster.
+- A secret too long for the system credential store now says so.
 
 ### Fixed
 
@@ -76,6 +85,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings files you removed no longer come back from the old settings
   folder at the next start.
 - Single-file reviews are limited to files of the open folder.
+- Gemini: a round with several tool calls is now answered in the form the
+  API expects.
+- Gemini: a stopped turn no longer leaves an empty entry in the next
+  request.
+- Gemini: tool calls of newer models keep their signature across rounds.
+- Gemini and OpenAI-compatible servers: an error or a withheld answer in
+  the stream now shows its reason instead of an empty answer.
+- A slow local model that is still writing is no longer cut off after ten
+  minutes.
+- Stored keys are no longer reported missing when several lookups run at
+  the same moment.
+- OpenAI-compatible servers that send whole tool calls under one index,
+  or without an id, now work.
+- Non-Gemini models served through the Gemini API no longer get the
+  Gemini context size assumed.
+- The end of the model's reasoning now appears before the answer, not
+  after it.
+- A memory note may say where a key lives.
+- Removing a provider no longer asks to unlock an old vault when the
+  system keyring is in use.
+- Connecting a Claude subscription now starts the CLI correctly on macOS.
+- Memory notes refuse more kinds of keys and passwords.
+- Subscription connect: error messages are trimmed more strictly.
+- Gemini: model names are validated before use.
 
 ## [0.39.0] - 2026-12-20
 

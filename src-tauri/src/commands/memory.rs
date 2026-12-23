@@ -503,16 +503,7 @@ fn parse_note_arguments(arguments: &str) -> Result<String, String> {
 /// A note must not carry a secret: the doc rides along in every turn of the
 /// project, to whatever provider the chat uses.
 fn refuse_secret(text: &str) -> Result<(), String> {
-    const MARKS: [&str; 6] = [
-        "-----begin",
-        "private key",
-        "ghp_",
-        "github_pat_",
-        "sk-ant-",
-        "sk-proj-",
-    ];
-    let lower = text.to_lowercase();
-    if MARKS.iter().any(|m| lower.contains(m)) {
+    if looks_like_secret(text) {
         return Err(
             "memory notes must not contain keys, tokens or other secrets; note where \
 the secret lives (a file name, a setting), never the secret itself"
@@ -520,6 +511,51 @@ the secret lives (a file name, a setting), never the secret itself"
         );
     }
     Ok(())
+}
+
+/// Whether a note carries a secret itself rather than a word about one.
+/// The marks are the shapes real secrets have — a key block's first line,
+/// the fixed prefixes of common tokens, a value behind `password=`, a
+/// password inside an address — so "the private key lies in ~/.ssh/id_box"
+/// stays a note.
+fn looks_like_secret(text: &str) -> bool {
+    use std::sync::LazyLock;
+    static SHAPES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)-----begin",
+            // Token prefixes: GitHub, Anthropic/OpenAI, GitLab, Slack, AWS,
+            // Google, Hugging Face, Stripe, npm.
+            r"|\bgh[pousr]_[a-z0-9]{6,}",
+            r"|\bgithub_pat_",
+            r"|\bsk-(?:ant|proj)-",
+            r"|\bsk-[a-z0-9_-]{20,}",
+            r"|\bglpat-[a-z0-9_-]{8,}",
+            r"|\bxox[abprs]-[a-z0-9-]{8,}",
+            r"|(?-i:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)",
+            r"|(?-i:\bAIza[A-Za-z0-9_-]{30,})",
+            r"|\bhf_[a-z0-9]{20,}",
+            r"|\b[sr]k_live_[a-z0-9]{8,}",
+            r"|\bnpm_[a-z0-9]{20,}",
+            // A JSON web token.
+            r"|(?-i:\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.)",
+            // `password=value`, `api_key=value` and alike. A path, a
+            // variable or a placeholder behind it says where the secret
+            // lives and is fine.
+            r#"|(?:password|passwd|pwd|secret|token|api[_-]?key)=["']?[^\s"'<$~/.\\{\[(%][^\s"']{5,}"#,
+            // `scheme://user:password@host`.
+            r"|://[^\s/:@]+:[^\s/@]+@",
+        ))
+        .expect("a fixed pattern")
+    });
+    // `Authorization: Bearer <value>`: a long run with a digit in it — "the
+    // bearer token-from-the-keyring" is prose.
+    static BEARER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bbearer\s+([a-z0-9._~+=-]{20,})").expect("a fixed pattern")
+    });
+    SHAPES.is_match(text)
+        || BEARER
+            .captures_iter(text)
+            .any(|c| c[1].bytes().any(|b| b.is_ascii_digit()))
 }
 
 /// Appends one model-written note to the chat's memory doc — its project's,
@@ -810,5 +846,37 @@ mod tests {
         assert!(refuse_secret("-----BEGIN OPENSSH PRIVATE KEY----- abc").is_err());
         assert!(refuse_secret("use ghp_abcdef123 for the api").is_err());
         assert!(refuse_secret("key sk-ant-api03-xyz").is_err());
+        // Where a key lives is exactly what a note is for.
+        for fine in [
+            "the private key lies in ~/.ssh/id_box",
+            "deploy needs the secret from the vault, see docs/deploy.md",
+            "token: stored in Settings > Providers",
+            "run with --password=$DB_PASSWORD from the env file",
+            "api_key=<your key> goes into .env",
+            "the API wants an Authorization: Bearer header from the-keyring-of-the-system",
+            "clone via https://git.example.test:8443/team/repo.git",
+            "commit 3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39 fixed the build",
+        ] {
+            assert!(refuse_secret(fine).is_ok(), "{fine}");
+        }
+        // Built from pieces so no scanner takes a fixture for a real key.
+        let run = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv";
+        for secret in [
+            format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP"),
+            format!("{}{}", "AIza", "Sy".repeat(18)),
+            format!("{}{run}", "glpat-"),
+            format!("{}{run}", "xoxb-"),
+            format!("{}{run}", "sk-"),
+            format!("{}{}", "hf_", run.to_lowercase()),
+            format!("Authorization: Bearer {run}"),
+            format!("DB_PASSWORD={run}"),
+            format!("{}{run}", "?token="),
+            "postgres://app:s3cret-word@db.example.test/main".to_string(),
+        ] {
+            assert!(
+                refuse_secret(&format!("use {secret} here")).is_err(),
+                "{secret}"
+            );
+        }
     }
 }
