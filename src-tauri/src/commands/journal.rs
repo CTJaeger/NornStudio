@@ -17,6 +17,8 @@ const MAX_TARGET_CHARS: usize = 4000;
 const MAX_DETAIL_CHARS: usize = 300;
 /// One file per month: the journal goes back a year.
 const MAX_FILES: usize = 13;
+/// The most calls one read hands out, whatever the caller asks for.
+const MAX_READ: usize = 5000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
@@ -27,8 +29,8 @@ pub struct Entry {
     pub folder: String,
     pub tool: String,
     pub target: String,
-    /// safe | auto | remembered | user | denied | timeout | cancelled |
-    /// blocked; empty for tools that need no approval.
+    /// safe | auto | remembered | user | denied | cancelled | blocked; empty
+    /// for tools that need no approval. Older files may hold "timeout".
     #[serde(default)]
     pub decision: String,
     /// None: still running, or cut short.
@@ -186,7 +188,30 @@ pub struct Turn {
     dir: Option<PathBuf>,
     chat: String,
     folder: String,
-    current: Mutex<Option<String>>,
+    current: Mutex<Option<Current>>,
+}
+
+/// The call that runs right now.
+struct Current {
+    id: String,
+    /// Someone has decided about it already.
+    decided: bool,
+}
+
+/// A stopped turn is dropped mid-call: a call still waiting on its card then
+/// would stay on record without a decision, as if nobody had been asked.
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let open = self.current.lock().ok().and_then(|mut c| c.take());
+        if let Some(Current { id, decided: false }) = open {
+            self.put(&Update {
+                id,
+                decision: Some("cancelled".to_string()),
+                ok: None,
+                detail: String::new(),
+            });
+        }
+    }
 }
 
 impl Turn {
@@ -226,16 +251,17 @@ impl Turn {
             id
         });
         if let Ok(mut current) = self.current.lock() {
-            *current = id;
+            *current = id.map(|id| Current { id, decided: false });
         }
     }
 
-    fn id(&self) -> Option<String> {
-        self.current.lock().ok()?.clone()
-    }
-
     pub fn decided(&self, decision: &str) {
-        if let Some(id) = self.id() {
+        let id = self.current.lock().ok().and_then(|mut current| {
+            let current = current.as_mut()?;
+            current.decided = true;
+            Some(current.id.clone())
+        });
+        if let Some(id) = id {
             self.put(&Update {
                 id,
                 decision: Some(decision.to_string()),
@@ -247,7 +273,9 @@ impl Turn {
 
     /// Only a failure's first line is kept: output may hold file contents.
     pub fn end(&self, result: &Result<String, String>) {
-        if let Some(id) = self.id() {
+        // Taken: the call is over, nothing is left to close on drop.
+        let ended = self.current.lock().ok().and_then(|mut c| c.take());
+        if let Some(Current { id, .. }) = ended {
             let detail = result
                 .as_ref()
                 .err()
@@ -265,13 +293,19 @@ impl Turn {
 
 /// The newest `limit` calls, newest first.
 fn read(dir: &Path, limit: usize) -> Vec<Entry> {
+    let limit = limit.min(MAX_READ);
     let files = month_files(dir);
     // A call may end in the month after it began: two files at least.
     let mut start = files.len();
     let mut texts: Vec<String> = Vec::new();
-    while start > 0 && (files.len() - start < 2 || count(&texts) < limit) {
+    // Counted once per file: counting all of them again for every file read
+    // walked the newest months over and over.
+    let mut calls = 0usize;
+    while start > 0 && (files.len() - start < 2 || calls < limit) {
         start -= 1;
-        texts.push(std::fs::read_to_string(&files[start]).unwrap_or_default());
+        let text = std::fs::read_to_string(&files[start]).unwrap_or_default();
+        calls += count(&text);
+        texts.push(text);
     }
     let mut list: Vec<Entry> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -300,12 +334,9 @@ fn read(dir: &Path, limit: usize) -> Vec<Entry> {
     list
 }
 
-fn count(texts: &[String]) -> usize {
-    texts
-        .iter()
-        .flat_map(|t| t.lines())
-        .filter(|l| l.contains("\"tool\":"))
-        .count()
+/// The calls in one month file.
+fn count(text: &str) -> usize {
+    text.lines().filter(|l| l.contains("\"tool\":")).count()
 }
 
 #[tauri::command]
@@ -361,6 +392,52 @@ mod tests {
         assert_eq!(list[1].ok, Some(false));
         assert_eq!(list[1].detail, "command exited with code 1");
         assert_eq!(read(tmp.path(), 1).len(), 1);
+    }
+
+    /// A stop drops the turn mid-call: a call nobody decided about is marked,
+    /// one that was allowed keeps who allowed it, a finished one is untouched.
+    #[test]
+    fn a_dropped_turn_closes_the_call_it_left_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = turn(tmp.path());
+        t.begin("run_command", r#"{"argv":["make"]}"#);
+        t.end(&Ok("done".into()));
+        t.begin("write_file", r#"{"path":"a.txt"}"#);
+        drop(t);
+        let t = turn(tmp.path());
+        t.begin("run_command", r#"{"argv":["sleep","9"]}"#);
+        t.decided("user");
+        drop(t);
+        let list = read(tmp.path(), 10);
+        assert_eq!(list.len(), 3);
+        assert_eq!((list[0].decision.as_str(), list[0].ok), ("user", None));
+        assert_eq!((list[1].decision.as_str(), list[1].ok), ("cancelled", None));
+        assert_eq!((list[2].decision.as_str(), list[2].ok), ("", Some(true)));
+    }
+
+    /// Older months are only opened while calls are missing, and no read
+    /// hands out more than the cap.
+    #[test]
+    fn a_read_takes_the_newest_calls_across_months() {
+        let tmp = tempfile::tempdir().unwrap();
+        let line = |id: &str| {
+            format!(
+                "{{\"id\":\"{id}\",\"at_ms\":1,\"chat\":\"c\",\"folder\":\"f\",\"tool\":\"t\",\"target\":\"x\"}}\n"
+            )
+        };
+        for (file, ids) in [
+            ("2001-01.jsonl", ["a1", "a2"]),
+            ("2001-02.jsonl", ["b1", "b2"]),
+            ("2001-03.jsonl", ["c1", "c2"]),
+        ] {
+            let text: String = ids.iter().map(|id| line(id)).collect();
+            std::fs::write(tmp.path().join(file), text).unwrap();
+        }
+        let ids =
+            |limit| -> Vec<String> { read(tmp.path(), limit).into_iter().map(|e| e.id).collect() };
+        assert_eq!(ids(1), ["c2"]);
+        assert_eq!(ids(5), ["c2", "c1", "b2", "b1", "a2"]);
+        assert_eq!(ids(usize::MAX).len(), 6);
     }
 
     #[test]

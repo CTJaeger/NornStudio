@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Long tasks with many steps no longer slow the app down with ever larger
+  status updates.
+- Plain explanations are no longer discarded and generated a second time
+  because they contain words like "created" or "gefunden".
+- covered by the first item.
+
+### Fixed
+
+- A review whose material is too large for the model now says so instead
+  of ending as a clean result; large changes are cut to fit the model's
+  context window.
+- Reviews no longer stall on a question or approval card that nobody can
+  see.
+- After you deny a command or file change, the model is no longer pushed
+  to keep going and no longer repeats its closing answer.
+- An unanswered approval card or question no longer blocks other chats on
+  the same provider.
+- An MCP server that does not start no longer slows down every step of a
+  turn.
+- The model remembers what it wrote before a tool call and no longer
+  repeats its plan or answer in the next step.
+- New images, archives and other binary files no longer use up a review's
+  budget; they are listed as skipped.
+- Reading a growing log or file repeatedly is no longer mistaken for a
+  stuck task.
+- A stopped task no longer shows a step as still running, and the journal
+  records a call that was stopped while it waited for approval.
+- Settings files you removed no longer come back from the old settings
+  folder at the next start.
+- Single-file reviews are limited to files of the open folder.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
