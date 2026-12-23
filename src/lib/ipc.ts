@@ -762,20 +762,34 @@ export function checkpointRead(conversationId: string, id: string): Promise<unkn
 	return invoke<unknown>('checkpoint_read', { conversationId, id });
 }
 
-/** The chat history document as raw JSON; null when nothing was ever stored.
- *  The document lives on disk (config dir), not in the webview's localStorage,
- *  whose fixed quota heavy histories exhaust. */
-export function conversationsLoad(): Promise<string | null> {
-	return invoke<string | null>('conversations_load');
+/** What the history store holds at start (mirrors Rust `Stored`). */
+export interface StoredConversations {
+	/** The conversations as one JSON array; null when nothing was ever stored. */
+	json: string | null;
+	/** From the single document of older builds: the first save writes all. */
+	legacy: boolean;
+	/** Files that held no JSON and were set aside. */
+	set_aside: number;
 }
 
-/** Replaces the chat history document atomically with `json`. */
-export function conversationsSave(json: string): Promise<void> {
-	return invoke<void>('conversations_save', { json });
+/** The chat history. It lives on disk (config dir, one file per
+ *  conversation), not in the webview's localStorage, whose fixed quota heavy
+ *  histories exhaust. */
+export function conversationsLoad(): Promise<StoredConversations> {
+	return invoke<StoredConversations>('conversations_load');
 }
 
-/** Sets an unreadable history document aside, so the next save cannot
- *  overwrite bytes that could not be parsed. */
+/** Writes the conversations that changed and the order of all of them;
+ *  conversations that are not in `order` are removed from disk. */
+export function conversationsSave(
+	order: string[],
+	changed: { id: string; json: string }[]
+): Promise<void> {
+	return invoke<void>('conversations_save', { order, changed });
+}
+
+/** Sets the stored history aside, so the next save cannot overwrite bytes
+ *  that could not be used. */
 export function conversationsSetAside(): Promise<void> {
 	return invoke<void>('conversations_set_aside');
 }

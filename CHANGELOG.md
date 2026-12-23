@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Every conversation is kept, and saving stays fast** — the history is
+  stored as one file per conversation, so a save writes only what
+  changed instead of the whole history. Conversations are no longer
+  dropped once there are more than 50; the existing history is taken
+  over at the first start.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
