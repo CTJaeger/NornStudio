@@ -1147,6 +1147,8 @@ export interface GitStatus {
 	ahead: number;
 	behind: number;
 	submodules: boolean;
+	/** A merge is open: finished by a commit, or taken back. */
+	merging: boolean;
 	/** Absolute repo workdir; entry/rollup paths are relative to it. Null
 	 *  for non-repos. */
 	repo_root: string | null;
@@ -1487,6 +1489,11 @@ export function gitBranches(path: string): Promise<GitBranches> {
  *  changes would be overwritten. */
 export function gitCheckout(path: string, branch: string): Promise<void> {
 	return invoke<void>('git_checkout', { path, branch });
+}
+
+/** Takes an open merge back: files and index as before the pull. */
+export function gitMergeAbort(path: string): Promise<void> {
+	return invoke<void>('git_merge_abort', { path });
 }
 
 /** Pull = fetch + merge (never rebase). */

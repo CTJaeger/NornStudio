@@ -64,6 +64,9 @@ pub struct GitStatus {
     /// yet" instead of misreporting their state (planner risk #2 — never
     /// silent, never partial).
     pub submodules: bool,
+    /// A merge is open (a pull that ended in conflicts): it is finished by a
+    /// commit or taken back.
+    pub merging: bool,
     /// Absolute repo workdir: entry/rollup paths are RELATIVE to this, and
     /// the workspace may be a subfolder of the repo — the frontend maps its
     /// absolute tree paths through this prefix.
@@ -82,6 +85,7 @@ fn not_a_repo() -> GitStatus {
         ahead: 0,
         behind: 0,
         submodules: false,
+        merging: false,
         repo_root: None,
         entries: Vec::new(),
         dir_rollup: Vec::new(),
@@ -264,6 +268,7 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
         ahead,
         behind,
         submodules,
+        merging: repo.state() == git2::RepositoryState::Merge,
         // git2's workdir() carries a trailing slash; the frontend matches
         // tree paths against `repo_root + "/"`, so hand out a clean root.
         repo_root: Some({

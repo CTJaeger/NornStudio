@@ -12,6 +12,7 @@ import {
 	gitCheckout,
 	gitCommit,
 	gitDiff,
+	gitMergeAbort,
 	gitPull,
 	gitPush,
 	gitStage,
@@ -138,6 +139,18 @@ class ScmStore {
 			const note = t('scm.committed').replace('{sha}', sha);
 			ui.setStatus(note, 'ok');
 			this.lastResult = note;
+		}
+	}
+
+	/** Takes the open merge back. */
+	async abortMerge(): Promise<void> {
+		const ok = await this.run('abort', (p) => gitMergeAbort(p));
+		if (ok !== null) {
+			this.conflicts = null;
+			this.selected = null;
+			this.diff = null;
+			ui.setStatus(t('scm.mergeAborted'), 'ok');
+			this.lastResult = t('scm.mergeAborted');
 		}
 	}
 

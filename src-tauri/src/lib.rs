@@ -147,6 +147,7 @@ pub fn run() {
             commands::scm::git_branches,
             commands::scm::git_checkout,
             commands::scm::git_pull,
+            commands::scm::git_merge_abort,
             commands::scm::git_push,
             commands::history::git_log,
             commands::history::git_commit_files,

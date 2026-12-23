@@ -769,6 +769,78 @@ fn pull_blocking(
     })
 }
 
+/// Takes an open merge back: the files it touched read as before the pull,
+/// the index matches HEAD and the merge state is gone. Files the merge did
+/// not touch keep their uncommitted changes.
+fn merge_abort_blocking(raw: &str) -> Result<(), String> {
+    let repo = open_repo(raw)?;
+    if repo.state() != RepositoryState::Merge {
+        return Err("no merge is in progress".to_string());
+    }
+    let fail = |what: &str, e: git2::Error| format!("{what} failed: {e}");
+    let head = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .map_err(|e| fail("reading HEAD", e))?;
+    let theirs = repo
+        .find_reference("MERGE_HEAD")
+        .and_then(|r| r.peel_to_commit())
+        .map_err(|e| fail("reading MERGE_HEAD", e))?;
+    let head_tree = head.tree().map_err(|e| fail("reading HEAD", e))?;
+    // What the merge may have written: every path that differs between the
+    // two sides. (A merge only starts when none of them had local changes.)
+    let theirs_tree = theirs.tree().map_err(|e| fail("reading MERGE_HEAD", e))?;
+    let diff = repo
+        .diff_tree_to_tree(Some(&head_tree), Some(&theirs_tree), None)
+        .map_err(|e| fail("comparing the two sides", e))?;
+    let mut touched: Vec<PathBuf> = Vec::new();
+    for delta in diff.deltas() {
+        for file in [delta.old_file(), delta.new_file()] {
+            if let Some(p) = file.path()
+                && !touched.iter().any(|t| t == p)
+            {
+                touched.push(p.to_path_buf());
+            }
+        }
+    }
+    let workdir = repo
+        .workdir()
+        .ok_or("a bare repository has no working tree to write")?
+        .to_path_buf();
+    let mut index = repo.index().map_err(|e| fail("opening the index", e))?;
+    index
+        .read_tree(&head_tree)
+        .and_then(|()| index.write())
+        .map_err(|e| fail("resetting the index", e))?;
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.force().disable_pathspec_match(true);
+    let mut any = false;
+    for path in &touched {
+        if head_tree.get_path(path).is_ok() {
+            checkout.path(path);
+            any = true;
+        } else {
+            // Only the other side has it: the merge brought it in.
+            let _ = std::fs::remove_file(workdir.join(path));
+        }
+    }
+    // Without a path the checkout would take everything back.
+    if any {
+        repo.checkout_tree(head_tree.as_object(), Some(&mut checkout))
+            .map_err(|e| fail("restoring the files", e))?;
+    }
+    repo.cleanup_state()
+        .map_err(|e| fail("clearing the merge state", e))
+}
+
+/// Takes back a merge that is still open (a pull that ended in conflicts).
+#[tauri::command]
+pub async fn git_merge_abort(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || merge_abort_blocking(&path))
+        .await
+        .map_err(|e| format!("merge abort task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn git_pull(
     app: tauri::AppHandle,
@@ -924,6 +996,60 @@ mod tests {
             .unwrap()
             .iter()
             .any(|s| s.path().ok() == Some(file) && s.status().contains(flag))
+    }
+
+    #[test]
+    fn an_open_merge_is_taken_back_without_touching_other_changes() {
+        let (_dir, repo, root) = fixture();
+        let raw = root_str(&root);
+        fs::write(root.join("keep.txt"), "kept\n").unwrap();
+        stage_blocking(&raw, &["keep.txt".to_string()]).unwrap();
+        commit_blocking(&raw, "base").unwrap();
+        let base = repo.head().unwrap().peel_to_commit().unwrap();
+
+        // The other side changes the shared file and brings a new one.
+        repo.branch("other", &base, false).unwrap();
+        checkout_blocking(&raw, "other").unwrap();
+        fs::write(root.join("tracked.txt"), "theirs\n").unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+        stage_blocking(&raw, &["tracked.txt".to_string(), "new.txt".to_string()]).unwrap();
+        commit_blocking(&raw, "theirs").unwrap();
+        let theirs = repo.head().unwrap().peel_to_commit().unwrap();
+        checkout_blocking(&raw, "main").unwrap();
+        fs::write(root.join("tracked.txt"), "ours\n").unwrap();
+        stage_blocking(&raw, &["tracked.txt".to_string()]).unwrap();
+        commit_blocking(&raw, "ours").unwrap();
+        // Unrelated work in progress.
+        fs::write(root.join("keep.txt"), "mine\n").unwrap();
+
+        assert!(merge_abort_blocking(&raw).unwrap_err().contains("no merge"));
+        let annotated = repo.find_annotated_commit(theirs.id()).unwrap();
+        repo.merge(&[&annotated], None, None).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Merge);
+        assert!(repo.index().unwrap().has_conflicts());
+        assert!(root.join("new.txt").exists());
+
+        merge_abort_blocking(&raw).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        let mut index = repo.index().unwrap();
+        index.read(true).unwrap();
+        assert!(!index.has_conflicts());
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "ours\n"
+        );
+        assert!(!root.join("new.txt").exists());
+        assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "mine\n");
+        // Only the unrelated edit is left as a change.
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true);
+        let left: Vec<String> = repo
+            .statuses(Some(&mut opts))
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.path().ok().map(String::from))
+            .collect();
+        assert_eq!(left, ["keep.txt"]);
     }
 
     #[test]

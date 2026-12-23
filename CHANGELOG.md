@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Abort merge** — a pull that ended in conflicts can be taken back from
+  the source control pane: the files read as before the pull, other
+  uncommitted changes stay.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
