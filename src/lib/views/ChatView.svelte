@@ -376,6 +376,8 @@ let showCheckpoints = $state(false);
 let dragTabId: string | null = null;
 let checkpoints = $state<CheckpointInfo[]>([]);
 let confirmRestoreId = $state<string | null>(null);
+/** The pending confirmation is for the rewind that takes files back too. */
+let confirmRestoreFiles = $state(false);
 
 let cpSeq = 0;
 async function refreshCheckpoints(): Promise<void> {
@@ -404,15 +406,16 @@ async function snapshotNow(): Promise<void> {
 	void refreshCheckpoints();
 }
 
-async function restoreCheckpointRow(id: string): Promise<void> {
-	if (confirmRestoreId !== id) {
+async function restoreCheckpointRow(id: string, files = false): Promise<void> {
+	if (confirmRestoreId !== id || confirmRestoreFiles !== files) {
 		confirmRestoreId = id;
+		confirmRestoreFiles = files;
 		return;
 	}
 	confirmRestoreId = null;
 	const convId = chat.active?.id;
 	if (!convId) return;
-	if (await chat.restoreCheckpoint(convId, id)) void refreshCheckpoints();
+	if (await chat.restoreCheckpoint(convId, id, files)) void refreshCheckpoints();
 }
 
 async function deleteCheckpointRow(id: string): Promise<void> {
@@ -1547,11 +1550,23 @@ function newChat(): void {
 					<span class="cp-count">{cp.message_count} {t('chat.cpMsgs')}</span>
 					<span class="cp-actions">
 						<button
-							class={confirmRestoreId === cp.id ? 'danger' : ''}
+							class={confirmRestoreId === cp.id && !confirmRestoreFiles ? 'danger' : ''}
 							disabled={chat.activeStream !== null}
 							onclick={() => restoreCheckpointRow(cp.id)}
 						>
-							{confirmRestoreId === cp.id ? t('chat.restoreConfirm') : t('chat.restore')}
+							{confirmRestoreId === cp.id && !confirmRestoreFiles
+								? t('chat.restoreConfirm')
+								: t('chat.restore')}
+						</button>
+						<button
+							class={confirmRestoreId === cp.id && confirmRestoreFiles ? 'danger' : ''}
+							disabled={chat.activeStream !== null}
+							title={t('chat.restoreFilesTitle')}
+							onclick={() => restoreCheckpointRow(cp.id, true)}
+						>
+							{confirmRestoreId === cp.id && confirmRestoreFiles
+								? t('chat.restoreConfirm')
+								: t('chat.restoreFiles')}
 						</button>
 						<button onclick={() => deleteCheckpointRow(cp.id)}>{t('chat.deleteCp')}</button>
 					</span>
@@ -2419,7 +2434,7 @@ function newChat(): void {
 		top: 44px;
 		right: 12px;
 		z-index: 30;
-		width: 440px;
+		width: 580px;
 		max-width: calc(100% - 24px);
 		max-height: 340px;
 		overflow-y: auto;

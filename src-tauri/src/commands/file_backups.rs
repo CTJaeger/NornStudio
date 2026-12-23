@@ -214,10 +214,109 @@ pub async fn file_backup_restore(app: AppHandle, path: String, at_ms: u64) -> Re
         .map_err(|e| e.to_string())?
 }
 
+/// One file a rewind takes back: to a kept version, or away when the turns
+/// that are rewound created it.
+#[derive(serde::Deserialize)]
+pub struct Rewind {
+    pub path: String,
+    pub backup: Option<u64>,
+}
+
+/// The file as the versions are filed under, also when it is gone by now
+/// (edited first, deleted later): its folder still tells where it was.
+fn rewind_target(raw: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if path.exists() {
+        return validate_path(raw);
+    }
+    let (Some(parent), Some(name)) = (path.parent().and_then(Path::to_str), path.file_name())
+    else {
+        return Err(format!("cannot resolve path {raw}"));
+    };
+    Ok(validate_path(parent)?.join(name))
+}
+
+/// Takes the files back and returns those it could not, each with the reason.
+/// Nothing is lost on the way: the version a file holds now is kept first.
+fn rewind(base: &Path, items: &[Rewind]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for item in items {
+        // A file the rewound turns created and that is gone already.
+        if item.backup.is_none() && !Path::new(&item.path).exists() {
+            continue;
+        }
+        let done = rewind_target(&item.path).and_then(|file| match item.backup {
+            Some(at_ms) => restore(base, &file, at_ms),
+            None if file.is_file() => {
+                keep(base, &file)?;
+                std::fs::remove_file(&file)
+                    .map_err(|e| format!("cannot remove {}: {e}", file.display()))
+            }
+            None => Ok(()),
+        });
+        if let Err(e) = done {
+            failed.push(format!("{}: {e}", item.path));
+        }
+    }
+    failed
+}
+
+#[tauri::command]
+pub async fn file_backup_rewind(app: AppHandle, items: Vec<Rewind>) -> Result<Vec<String>, String> {
+    let base = base_dir(&app)?;
+    tokio::task::spawn_blocking(move || rewind(&base, &items))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::file_tools;
+
+    #[test]
+    fn a_rewind_takes_writes_back_and_keeps_what_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("cfg");
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let edited = root.join("edited.txt");
+        let created = root.join("created.txt");
+        std::fs::write(&edited, "first").unwrap();
+        let at = save(&base, &edited, b"second").unwrap().unwrap();
+        std::fs::write(&edited, "second").unwrap();
+        std::fs::write(&created, "new").unwrap();
+        let item = |p: &Path, backup| Rewind {
+            path: p.to_string_lossy().into_owned(),
+            backup,
+        };
+        let failed = rewind(
+            &base,
+            &[
+                item(&edited, Some(at)),
+                item(&created, None),
+                item(&root.join("never.txt"), None),
+                item(&edited, Some(1)),
+            ],
+        );
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), "first");
+        assert!(!created.exists());
+        // Edited and deleted since: it comes back as well.
+        std::fs::remove_file(&edited).unwrap();
+        assert!(rewind(&base, &[item(&edited, Some(at))]).is_empty());
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), "first");
+        // The missing version is the only failure; the rest went through.
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("edited.txt"));
+        // What the rewind replaced or removed can be fetched again.
+        let canon = edited.canonicalize().unwrap();
+        let kept = versions(&dir_for(&base, &canon));
+        assert!(
+            kept.iter()
+                .any(|v| stored(&base, &canon, v.at_ms).unwrap() == b"second")
+        );
+        assert_eq!(deleted_in(&base, &root.canonicalize().unwrap()).len(), 1);
+    }
 
     #[test]
     fn overwritten_versions_come_back() {

@@ -28,6 +28,7 @@ import {
 	checkpointDelete,
 	checkpointList,
 	checkpointRead,
+	fileBackupRewind,
 	conversationsLoad,
 	conversationsSave,
 	conversationsSetAside,
@@ -61,6 +62,7 @@ import {
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
 import { noToolsFlag, turnEstimate } from '../turn-fidelity';
+import { filesToRewind } from '../rewind-files';
 import { isImageMime, visionSupported } from '../attachments';
 import {
 	CHARS_PER_TOKEN,
@@ -3223,7 +3225,7 @@ class ChatStore {
 	/** Rewinds a conversation to one of its checkpoints. The rewind is itself
 	 *  reversible: the current history is snapshotted first, and a failed
 	 *  safety snapshot aborts the restore instead of making it one-way. */
-	async restoreCheckpoint(conversationId: string, id: string): Promise<boolean> {
+	async restoreCheckpoint(conversationId: string, id: string, files = false): Promise<boolean> {
 		const conv = this.conversations.find((c) => c.id === conversationId);
 		if (!conv) return false;
 		// A rewind during a running turn collides with writeFinal's
@@ -3261,7 +3263,27 @@ class ChatStore {
 			this.error = t('chat.restoreEmpty');
 			return false;
 		}
+		// With files: what the turns after the checkpoint wrote goes back too.
+		// Each file's current version is kept first, so this can be undone
+		// from the explorer like any other write.
+		const back = files ? filesToRewind(conv.messages, messages) : [];
 		conv.messages = messages;
+		if (back.length > 0) {
+			try {
+				const failed = await fileBackupRewind(
+					back.map((f) => ({ path: f.fullPath, backup: f.backup }))
+				);
+				if (failed.length > 0) {
+					this.error = `${t('chat.rewindFilesFailed')}: ${failed.join('; ')}`;
+				}
+				ui.setStatus(
+					t('chat.filesRewound').replace('{n}', String(back.length - failed.length)),
+					'ok'
+				);
+			} catch (err) {
+				this.error = `${t('chat.rewindFilesFailed')}: ${String(err)}`;
+			}
+		}
 		conv.updatedAt = Date.now();
 		// The compaction anchors describe the OLD history; nulling them drops
 		// the trigger back to raw chars/4, which errs toward compacting early.

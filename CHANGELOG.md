@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A checkpoint can take the files back too** — "With files" rewinds
+  the conversation and puts every file the later turns wrote back to its
+  state from before; files they created are removed. The versions this
+  replaces are kept and can be fetched from the explorer.
+
 ## [0.39.0] - 2026-12-20
 
 ### Added
