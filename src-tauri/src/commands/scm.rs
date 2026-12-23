@@ -275,6 +275,55 @@ pub async fn git_stage(path: String, files: Vec<String>) -> Result<(), String> {
         .map_err(|e| format!("stage task failed: {e}"))?
 }
 
+/// Throws away the unstaged changes of the given files: a tracked file goes
+/// back to what the index holds (a deleted one comes back), an untracked one
+/// goes to the system trash, where it can still be fetched.
+fn discard_blocking(raw: &str, files: &[String]) -> Result<(), String> {
+    let repo = open_repo(raw)?;
+    if files.len() > MAX_FILES_PER_OP {
+        return Err(format!(
+            "at most {MAX_FILES_PER_OP} files per operation — select fewer"
+        ));
+    }
+    let workdir = repo
+        .workdir()
+        .ok_or("the repository has no working directory")?
+        .to_path_buf();
+    let index = repo
+        .index()
+        .map_err(|e| format!("opening the index failed: {e}"))?;
+    if index.has_conflicts() {
+        return Err("resolve the conflicts first".to_string());
+    }
+    let mut tracked = git2::build::CheckoutBuilder::new();
+    tracked.force().update_index(false);
+    let mut any_tracked = false;
+    for f in files {
+        let rel = rel_path(f)?;
+        if index.get_path(&rel, 0).is_some() {
+            tracked.path(&rel);
+            any_tracked = true;
+        } else {
+            let target = workdir.join(&rel);
+            if target.symlink_metadata().is_ok() {
+                trash::delete(&target).map_err(|e| format!("discarding `{f}` failed: {e}"))?;
+            }
+        }
+    }
+    if any_tracked {
+        repo.checkout_index(None, Some(&mut tracked))
+            .map_err(|e| format!("discarding the changes failed: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_discard(path: String, files: Vec<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || discard_blocking(&path, &files))
+        .await
+        .map_err(|e| format!("discard task failed: {e}"))?
+}
+
 /// Unstage = index entry back to the HEAD version, worktree untouched. A path
 /// absent from HEAD is simply removed from the index.
 fn unstage_blocking(raw: &str, files: &[String]) -> Result<(), String> {
@@ -1131,6 +1180,27 @@ mod tests {
         assert_eq!(head.message().unwrap().trim(), "second");
         assert!(commit_blocking(&root_str(&root), "   ").is_err());
         assert!(commit_blocking(&root_str(&root), &"x".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn discard_returns_tracked_files_to_the_index() {
+        let (_dir, _repo, root) = fixture();
+        let raw = root_str(&root);
+        fs::write(root.join("second.txt"), "staged\n").unwrap();
+        stage_blocking(&raw, &["second.txt".to_string()]).unwrap();
+        // One file edited after staging, one deleted, one left alone.
+        fs::write(root.join("second.txt"), "later edit\n").unwrap();
+        fs::remove_file(root.join("tracked.txt")).unwrap();
+        discard_blocking(&raw, &["second.txt".to_string(), "tracked.txt".to_string()]).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("second.txt")).unwrap(),
+            "staged\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tracked.txt")).unwrap(),
+            "one\n"
+        );
+        assert!(discard_blocking(&raw, &["../outside.txt".to_string()]).is_err());
     }
 
     #[test]

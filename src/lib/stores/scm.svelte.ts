@@ -14,6 +14,7 @@ import {
 	gitDiff,
 	gitPull,
 	gitPush,
+	gitDiscard,
 	gitStage,
 	gitUnstage,
 	type GitBranches,
@@ -172,6 +173,21 @@ class ScmStore {
 
 	async stage(file: string): Promise<void> {
 		await this.run('stage', (p) => gitStage(p, [file]));
+	}
+
+	/** Stages every unstaged file in one go (the backend takes 500 a call). */
+	async stageAll(files: string[]): Promise<void> {
+		if (files.length === 0) return;
+		await this.run('stage', (p) => gitStage(p, files.slice(0, 500)));
+	}
+
+	/** Drops a file's unstaged changes; the caller has asked the user. */
+	async discard(file: string): Promise<void> {
+		const ok = await this.run('discard', (p) => gitDiscard(p, [file]));
+		if (ok !== null && this.selected === file) {
+			this.selected = null;
+			this.diff = null;
+		}
 	}
 
 	async unstage(file: string): Promise<void> {

@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP servers say why they did not start: the settings show the server's
   own last error lines next to the reason, and each server has a restart
   button, also for picking up changed keys.
+- Stage all and discard in source control: one button stages every
+  change; a file's unstaged changes can be discarded after a question
+  (an untracked file goes to the system trash).
 
 ### Changed
 
