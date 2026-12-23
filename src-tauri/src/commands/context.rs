@@ -176,8 +176,13 @@ pub fn known_context_window(
             let m = m.strip_prefix("models/").unwrap_or(&m);
             if m.starts_with("gemini-1.0") || m == "gemini-pro" || m.starts_with("gemini-pro-") {
                 Some(GEMINI_LEGACY_WINDOW)
-            } else {
+            } else if m.starts_with("gemini-") {
                 Some(GEMINI_WINDOW)
+            } else {
+                // The API serves other families too (gemma, …) with far
+                // smaller windows: unknown, not the Gemini million — a
+                // window assumed too large compacts too late.
+                None
             }
         }
         ProviderKind::OpenAiCompat => openai_family_window(model),
@@ -814,6 +819,11 @@ mod tests {
         assert_eq!(
             known_context_window(ProviderKind::Gemini, "models/gemini-2.5-pro", None),
             Some(GEMINI_WINDOW)
+        );
+        // Another family behind the same API has no known window.
+        assert_eq!(
+            known_context_window(ProviderKind::Gemini, "gemma-3-27b-it", None),
+            None
         );
     }
 

@@ -10,9 +10,92 @@ use super::{
 
 /// One tool call accumulating its streamed argument fragments.
 struct PendingToolCall {
+    /// The `index` the server gave the call's fragments.
+    wire_index: u64,
     id: Option<String>,
     name: String,
     arguments: String,
+}
+
+/// Folds one streamed `tool_calls` entry into the pending calls and returns
+/// the call it belongs to plus the argument piece it carried.
+///
+/// Fragments of one call share an `index`. Some servers send every call
+/// whole and under the same (or no) index: a different id on a taken index
+/// is therefore a new call — folding it into the old one would overwrite the
+/// id and glue two argument objects into broken JSON.
+fn fold_tool_call<'a>(
+    pending: &mut Vec<PendingToolCall>,
+    call: &'a serde_json::Value,
+) -> (usize, &'a str) {
+    let wire_index = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+    let id = call
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty());
+    let known = pending
+        .iter()
+        .rposition(|p| p.wire_index == wire_index)
+        .filter(|&at| match (pending[at].id.as_deref(), id) {
+            (Some(old), Some(new)) => old == new,
+            _ => true,
+        });
+    let at = known.unwrap_or_else(|| {
+        pending.push(PendingToolCall {
+            wire_index,
+            id: None,
+            name: String::new(),
+            arguments: String::new(),
+        });
+        pending.len() - 1
+    });
+    let slot = &mut pending[at];
+    if let Some(id) = id {
+        slot.id = Some(id.to_string());
+    }
+    let function = call.get("function");
+    if let Some(name) = function
+        .and_then(|f| f.get("name"))
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+    {
+        slot.name = name.to_string();
+    }
+    let args = function
+        .and_then(|f| f.get("arguments"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    slot.arguments.push_str(args);
+    (at, args)
+}
+
+/// The finished calls of one answer. A call the server sent without an id
+/// gets one: the model did ask for the tool, and dropping the call would end
+/// the turn without a word.
+fn finish_tool_calls(pending: Vec<PendingToolCall>) -> Vec<ToolCall> {
+    pending
+        .into_iter()
+        .enumerate()
+        .filter(|(_, p)| !p.name.is_empty())
+        .map(|(n, p)| ToolCall {
+            id: p.id.unwrap_or_else(|| format!("call_{n}")),
+            name: p.name,
+            arguments: p.arguments,
+        })
+        .collect()
+}
+
+/// An error object a server sends inside the stream (llama.cpp, OpenRouter
+/// and others report a failure after the 200 that way).
+fn stream_error(value: &serde_json::Value) -> Option<String> {
+    let error = value.get("error").filter(|e| !e.is_null())?;
+    let message = error
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| error.to_string());
+    Some(format!("backend error: {}", super::cap_error_body(message)))
 }
 
 /// Maps one attachment to its OpenAI content part(s): images become
@@ -339,16 +422,11 @@ pub async fn stream(
 
     use futures_util::StreamExt;
     // `[DONE]` ends the stream even if the server keeps the connection open;
-    // an idle timeout bounds servers that stall mid-stream; the wall-clock
+    // an idle timeout bounds servers that stall mid-stream; the progress
     // cap bounds servers that stay open with keep-alives and never deliver.
-    let started = std::time::Instant::now();
+    let mut progress = super::StreamProgress::new();
     'events: loop {
-        if started.elapsed() > super::STREAM_WALL_TIMEOUT {
-            return Err(format!(
-                "the model call ran longer than {}s without finishing — the server is most likely stuck; stop and retry the turn",
-                super::STREAM_WALL_TIMEOUT.as_secs()
-            ));
-        }
+        progress.check()?;
         let next = tokio::time::timeout(super::STREAM_IDLE_TIMEOUT, stream.next()).await;
         let chunk = match next {
             Ok(Some(chunk)) => chunk.map_err(|e| format!("stream interrupted: {e}"))?,
@@ -362,6 +440,9 @@ pub async fn stream(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
                 continue; // skip malformed keep-alive payloads
             };
+            if let Some(message) = stream_error(&value) {
+                return Err(message);
+            }
             if let Some(u) = value.get("usage").filter(|u| !u.is_null()) {
                 usage = Some(super::Usage {
                     input_tokens: u.get("prompt_tokens").and_then(|v| v.as_u64()),
@@ -369,12 +450,16 @@ pub async fn stream(
                 });
             }
             let choice = value.get("choices").and_then(|c| c.get(0));
-            if choice
+            match choice
                 .and_then(|c| c.get("finish_reason"))
                 .and_then(|v| v.as_str())
-                == Some("length")
             {
-                cut_off = true;
+                Some("length") => cut_off = true,
+                // Withheld by the provider: say so instead of ending empty.
+                Some("content_filter") => {
+                    return Err("the provider's content filter withheld the answer".to_string());
+                }
+                _ => {}
             }
             let delta = choice.and_then(|c| c.get("delta"));
             // llama.cpp and DeepSeek say `reasoning_content`, Ollama and
@@ -384,11 +469,17 @@ pub async fn stream(
                 .and_then(|v| v.as_str())
             {
                 draft.reasoning(text, on_event);
+                progress.mark();
             }
             if let Some(text) = delta
                 .and_then(|d| d.get("content"))
                 .and_then(|v| v.as_str())
+                .filter(|text| !text.is_empty())
             {
+                // The rest of the reasoning goes out before the answer it
+                // led to, not after it.
+                draft.flush(on_event);
+                progress.mark();
                 on_event(ChatEvent::Delta {
                     text: text.to_string(),
                 });
@@ -400,45 +491,15 @@ pub async fn stream(
                 .and_then(|v| v.as_array())
             {
                 for call in calls {
-                    let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    while pending.len() <= idx {
-                        pending.push(PendingToolCall {
-                            id: None,
-                            name: String::new(),
-                            arguments: String::new(),
-                        });
-                    }
-                    let slot = &mut pending[idx];
-                    if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
-                        slot.id = Some(id.to_string());
-                    }
-                    let function = call.get("function");
-                    if let Some(name) = function
-                        .and_then(|f| f.get("name"))
-                        .and_then(|v| v.as_str())
-                    {
-                        slot.name = name.to_string();
-                    }
-                    let args = function
-                        .and_then(|f| f.get("arguments"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    slot.arguments.push_str(args);
-                    draft.tool(idx, &slot.name, args, on_event);
+                    let (at, args) = fold_tool_call(&mut pending, call);
+                    draft.tool(at, &pending[at].name, args, on_event);
+                    progress.mark();
                 }
             }
         }
     }
     draft.flush(on_event);
-    let tool_calls = pending
-        .into_iter()
-        .filter(|p| p.id.is_some() && !p.name.is_empty())
-        .map(|p| ToolCall {
-            id: p.id.unwrap_or_default(),
-            name: p.name,
-            arguments: p.arguments,
-        })
-        .collect();
+    let tool_calls = finish_tool_calls(pending);
     Ok(StreamOutcome {
         usage,
         tool_calls,
@@ -492,6 +553,70 @@ mod tests {
         Attachment, ChatMessage, is_o_series_model, is_official_openai,
         is_reasoning_generation_model, wire_message, wire_messages,
     };
+    use super::{finish_tool_calls, fold_tool_call, stream_error};
+
+    fn fold_all(fragments: serde_json::Value) -> Vec<super::ToolCall> {
+        let mut pending = Vec::new();
+        for call in fragments.as_array().unwrap() {
+            fold_tool_call(&mut pending, call);
+        }
+        finish_tool_calls(pending)
+    }
+
+    /// The usual stream: id and name once, the arguments in pieces, two
+    /// calls told apart by their index.
+    #[test]
+    fn fragments_of_a_call_are_joined_by_index() {
+        let calls = fold_all(serde_json::json!([
+            { "index": 0, "id": "call_a", "function": { "name": "read", "arguments": "{\"p\":" } },
+            { "index": 1, "id": "call_b", "function": { "name": "list", "arguments": "" } },
+            { "index": 0, "function": { "arguments": "1}" } },
+            { "index": 1, "id": "call_b", "function": { "arguments": "{}" } },
+        ]));
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].id.as_str(), calls[0].arguments.as_str()),
+            ("call_a", "{\"p\":1}")
+        );
+        assert_eq!(
+            (calls[1].id.as_str(), calls[1].arguments.as_str()),
+            ("call_b", "{}")
+        );
+    }
+
+    /// Whole calls under one index stay two calls, and a call without an
+    /// id is kept under a made-up one.
+    #[test]
+    fn whole_calls_on_one_index_stay_apart_and_missing_ids_are_filled() {
+        let calls = fold_all(serde_json::json!([
+            { "index": 0, "id": "call_a", "function": { "name": "read", "arguments": "{\"a\":1}" } },
+            { "index": 0, "id": "call_b", "function": { "name": "read", "arguments": "{\"b\":2}" } },
+        ]));
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].arguments, "{\"a\":1}");
+        assert_eq!(calls[1].arguments, "{\"b\":2}");
+
+        let calls = fold_all(serde_json::json!([
+            { "function": { "name": "read", "arguments": "{}" } },
+            { "function": { "arguments": "" } },
+        ]));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_0");
+        assert_eq!(calls[0].name, "read");
+    }
+
+    #[test]
+    fn an_error_object_in_the_stream_is_reported() {
+        let object = serde_json::json!({ "error": { "message": "slot unavailable", "code": 503 } });
+        assert_eq!(
+            stream_error(&object).unwrap(),
+            "backend error: slot unavailable"
+        );
+        let text = serde_json::json!({ "error": "model crashed" });
+        assert_eq!(stream_error(&text).unwrap(), "backend error: model crashed");
+        let fine = serde_json::json!({ "choices": [], "error": null });
+        assert!(stream_error(&fine).is_none());
+    }
 
     fn att(kind: &str, name: &str, mime: &str, data: Option<&str>) -> Attachment {
         Attachment {
