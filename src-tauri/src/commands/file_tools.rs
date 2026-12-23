@@ -522,7 +522,12 @@ pub(crate) fn write_plan(
         serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
     let given = resolve_in_root(root, arg_path(&args)?)?;
     let path = match (given.parent() == Some(root), given.file_name()) {
-        (true, Some(file)) if looks_like_scratch(&file.to_string_lossy()) => {
+        // A file that is already there is the project's own (debug.js,
+        // tmp_data.json): it is edited where it lies, only new scratch
+        // parks.
+        (true, Some(file))
+            if looks_like_scratch(&file.to_string_lossy()) && given.symlink_metadata().is_err() =>
+        {
             root.join(".norn").join(file)
         }
         _ => given,
@@ -980,6 +985,28 @@ mod tests {
         )
         .unwrap();
         assert!(root.join("src").join("lib.rs").exists());
+
+        // A root file with a scratch-looking name that already exists is a
+        // project file: written and edited in place.
+        std::fs::write(root.join("debug.js"), "old").unwrap();
+        execute(
+            "edit_file",
+            &json!({ "path": "debug.js", "old_text": "old", "new_text": "new" }).to_string(),
+            root,
+        )
+        .unwrap();
+        execute(
+            "write_file",
+            &json!({ "path": "tmp.html", "content": "first" }).to_string(),
+            root,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("debug.js")).unwrap(),
+            "new"
+        );
+        assert!(!root.join(".norn").join("debug.js").exists());
+        assert!(root.join(".norn").join("tmp.html").exists());
 
         // The gitignore entry is idempotent across scratch writes.
         execute(
