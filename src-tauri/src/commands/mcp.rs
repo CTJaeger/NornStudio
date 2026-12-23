@@ -6,15 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 use crate::providers::ToolSpec;
@@ -27,8 +27,19 @@ const MAX_RESULT: usize = 64 * 1024;
 /// What one HTTP answer may occupy in memory: a tool result may carry 64 KB,
 /// but a hostile or buggy server must not stream without bound.
 const MAX_BODY: usize = 1024 * 1024;
+/// The longest line a stdio server may send. Above the HTTP cap because a
+/// result with an inline image is one line; without any bound a server that
+/// never ends its line would grow the buffer for ever.
+const MAX_LINE: usize = 16 * 1024 * 1024;
 /// A provider's limit for tool names.
 const MAX_NAME: usize = 64;
+/// How long a server that did not start is left alone in chats: each try
+/// can take START_TIMEOUT, and a try per tool round makes every chat crawl.
+const RETRY_AFTER: Duration = Duration::from_secs(300);
+/// What the approval card shows of a call's arguments.
+const MAX_SHOWN_ARGS: usize = 4000;
+/// The answer to a request under a session id the server no longer knows.
+const SESSION_ENDED: &str = "the server answered with HTTP 404 (its session ended)";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -64,13 +75,49 @@ pub fn load(app: &AppHandle) -> Config {
         .unwrap_or_default()
 }
 
-/// Letters, digits, - and _ only: names become parts of tool names.
+/// Writes a settings file in one step (a crash mid-write must not leave half
+/// a file). A file that is there but cannot be read as JSON was loaded as
+/// "empty"; it is set aside as `<name>.broken` before the new content takes
+/// its place, so what the user had is not lost.
+pub(crate) fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config")
+        .to_string();
+    if let Ok(old) = std::fs::read(path)
+        && !old.is_empty()
+        && serde_json::from_slice::<Value>(&old).is_err()
+    {
+        let _ = std::fs::copy(path, path.with_file_name(format!("{name}.broken")));
+    }
+    let part = path.with_file_name(format!("{name}.part"));
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, path)
+}
+
+/// Letters, digits, - and _ only: names become parts of tool names. No "__"
+/// and no "_" at the end: "mcp__<server>__<tool>" must split in one way
+/// only, or two servers can show the same tool name and an approval for one
+/// reaches the other.
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !name.contains("__")
+        && !name.ends_with('_')
+}
+
+fn link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_link_local() || v4.is_unspecified(),
+            None => v6.is_unicast_link_local(),
+        },
+    }
 }
 
 /// The address rules for a streamable-HTTP server: http(s), no embedded
@@ -85,18 +132,43 @@ fn validate_url(raw: &str) -> Result<url::Url, String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("the address must not carry credentials — use a header".into());
     }
-    if let Some(host) = url.host_str()
-        && let Ok(ip) = host.parse::<std::net::IpAddr>()
-    {
-        let blocked = match ip {
-            std::net::IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified(),
-            std::net::IpAddr::V6(v6) => v6.is_unicast_link_local(),
-        };
-        if blocked {
-            return Err("the address must not point at a link-local network".into());
-        }
+    // By the parsed host: as text an IPv6 address stands in brackets and
+    // would never be recognised as an address.
+    let ip = match url.host() {
+        Some(url::Host::Ipv4(v4)) => Some(std::net::IpAddr::V4(v4)),
+        Some(url::Host::Ipv6(v6)) => Some(std::net::IpAddr::V6(v6)),
+        _ => None,
+    };
+    if ip.is_some_and(link_local) {
+        return Err("the address must not point at a link-local network".into());
     }
     Ok(url)
+}
+
+/// validate_url only sees an address written in numbers; a name that
+/// resolves into the same range is the same target.
+async fn refuse_link_local_name(url: &url::Url) -> Result<(), String> {
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return Ok(());
+    };
+    let port = url.port_or_known_default().unwrap_or(80);
+    let lookup = tokio::net::lookup_host((host, port));
+    // A name that does not resolve fails at the connection, with the clearer
+    // error.
+    let Ok(Ok(found)) = tokio::time::timeout(Duration::from_secs(10), lookup).await else {
+        return Ok(());
+    };
+    if found.into_iter().any(|a| link_local(a.ip())) {
+        return Err("the address must not point at a link-local network".into());
+    }
+    Ok(())
+}
+
+/// A redirect is followed within the server's own origin only: the user's
+/// headers and the session id travel with every request, and only a few
+/// standard headers are taken off on the way to another host.
+fn same_origin(from: &url::Url, to: &url::Url) -> bool {
+    from.origin() == to.origin()
 }
 
 /// A header name must be a valid HTTP token and the value printable ASCII:
@@ -134,7 +206,7 @@ pub async fn mcp_config_save(app: AppHandle, config: Config) -> Result<(), Strin
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("mcp.json not saved: {e}"))?;
+    write_config(&path, &text).map_err(|e| format!("mcp.json not saved: {e}"))?;
     // Changed or removed servers start anew on next use; their stale start-up
     // errors go with them. Errors of UNCHANGED servers stay visible — saving
     // elsewhere must not hide why another server is down.
@@ -161,6 +233,9 @@ pub async fn mcp_config_save(app: AppHandle, config: Config) -> Result<(), Strin
         for name in &stale {
             errors.remove(name);
         }
+    }
+    if let Ok(mut failed) = FAILED.lock() {
+        failed.retain(|_, (config, _)| keep.contains(config));
     }
     Ok(())
 }
@@ -203,6 +278,8 @@ enum Link {
         child: Mutex<Option<Box<tokio::process::Child>>>,
         stdin: Arc<tokio::sync::Mutex<tokio::process::ChildStdin>>,
         pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+        /// Set when the server's output ended: the process is gone.
+        dead: Arc<AtomicBool>,
         #[cfg(windows)]
         job: isize,
     },
@@ -233,10 +310,133 @@ static SERVERS: LazyLock<Mutex<HashMap<String, Arc<Server>>>> =
 static ERRORS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// The servers that did not start, as they were configured, and when.
+static FAILED: LazyLock<Mutex<HashMap<String, (ServerConfig, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// A command as Windows starts it: npx means npx.cmd, which runs in cmd.
+/// One open question on a stdio link. Dropped before its answer came (Stop
+/// in the chat, the time limit, a broken pipe) it takes its entry away and
+/// tells the server, which would otherwise keep working on the call.
+struct Asked {
+    id: u64,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    stdin: Arc<tokio::sync::Mutex<tokio::process::ChildStdin>>,
+    /// Whether the server is to be told (never for "initialize").
+    cancel: bool,
+    done: bool,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Ok(mut m) = self.pending.lock() {
+            m.remove(&self.id);
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if !self.cancel {
+            return;
+        }
+        let note = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": self.id, "reason": "the call was stopped" }
+        });
+        let stdin = Arc::clone(&self.stdin);
+        runtime.spawn(async move {
+            let mut pipe = stdin.lock().await;
+            let _ = pipe.write_all(format!("{note}\n").as_bytes()).await;
+            let _ = pipe.flush().await;
+        });
+    }
+}
+
+/// The next line without its line end, None at the end of the stream. A
+/// line above `cap` comes back empty: it is read to its end, not kept.
+async fn read_line_capped<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line: Vec<u8> = Vec::new();
+    let mut over = false;
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(any.then_some(line));
+        }
+        any = true;
+        let end = chunk.iter().position(|&b| b == b'\n');
+        let part = &chunk[..end.unwrap_or(chunk.len())];
+        if over || line.len() + part.len() > cap {
+            over = true;
+            line.clear();
+        } else {
+            line.extend_from_slice(part);
+        }
+        let used = end.map_or(chunk.len(), |n| n + 1);
+        reader.consume(used);
+        if end.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(line));
+        }
+    }
+}
+
+/// An event stream read piece by piece: the answer is handed on when its
+/// event is complete, not when the server ends the stream (it may keep it
+/// open, or go on sending notes).
+#[derive(Default)]
+struct EventStream {
+    /// Bytes of a line that is not complete yet.
+    rest: Vec<u8>,
+    /// The data lines of the event being read.
+    data: String,
+}
+
+impl EventStream {
+    /// What one event occupies in memory.
+    fn held(&self) -> usize {
+        self.rest.len() + self.data.len()
+    }
+
+    fn feed(&mut self, chunk: &[u8], id: u64) -> Option<Value> {
+        self.rest.extend_from_slice(chunk);
+        while let Some(end) = self.rest.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.rest.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if line.is_empty() {
+                if let Some(answer) = self.event_end(id) {
+                    return Some(answer);
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                if !self.data.is_empty() {
+                    self.data.push('\n');
+                }
+                self.data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        None
+    }
+
+    /// The event read so far, if it is the answer to `id`.
+    fn event_end(&mut self, id: u64) -> Option<Value> {
+        let data = std::mem::take(&mut self.data);
+        serde_json::from_str::<Value>(&data).ok().filter(|v| {
+            v.get("id").and_then(Value::as_u64) == Some(id) && v.get("method").is_none()
+        })
+    }
+}
+
+/// A command as Windows starts it: npx means npx.cmd.
 #[cfg(windows)]
-fn resolve(command: &str) -> (PathBuf, bool) {
+fn resolve(command: &str) -> PathBuf {
     let path = PathBuf::from(command);
     let exts: Vec<String> = std::env::var("PATHEXT")
         .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
@@ -244,11 +444,6 @@ fn resolve(command: &str) -> (PathBuf, bool) {
         .filter(|e| !e.is_empty())
         .map(str::to_lowercase)
         .collect();
-    let script = |p: &std::path::Path| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e.to_lowercase().as_str(), "cmd" | "bat"))
-    };
     let candidates = |base: PathBuf| -> Vec<PathBuf> {
         if base.extension().is_some() {
             vec![base]
@@ -268,12 +463,32 @@ fn resolve(command: &str) -> (PathBuf, bool) {
     for dir in dirs {
         for c in candidates(dir.join(&path)) {
             if c.is_file() {
-                let s = script(&c);
-                return (c, s);
+                return c;
             }
         }
     }
-    (path, false)
+    path
+}
+
+/// The process of a stdio server, not started yet.
+fn command_for(config: &ServerConfig) -> tokio::process::Command {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt as _;
+        // A .cmd/.bat is started under its own path, not as "cmd /c <path>
+        // <arguments>": the standard library then quotes every argument for
+        // cmd (or refuses one it cannot quote), so an argument like
+        // "https://host/mcp?a=1&b=2" is not cut at the "&" and run as a
+        // second command.
+        let mut c = tokio::process::Command::new(resolve(config.command.trim()));
+        c.as_std_mut()
+            .creation_flags(crate::commands::exec::CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut command = tokio::process::Command::new(config.command.trim());
+    command.args(&config.args);
+    command
 }
 
 impl Server {
@@ -281,6 +496,7 @@ impl Server {
         let link = match config.kind.as_str() {
             "http" => {
                 let url = validate_url(&config.url)?;
+                refuse_link_local_name(&url).await?;
                 for (k, v) in &secrets {
                     if !valid_header(k, v) {
                         return Err(format!("the header \"{k}\" is not a valid name/value pair"));
@@ -289,16 +505,22 @@ impl Server {
                 Link::Http {
                     client: reqwest::Client::builder()
                         .connect_timeout(Duration::from_secs(15))
-                        // A redirect must not leave the address rules: the
-                        // approved server could 302 to a metadata endpoint
-                        // and hand over its headers. reqwest strips sensitive
-                        // headers on cross-origin hops by itself.
-                        .redirect(reqwest::redirect::Policy::custom(
-                            |attempt| match validate_url(attempt.url().as_ref()) {
-                                Ok(_) => attempt.follow(),
-                                Err(e) => attempt.error(e),
-                            },
-                        ))
+                        // A redirect must not leave the approved server: it
+                        // could 302 to a metadata endpoint or a foreign host
+                        // and hand over its headers.
+                        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                            let stays = attempt
+                                .previous()
+                                .first()
+                                .is_some_and(|from| same_origin(from, attempt.url()));
+                            if !stays {
+                                attempt.error("the server redirected to another address")
+                            } else if attempt.previous().len() > 5 {
+                                attempt.error("too many redirects")
+                            } else {
+                                attempt.follow()
+                            }
+                        }))
                         .build()
                         .map_err(|e| e.to_string())?,
                     url: url.to_string(),
@@ -345,25 +567,8 @@ impl Server {
         if config.command.trim().is_empty() {
             return Err("no command given".into());
         }
-        #[cfg(windows)]
-        let mut command = {
-            use std::os::windows::process::CommandExt as _;
-            let (exe, script) = resolve(config.command.trim());
-            let mut c = if script {
-                let mut c = tokio::process::Command::new("cmd");
-                c.arg("/d").arg("/c").arg(&exe);
-                c
-            } else {
-                tokio::process::Command::new(&exe)
-            };
-            c.as_std_mut()
-                .creation_flags(crate::commands::exec::CREATE_NO_WINDOW);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut command = tokio::process::Command::new(config.command.trim());
+        let mut command = command_for(config);
         command
-            .args(&config.args)
             .envs(env)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -403,10 +608,15 @@ impl Server {
         let answers = Arc::clone(&pending);
         let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
         let replies = Arc::clone(&stdin);
+        let dead = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&dead);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            let mut output = BufReader::new(stdout);
+            // Read as bytes: one line that is no UTF-8 (or too long) is left
+            // out like any other line that is no JSON, it does not end the
+            // reading of a server that is still alive.
+            while let Ok(Some(line)) = read_line_capped(&mut output, MAX_LINE).await {
+                let Ok(message) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
                 let id = message.get("id").cloned();
@@ -443,7 +653,9 @@ impl Server {
                     }
                 }
             }
-            // The server ended: every open question fails.
+            // The server ended: every open question fails, and the next use
+            // starts it anew.
+            ended.store(true, Ordering::Relaxed);
             if let Ok(mut m) = answers.lock() {
                 m.clear();
             }
@@ -452,6 +664,7 @@ impl Server {
             child: Mutex::new(Some(Box::new(child))),
             stdin,
             pending,
+            dead,
             #[cfg(windows)]
             job,
         })
@@ -481,28 +694,43 @@ impl Server {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let reply = match &self.link {
-            Link::Stdio { pending, .. } => {
+            Link::Stdio { pending, stdin, .. } => {
                 let (tx, rx) = oneshot::channel();
                 pending
                     .lock()
                     .map_err(|_| "state lock poisoned")?
                     .insert(id, tx);
+                let mut asked = Asked {
+                    id,
+                    pending: Arc::clone(pending),
+                    stdin: Arc::clone(stdin),
+                    cancel: false,
+                    done: false,
+                };
                 self.send_line(message.to_string()).await?;
+                asked.cancel = method != "initialize";
                 match tokio::time::timeout(CALL_TIMEOUT, rx).await {
-                    Ok(Ok(v)) => v,
-                    Ok(Err(_)) => return Err("the server stopped".into()),
-                    Err(_) => {
-                        if let Ok(mut m) = pending.lock() {
-                            m.remove(&id);
-                        }
-                        return Err("the server did not answer in time".into());
+                    Ok(Ok(v)) => {
+                        asked.done = true;
+                        v
                     }
+                    Ok(Err(_)) => {
+                        asked.done = true;
+                        return Err("the server stopped".into());
+                    }
+                    Err(_) => return Err("the server did not answer in time".into()),
                 }
             }
-            Link::Http { .. } => self
-                .post(&message, Some(id))
-                .await?
-                .ok_or("the server sent no answer")?,
+            Link::Http { .. } => {
+                let mut answer = self.post(&message, Some(id)).await;
+                if method != "initialize" && answer.as_ref().is_err_and(|e| e == SESSION_ENDED) {
+                    // The server forgot the session (it restarted, or the
+                    // session ran out): sign on again, then ask once more.
+                    Box::pin(self.sign_on()).await?;
+                    answer = self.post(&message, Some(id)).await;
+                }
+                answer?.ok_or("the server sent no answer")?
+            }
         };
         if let Some(error) = reply.get("error") {
             let text = error
@@ -512,6 +740,28 @@ impl Server {
             return Err(format!("the server answered with an error: {text}"));
         }
         Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// The opening exchange, again: for a session the server ended.
+    async fn sign_on(&self) -> Result<(), String> {
+        self.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": { "name": "Norn Studio", "version": env!("CARGO_PKG_VERSION") }
+            }),
+        )
+        .await?;
+        self.notify("notifications/initialized").await
+    }
+
+    /// False once a stdio server's process is gone.
+    fn alive(&self) -> bool {
+        match &self.link {
+            Link::Stdio { dead, .. } => !dead.load(Ordering::Relaxed),
+            Link::Http { .. } => true,
+        }
     }
 
     /// Streamable HTTP: the answer comes as JSON or as an event stream.
@@ -534,7 +784,8 @@ impl Server {
         for (k, v) in headers {
             request = request.header(k.as_str(), v.as_str());
         }
-        if let Some(s) = session.lock().ok().and_then(|s| s.clone()) {
+        let sent_session = session.lock().ok().and_then(|s| s.clone());
+        if let Some(s) = &sent_session {
             request = request.header("Mcp-Session-Id", s);
         }
         let response = request
@@ -550,6 +801,14 @@ impl Server {
             *slot = Some(s.to_string());
         }
         let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && sent_session.is_some() {
+            if let Ok(mut slot) = session.lock()
+                && *slot == sent_session
+            {
+                *slot = None;
+            }
+            return Err(SESSION_ENDED.into());
+        }
         if !status.is_success() {
             return Err(format!("the server answered with HTTP {}", status.as_u16()));
         }
@@ -561,23 +820,33 @@ impl Server {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
-        // Read with a hard cap: response.text() would buffer an unbounded
-        // event stream before the (later) MAX_RESULT check ever applied.
-        let mut body: Vec<u8> = Vec::new();
         let mut chunks = response.bytes_stream();
+        if stream {
+            // The cap holds per event: notes before the answer must not use
+            // up what the answer may occupy.
+            let mut events = EventStream::default();
+            while let Some(chunk) = chunks.try_next().await.map_err(|e| e.to_string())? {
+                if let Some(answer) = events.feed(&chunk, id) {
+                    return Ok(Some(answer));
+                }
+                if events.held() > MAX_BODY {
+                    return Err("the server's answer is too large".into());
+                }
+            }
+            return Ok(events.event_end(id));
+        }
+        // Read with a hard cap: response.text() would buffer an unbounded
+        // body before the (later) MAX_RESULT check ever applied.
+        let mut body: Vec<u8> = Vec::new();
         while let Some(chunk) = chunks.try_next().await.map_err(|e| e.to_string())? {
             body.extend_from_slice(&chunk);
             if body.len() > MAX_BODY {
                 return Err("the server's answer is too large".into());
             }
         }
-        let text = String::from_utf8_lossy(&body).into_owned();
-        if !stream {
-            return serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|e| format!("the server's answer is no JSON: {e}"));
-        }
-        Ok(answer_in_stream(&text, id))
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|e| format!("the server's answer is no JSON: {e}"))
     }
 
     async fn list_tools(&self) -> Result<(), String> {
@@ -649,33 +918,6 @@ impl Server {
     }
 }
 
-fn answer_in_stream(text: &str, id: u64) -> Option<Value> {
-    let mut data = String::new();
-    let mut found = None;
-    let mut flush = |data: &mut String| {
-        if let Ok(v) = serde_json::from_str::<Value>(data)
-            && v.get("id").and_then(Value::as_u64) == Some(id)
-            && v.get("method").is_none()
-        {
-            found = Some(v);
-        }
-        data.clear();
-    };
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.is_empty() {
-            flush(&mut data);
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            if !data.is_empty() {
-                data.push('\n');
-            }
-            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
-        }
-    }
-    flush(&mut data);
-    found
-}
-
 /// mcp__server__tool, within the length providers accept. Sanitisation is
 /// many-to-one ("a.b" and "a/b" clean to the same string) and long names get
 /// truncated, so any name that did NOT survive untouched carries a hash of
@@ -712,6 +954,20 @@ pub fn is_tool(name: &str) -> bool {
 /// The enabled servers, started if needed (in parallel); one that fails is
 /// left out and its error kept for the settings.
 async fn running(app: &AppHandle) -> Vec<Arc<Server>> {
+    start_enabled(app, true).await
+}
+
+/// Whether this very configuration failed to start a short while ago.
+fn failed_lately(server: &ServerConfig) -> bool {
+    FAILED.lock().is_ok_and(|m| {
+        m.get(&server.name)
+            .is_some_and(|(config, at)| config == server && at.elapsed() < RETRY_AFTER)
+    })
+}
+
+/// `retry` also starts the servers that failed a short while ago: the
+/// settings ask for that, a chat round does not.
+async fn start_enabled(app: &AppHandle, retry: bool) -> Vec<Arc<Server>> {
     let config = load(app);
     let _starting = STARTING.lock().await;
     let mut start = Vec::new();
@@ -722,22 +978,39 @@ async fn running(app: &AppHandle) -> Vec<Arc<Server>> {
             .ok()
             .and_then(|m| m.get(&server.name).cloned());
         match known {
-            Some(s) if s.config == server => ready.push(s),
+            Some(s) if s.config == server && s.alive() => ready.push(s),
+            Some(s) if !s.alive() => {
+                // Its process ended: its tools go, and it starts anew.
+                if let Ok(mut m) = SERVERS.lock() {
+                    m.remove(&server.name);
+                }
+                s.end();
+                start.push(server);
+            }
+            _ if !retry && failed_lately(&server) => {}
             _ => start.push(server),
         }
     }
     let started = futures_util::future::join_all(start.into_iter().map(|config| async move {
-        let name = config.name.clone();
-        let result = match secrets(app, &name).await {
+        let tried = config.clone();
+        let result = match secrets(app, &config.name).await {
             Ok(secrets) => Server::start(config, secrets).await,
             Err(e) => Err(format!("its keys cannot be read: {e}")),
         };
-        (name, result)
+        (tried, result)
     }))
     .await;
-    for (name, result) in started {
+    // Starting took a while: a server switched off, changed or removed in
+    // the meantime must not come to life after the fact.
+    let wanted = load(app).servers;
+    for (tried, result) in started {
+        let name = tried.name.clone();
         match result {
+            Ok(server) if !wanted.iter().any(|w| w.enabled && *w == tried) => server.end(),
             Ok(server) => {
+                if let Ok(mut f) = FAILED.lock() {
+                    f.remove(&name);
+                }
                 let server = Arc::new(server);
                 if let Ok(mut m) = SERVERS.lock()
                     && let Some(old) = m.insert(name.clone(), Arc::clone(&server))
@@ -751,6 +1024,9 @@ async fn running(app: &AppHandle) -> Vec<Arc<Server>> {
             }
             Err(e) => {
                 log::warn!("MCP server {name} did not start: {e}");
+                if let Ok(mut f) = FAILED.lock() {
+                    f.insert(name.clone(), (tried, Instant::now()));
+                }
                 if let Ok(mut m) = ERRORS.lock() {
                     m.insert(name, e);
                 }
@@ -762,7 +1038,7 @@ async fn running(app: &AppHandle) -> Vec<Arc<Server>> {
 
 pub async fn tool_specs(app: &AppHandle) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
-    for server in running(app).await {
+    for server in start_enabled(app, false).await {
         let Ok(tools) = server.tools.lock() else {
             continue;
         };
@@ -795,8 +1071,21 @@ pub fn describe(name: &str, arguments: &str) -> (String, String) {
         .ok()
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
         .unwrap_or_else(|| arguments.to_string());
-    let args: String = args.chars().take(4000).collect();
-    (shown.unwrap_or_else(|| name.to_string()), args)
+    (shown.unwrap_or_else(|| name.to_string()), shown_args(&args))
+}
+
+/// The arguments as the approval card shows them. What does not fit is
+/// counted: the user approves the whole call and must see that there is more.
+fn shown_args(args: &str) -> String {
+    let total = args.chars().count();
+    let mut shown: String = args.chars().take(MAX_SHOWN_ARGS).collect();
+    if total > MAX_SHOWN_ARGS {
+        shown.push_str(&format!(
+            "\n… [{} more characters not shown]",
+            total - MAX_SHOWN_ARGS
+        ));
+    }
+    shown
 }
 
 pub async fn call(name: &str, arguments: &str) -> Result<String, String> {
@@ -941,12 +1230,160 @@ mod tests {
         assert!(valid_name("my-server_2") && !valid_name("a b") && !valid_name(""));
     }
 
+    /// Two servers must never show the same tool name.
+    #[test]
+    fn server_names_split_tool_names_in_one_way() {
+        assert_eq!(tool_name("a", "b__c"), tool_name("a__b", "c"));
+        assert_eq!(tool_name("a", "_b"), tool_name("a_", "b"));
+        assert!(!valid_name("a__b") && !valid_name("a_") && valid_name("a_b"));
+    }
+
     #[test]
     fn answers_come_from_the_stream() {
         let text = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"note\"}\n\n\
                     data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n";
-        assert_eq!(answer_in_stream(text, 7).unwrap()["result"]["ok"], true);
-        assert!(answer_in_stream(text, 8).is_none());
+        let answer = |id: u64| {
+            let mut events = EventStream::default();
+            events.feed(text.as_bytes(), id)
+        };
+        assert_eq!(answer(7).unwrap()["result"]["ok"], true);
+        assert!(answer(8).is_none());
+    }
+
+    /// The answer is there with the end of its event, in whatever pieces it
+    /// arrives and whether or not the stream goes on.
+    #[test]
+    fn the_answer_does_not_wait_for_the_end_of_the_stream() {
+        let mut events = EventStream::default();
+        assert!(
+            events
+                .feed(
+                    b"data: {\"jsonrpc\":\"2.0\",\"method\":\"note\"}\r\n\r\nda",
+                    3
+                )
+                .is_none()
+        );
+        assert!(
+            events
+                .feed(b"ta: {\"jsonrpc\":\"2.0\",\"id\":3,", 3)
+                .is_none()
+        );
+        assert!(events.feed(b"\"result\":{}}\n", 3).is_none());
+        assert!(events.feed(b"\n: still open", 3).is_some());
+        // Without the closing blank line the end of the stream ends the event.
+        let mut events = EventStream::default();
+        assert!(events.feed(b"data: {\"id\":4,\"result\":1}\n", 4).is_none());
+        assert!(events.event_end(4).is_some());
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_as_bytes_and_capped() {
+        let input: &[u8] =
+            b"{\"a\":1}\r\n\xff\xfe broken\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{\"b\":2}";
+        let mut reader = BufReader::with_capacity(4, input);
+        let mut next = async || read_line_capped(&mut reader, 20).await.unwrap();
+        assert_eq!(next().await.unwrap(), b"{\"a\":1}");
+        assert_eq!(next().await.unwrap(), b"\xff\xfe broken");
+        assert_eq!(next().await.unwrap(), b"");
+        assert_eq!(next().await.unwrap(), b"{\"b\":2}");
+        assert!(next().await.is_none());
+    }
+
+    #[test]
+    fn redirects_stay_with_the_server() {
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        let from = url("https://mcp.example/mcp");
+        assert!(same_origin(&from, &url("https://mcp.example/v2/mcp")));
+        assert!(same_origin(&from, &url("https://mcp.example:443/x")));
+        assert!(!same_origin(&from, &url("https://other.example/mcp")));
+        assert!(!same_origin(&from, &url("http://mcp.example/mcp")));
+        assert!(!same_origin(&from, &url("https://mcp.example:8443/mcp")));
+    }
+
+    #[test]
+    fn link_local_targets_are_refused() {
+        assert!(validate_url("http://169.254.169.254/latest").is_err());
+        assert!(validate_url("http://[::ffff:169.254.169.254]/").is_err());
+        assert!(validate_url("http://[fe80::1]:8080/mcp").is_err());
+        assert!(validate_url("http://127.0.0.1:8080/mcp").is_ok());
+        assert!(link_local("fe80::1".parse().unwrap()));
+        assert!(!link_local("192.168.1.5".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_card_says_when_arguments_are_cut() {
+        assert_eq!(shown_args("{}"), "{}");
+        let long = "ä".repeat(MAX_SHOWN_ARGS + 25);
+        let shown = shown_args(&long);
+        assert!(
+            shown.ends_with("[25 more characters not shown]"),
+            "{}",
+            &shown[shown.len() - 40..]
+        );
+    }
+
+    #[test]
+    fn a_broken_settings_file_is_set_aside_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        std::fs::write(&path, "{ \"servers\": [ {").unwrap();
+        write_config(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mcp.json.broken")).unwrap(),
+            "{ \"servers\": [ {"
+        );
+        // A good file is replaced without a copy, and no part file stays.
+        std::fs::remove_file(dir.path().join("mcp.json.broken")).unwrap();
+        write_config(&path, "{\"servers\":[]}").unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_start_is_not_tried_again_at_once() {
+        let server = ServerConfig {
+            name: "cooldown-test".into(),
+            enabled: true,
+            kind: "stdio".into(),
+            command: "nothing".into(),
+            ..Default::default()
+        };
+        assert!(!failed_lately(&server));
+        FAILED
+            .lock()
+            .unwrap()
+            .insert(server.name.clone(), (server.clone(), Instant::now()));
+        assert!(failed_lately(&server));
+        // A changed line is a new try.
+        let changed = ServerConfig {
+            command: "other".into(),
+            ..server.clone()
+        };
+        assert!(!failed_lately(&changed));
+        FAILED.lock().unwrap().remove(&server.name);
+    }
+
+    /// An argument with cmd's special characters reaches a .cmd script as
+    /// one argument and runs nothing.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn script_arguments_are_not_run_by_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("show.cmd");
+        std::fs::write(&script, "@echo off\r\necho [%1]\r\n").unwrap();
+        let config = ServerConfig {
+            name: "t".into(),
+            enabled: true,
+            kind: "stdio".into(),
+            command: script.display().to_string(),
+            args: vec!["https://host.example/mcp?a=1&echo injected".into()],
+            url: String::new(),
+        };
+        let out = command_for(&config).output().await.unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("a=1&echo injected"), "{text}");
     }
 
     #[test]

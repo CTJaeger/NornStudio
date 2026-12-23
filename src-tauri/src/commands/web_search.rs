@@ -13,8 +13,10 @@
 //! user's own entry, so it may be on the local network (fetched pages stay
 //! behind the outbound guard).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,11 +39,19 @@ pub const SERVICES: [&str; 7] = [
 /// Marginalia's shared public key answered "QPM Limit Exceeded" at once on
 /// 2026-12-19, so it waits for the user (and ideally an own free key).
 const ON_BY_DEFAULT: [&str; 2] = ["duckduckgo", "wikipedia"];
+/// The services asked with an API key.
+const SENDS_KEY: [&str; 4] = ["brave", "tavily", "exa", "marginalia"];
 const FILE: &str = "search-services.json";
 const RESULTS: usize = 8;
 const SNIPPET_CHARS: usize = 400;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const BODY_CAP: usize = 2 * 1024 * 1024;
+/// How long a service that is out of quota or does not answer is passed
+/// over: asking it again on every search costs its full timeout each time.
+const PAUSE: Duration = Duration::from_secs(300);
+/// The services passed over for now, and since when.
+static PAUSED: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Wikimedia refuses generic agents and asks for a way to reach the client.
 const USER_AGENT: &str = concat!(
     "NornStudio/",
@@ -141,7 +151,8 @@ pub fn search_config_set(app: AppHandle, config: SearchConfig) -> Result<SearchC
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create config dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("cannot save search services: {e}"))?;
+    super::mcp::write_config(&path, &text)
+        .map_err(|e| format!("cannot save search services: {e}"))?;
     Ok(config)
 }
 
@@ -156,6 +167,10 @@ pub async fn search_service_test(app: AppHandle, id: String) -> Result<usize, St
     let hits = ask(&app, &config, &id, "Rust programming language").await?;
     if hits.is_empty() {
         return Err("no results".to_string());
+    }
+    // It answers again: searches use it at once.
+    if let Ok(mut paused) = PAUSED.lock() {
+        paused.remove(&id);
     }
     Ok(hits.len())
 }
@@ -175,7 +190,14 @@ pub async fn search(app: &AppHandle, arguments: &str) -> Result<String, String> 
         );
     }
     let mut skipped: Vec<String> = Vec::new();
+    // Never all of them: when every service is paused, the search asks them
+    // anyway rather than fail without having tried.
+    let all_paused = chain.iter().all(|id| paused(id));
     for id in chain {
+        if !all_paused && paused(id) {
+            skipped.push(format!("{}: paused after an error", label(id)));
+            continue;
+        }
         match ask(app, &config, id, query).await {
             Ok(hits) if !hits.is_empty() => {
                 log::debug!("web_search answered by {id}");
@@ -184,6 +206,11 @@ pub async fn search(app: &AppHandle, arguments: &str) -> Result<String, String> 
             Ok(_) => skipped.push(format!("{}: no results", label(id))),
             Err(e) => {
                 log::debug!("web_search: {id} failed: {e}");
+                if worth_a_pause(&e)
+                    && let Ok(mut map) = PAUSED.lock()
+                {
+                    map.insert(id.to_string(), Instant::now());
+                }
                 skipped.push(format!("{}: {e}", label(id)));
             }
         }
@@ -193,6 +220,25 @@ pub async fn search(app: &AppHandle, arguments: &str) -> Result<String, String> 
          web_fetch with a direct URL",
         skipped.join("; ")
     ))
+}
+
+fn paused(id: &str) -> bool {
+    PAUSED
+        .lock()
+        .is_ok_and(|map| map.get(id).is_some_and(|at| at.elapsed() < PAUSE))
+}
+
+/// Errors that will be the same on the next search: no quota (402, 429), a
+/// service that is down (5xx) or does not answer in time.
+fn worth_a_pause(error: &str) -> bool {
+    [
+        "answered 402",
+        "answered 429",
+        "answered 5",
+        "request failed",
+    ]
+    .iter()
+    .any(|sign| error.starts_with(sign))
 }
 
 fn answer(id: &str, skipped: &[String], hits: &[SearchResult]) -> String {
@@ -232,11 +278,15 @@ async fn ask(
     if id == "duckduckgo" {
         return web::duckduckgo(query).await;
     }
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .timeout(TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+        .user_agent(USER_AGENT);
+    if SENDS_KEY.contains(&id) {
+        // The key travels in a header of the service's own; a redirect
+        // would carry it along to wherever it points.
+        client = client.redirect(reqwest::redirect::Policy::none());
+    }
+    let client = client.build().map_err(|e| format!("http client: {e}"))?;
     let need_key = || async {
         key(app, id)
             .await?
@@ -288,6 +338,12 @@ async fn ask(
         .await
         .map_err(|e| format!("request failed: {e}"))?;
     let status = resp.status();
+    if id == "searxng" && status == reqwest::StatusCode::FORBIDDEN {
+        // What SearXNG answers while its JSON output is not switched on.
+        return Err(format!(
+            "answered {status}: its settings.yml probably lacks \"json\" under search.formats"
+        ));
+    }
     if !status.is_success() {
         return Err(format!("answered {status}"));
     }
@@ -366,19 +422,23 @@ fn text_of(v: Option<&Value>) -> String {
 /// capped so one long answer cannot flood the model's context.
 fn clean(s: &str) -> String {
     let mut plain = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => plain.push(c),
-            _ => {}
+    let mut rest = s;
+    while let Some(at) = rest.find('<') {
+        plain.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        // A tag starts with a letter, "/" or "!" and has an end; any other
+        // "<" is text ("a < b") and must not swallow what follows.
+        let is_tag = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        match after.find('>') {
+            Some(end) if is_tag => rest = &after[end + 1..],
+            _ => {
+                plain.push('<');
+                rest = after;
+            }
         }
     }
-    let plain = plain
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
-        .replace("&amp;", "&");
+    plain.push_str(rest);
+    let plain = unescape(&plain);
     let folded = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if folded.chars().count() > SNIPPET_CHARS {
         let cut: String = folded.chars().take(SNIPPET_CHARS).collect();
@@ -386,6 +446,53 @@ fn clean(s: &str) -> String {
     } else {
         folded
     }
+}
+
+/// The HTML entities search services send in snippets, as their characters;
+/// an unknown one stays as written.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let known = rest[1..]
+            .char_indices()
+            .take(10)
+            .find(|(_, c)| *c == ';')
+            .and_then(|(end, _)| {
+                let name = &rest[1..=end];
+                let c = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    "nbsp" => ' ',
+                    _ => {
+                        let code = name.strip_prefix('#')?;
+                        let n = match code.strip_prefix(['x', 'X']) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                            None => code.parse().ok()?,
+                        };
+                        char::from_u32(n).filter(|c| !c.is_control())?
+                    }
+                };
+                Some((c, end + 2))
+            });
+        match known {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn wikipedia_url(title: &str) -> String {
@@ -484,6 +591,34 @@ mod tests {
     fn a_long_snippet_is_capped() {
         let long = "x ".repeat(SNIPPET_CHARS);
         assert_eq!(clean(&long).chars().count(), SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn snippets_keep_their_text() {
+        assert_eq!(clean("if a < b then c"), "if a < b then c");
+        assert_eq!(clean("x <b>bold</b> y < z"), "x bold y < z");
+        assert_eq!(
+            clean("&lt;div&gt; &amp; &#39;q&#x27; &quot;r&quot;&nbsp;s &unknown; R&D"),
+            "<div> & 'q' \"r\" s &unknown; R&D"
+        );
+        assert_eq!(clean("caf&#233; &#0; &"), "café &#0; &");
+    }
+
+    #[test]
+    fn only_lasting_errors_pause_a_service() {
+        assert!(worth_a_pause("answered 429 Too Many Requests"));
+        assert!(worth_a_pause("answered 402 Payment Required"));
+        assert!(worth_a_pause("answered 503 Service Unavailable"));
+        assert!(worth_a_pause("request failed: operation timed out"));
+        assert!(!worth_a_pause("no API key saved"));
+        assert!(!worth_a_pause("answered 400 Bad Request"));
+        assert!(!paused("pause-test"));
+        PAUSED
+            .lock()
+            .unwrap()
+            .insert("pause-test".into(), Instant::now());
+        assert!(paused("pause-test"));
+        PAUSED.lock().unwrap().remove("pause-test");
     }
 
     #[test]
