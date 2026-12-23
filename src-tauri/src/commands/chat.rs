@@ -273,7 +273,9 @@ pub fn chat_tool_decision(
         Some(runner::Parked::Question { .. }) => {
             Err("that id parks a question — answer it with chat_question_answer".to_string())
         }
-        None => Err("no such pending approval (already answered or timed out)".to_string()),
+        None => {
+            Err("no such pending approval (already answered, or its turn has ended)".to_string())
+        }
     }
 }
 
@@ -297,7 +299,9 @@ pub fn chat_question_answer(
             Ok(())
         }
         Some(runner::Parked::Command { .. }) => Err("that id parks a command approval".to_string()),
-        None => Err("no such pending question (already answered or timed out)".to_string()),
+        None => {
+            Err("no such pending question (already answered, or its turn has ended)".to_string())
+        }
     }
 }
 

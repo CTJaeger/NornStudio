@@ -8,10 +8,13 @@
 //! through the same helpers. Every change pushes the WHOLE snapshot as one
 //! `agent://tasks` event — the task count is small (capped below), and a
 //! full snapshot can never miss an update the way per-task deltas could.
+//! Because each event carries everything, a task's step log is capped and
+//! pushes are spaced (PUSH_INTERVAL): a long turn would otherwise send its
+//! whole growing log twice per tool call.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -125,15 +128,84 @@ pub struct AgentTask {
     pub audit_stages: Vec<AuditStage>,
 }
 
+/// Steps one task keeps for the follow view: the newest. A turn of several
+/// hundred calls made every snapshot hundreds of KB, twice per call.
+pub const MAX_TASK_TOOLS: usize = 200;
+
+impl AgentTask {
+    /// Adds a step; beyond the cap the oldest goes.
+    pub fn push_tool(&mut self, tool: TaskTool) {
+        if self.tools.len() >= MAX_TASK_TOOLS {
+            let over = self.tools.len() + 1 - MAX_TASK_TOOLS;
+            self.tools.drain(..over);
+        }
+        self.tools.push(tool);
+    }
+
+    /// Closes every step still open as failed: a stopped turn's future is
+    /// dropped mid-call and never writes the outcome itself.
+    pub fn close_open_tools(&mut self) {
+        for tool in self.tools.iter_mut().filter(|t| t.ok.is_none()) {
+            tool.ok = Some(false);
+        }
+    }
+}
+
 /// Finished tasks kept around for the follow view; past this cap the oldest
 /// finished one is dropped so a long session cannot grow the map unbounded.
 const MAX_TASKS: usize = 100;
+
+/// Least time between two snapshot events. Changes inside it are sent as
+/// one event at its end, so the newest state always arrives.
+const PUSH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// What to do with one request to push.
+#[derive(Debug, PartialEq, Eq)]
+enum Push {
+    Now,
+    /// Send once, after this long.
+    Later(Duration),
+    /// A later send is on its way and will carry this change too.
+    Covered,
+}
+
+#[derive(Default)]
+struct PushGate {
+    last: Option<Instant>,
+    scheduled: bool,
+}
+
+impl PushGate {
+    fn admit(&mut self, now: Instant) -> Push {
+        if self.scheduled {
+            return Push::Covered;
+        }
+        let since = self.last.map(|last| now.saturating_duration_since(last));
+        match since {
+            Some(since) if since < PUSH_INTERVAL => {
+                self.scheduled = true;
+                Push::Later(PUSH_INTERVAL - since)
+            }
+            _ => {
+                self.last = Some(now);
+                Push::Now
+            }
+        }
+    }
+
+    /// The later send goes out now.
+    fn sent_later(&mut self, now: Instant) {
+        self.scheduled = false;
+        self.last = Some(now);
+    }
+}
 
 /// The registry itself: one mutex-guarded map, pushed as snapshots. Clone
 /// hands the SAME map to the turn runner and the approval machinery.
 #[derive(Clone, Default)]
 pub struct AgentState {
     tasks: Arc<Mutex<HashMap<String, AgentTask>>>,
+    gate: Arc<Mutex<PushGate>>,
 }
 
 impl AgentState {
@@ -179,10 +251,35 @@ impl AgentState {
         }
     }
 
-    /// Push the current snapshot to every view.
+    /// Push the current snapshot to every view, at most once per
+    /// PUSH_INTERVAL; the snapshot is taken when the event goes out.
     pub fn push(&self, app: &tauri::AppHandle) {
         use tauri::Emitter as _;
-        let _ = app.emit("agent://tasks", self.snapshot());
+        let verdict = self
+            .gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admit(Instant::now());
+        match verdict {
+            Push::Now => {
+                let _ = app.emit("agent://tasks", self.snapshot());
+            }
+            Push::Later(wait) => {
+                let (state, app) = (self.clone(), app.clone());
+                // Not tokio::spawn: the stop command pushes from outside
+                // the runtime.
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    state
+                        .gate
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .sent_later(Instant::now());
+                    let _ = app.emit("agent://tasks", state.snapshot());
+                });
+            }
+            Push::Covered => {}
+        }
     }
 
     /// Look up one task (the stop command needs its cancel channel).
@@ -342,6 +439,51 @@ mod tests {
         assert!(!map.contains_key("t0"));
         assert!(map.contains_key("t1"));
         assert_eq!(map.len(), MAX_TASKS);
+    }
+
+    /// The step log keeps the newest steps, and a stop closes the open ones.
+    #[test]
+    fn the_step_log_is_capped_and_closed_on_stop() {
+        let mut t = task("a", 1, TaskStatus::Running);
+        for i in 0..MAX_TASK_TOOLS + 5 {
+            t.push_tool(TaskTool {
+                name: "read_file".into(),
+                target: format!("f{i}"),
+                ok: Some(true),
+            });
+        }
+        assert_eq!(t.tools.len(), MAX_TASK_TOOLS);
+        assert_eq!(t.tools[0].target, "f5");
+        t.push_tool(TaskTool {
+            name: "run_command".into(),
+            target: "build".into(),
+            ok: None,
+        });
+        t.close_open_tools();
+        assert_eq!(t.tools.len(), MAX_TASK_TOOLS);
+        assert_eq!(t.tools.last().unwrap().ok, Some(false));
+        assert_eq!(t.tools[0].ok, Some(true));
+    }
+
+    /// A burst of changes is one event now and one at the end of the
+    /// interval, never one per change.
+    #[test]
+    fn pushes_inside_the_interval_are_sent_as_one() {
+        let mut gate = PushGate::default();
+        let start = Instant::now();
+        assert_eq!(gate.admit(start), Push::Now);
+        let soon = start + Duration::from_millis(30);
+        assert_eq!(
+            gate.admit(soon),
+            Push::Later(PUSH_INTERVAL - Duration::from_millis(30))
+        );
+        assert_eq!(gate.admit(soon), Push::Covered);
+        let fired = start + PUSH_INTERVAL;
+        gate.sent_later(fired);
+        // Right after the later send the next change waits again.
+        assert_eq!(gate.admit(fired), Push::Later(PUSH_INTERVAL));
+        gate.sent_later(fired + PUSH_INTERVAL);
+        assert_eq!(gate.admit(fired + PUSH_INTERVAL * 3), Push::Now);
     }
 
     /// The tool-log target mirrors the bubble: pattern beats path, argv last.

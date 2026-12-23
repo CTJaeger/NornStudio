@@ -72,8 +72,18 @@ pub fn migrate_config_dir(app: &tauri::AppHandle) {
     let Some(parent) = new_dir.parent() else {
         return;
     };
-    let old_dir = parent.join("dev.aistudio.app");
-    if !old_dir.is_dir() {
+    migrate_dir(&parent.join("dev.aistudio.app"), &new_dir);
+}
+
+/// Left in the new dir once everything has come over.
+const MIGRATED_MARKER: &str = ".migrated";
+
+/// One pass, then never again: without the marker every start copied back
+/// whatever was missing in the new dir, so a file or folder removed there
+/// returned in its old state at the next start. A pass in which a copy
+/// failed leaves no marker and is tried again.
+fn migrate_dir(old_dir: &std::path::Path, new_dir: &std::path::Path) {
+    if !old_dir.is_dir() || new_dir.join(MIGRATED_MARKER).exists() {
         return;
     }
     log::info!(
@@ -81,22 +91,30 @@ pub fn migrate_config_dir(app: &tauri::AppHandle) {
         old_dir.display(),
         new_dir.display()
     );
-    let Ok(entries) = std::fs::read_dir(&old_dir) else {
+    let Ok(entries) = std::fs::read_dir(old_dir) else {
         return;
     };
+    let mut complete = true;
     for entry in entries.flatten() {
         let target = new_dir.join(entry.file_name());
         if target.exists() {
             continue;
         }
         if let Err(e) =
-            std::fs::create_dir_all(&new_dir).and_then(|()| copy_tree(&entry.path(), &target))
+            std::fs::create_dir_all(new_dir).and_then(|()| copy_tree(&entry.path(), &target))
         {
+            complete = false;
             log::warn!(
                 "config migration failed for {}: {e}",
                 entry.path().display()
             );
         }
+    }
+    if complete
+        && let Err(e) = std::fs::create_dir_all(new_dir)
+            .and_then(|()| std::fs::write(new_dir.join(MIGRATED_MARKER), ""))
+    {
+        log::warn!("the config migration marker was not written: {e}");
     }
 }
 
@@ -111,4 +129,45 @@ fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()
         std::fs::copy(src, dst)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIGRATED_MARKER, migrate_dir};
+
+    /// What the user removes after the move stays removed, and what the new
+    /// dir already holds always wins.
+    #[test]
+    fn the_old_config_dir_comes_over_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(old.join("rules")).unwrap();
+        std::fs::write(old.join("rules/a.md"), "old rule").unwrap();
+        std::fs::write(old.join("providers.json"), "old").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("providers.json"), "new").unwrap();
+
+        migrate_dir(&old, &new);
+        assert_eq!(
+            std::fs::read_to_string(new.join("rules/a.md")).unwrap(),
+            "old rule"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("providers.json")).unwrap(),
+            "new"
+        );
+        assert!(new.join(MIGRATED_MARKER).exists());
+
+        std::fs::remove_dir_all(new.join("rules")).unwrap();
+        migrate_dir(&old, &new);
+        assert!(!new.join("rules").exists());
+    }
+
+    #[test]
+    fn nothing_happens_without_an_old_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new = tmp.path().join("new");
+        migrate_dir(&tmp.path().join("old"), &new);
+        assert!(!new.exists());
+    }
 }

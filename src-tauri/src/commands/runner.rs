@@ -8,7 +8,7 @@
 //! cancellation cannot drift between callers.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::Emitter;
@@ -91,7 +91,8 @@ const WORK_CLAIMS: &[&str] = &[
     "i tested",
     "i verified",
     "i looked",
-    "verified",
+    "i've verified",
+    "i have verified",
     "is fixed",
     "has been fixed",
     "now running",
@@ -100,6 +101,13 @@ const WORK_CLAIMS: &[&str] = &[
     "ich sehe nach",
     "ich teste",
     "ich starte",
+];
+
+/// German reports of finished work are participles ("geprüft", "erstellt"),
+/// and the same words fill ordinary explanations ("die Datei wird beim Start
+/// erstellt"). They only count in a sentence the model says about itself.
+const FIRST_PERSON_DE: &[&str] = &["ich habe", "habe ich", "ich hab ", "hab ich"];
+const DONE_WORDS_DE: &[&str] = &[
     "gefunden",
     "geprüft",
     "geändert",
@@ -116,10 +124,49 @@ const WORK_CLAIMS: &[&str] = &[
     "überprüft",
 ];
 
+/// Whether `text` holds `phrase` at the start of a word: "i ran " must not
+/// match inside "wifi ran ".
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase).any(|(at, _)| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 /// Whether an answer reports work (see WORK_CLAIMS).
 fn claims_work(answer: &str) -> bool {
-    let text = answer.to_lowercase();
-    WORK_CLAIMS.iter().any(|claim| text.contains(claim))
+    // "Let me know if …" closes a plain reply; it announces no work.
+    let text = answer.to_lowercase().replace("let me know", "");
+    WORK_CLAIMS.iter().any(|claim| has_phrase(&text, claim))
+        || text.split(['.', '!', '?', '\n']).any(|sentence| {
+            FIRST_PERSON_DE.iter().any(|me| has_phrase(sentence, me))
+                && DONE_WORDS_DE.iter().any(|done| sentence.contains(done))
+        })
+}
+
+/// A failed result that is a decision, not a defect: the user denied the
+/// card, or the guard refused the command. There is nothing for the model
+/// to fix and retry, so it must not be pushed to.
+fn is_refusal(error: &str) -> bool {
+    [
+        "the user denied this",
+        "Norn Studio blocked this command",
+        "Norn Studio did not run this command",
+    ]
+    .iter()
+    .any(|start| error.starts_with(start))
+}
+
+/// What a tool result looked like, for telling "the same again" from
+/// progress: length and hash of the WHOLE text. The shortened display line
+/// hid every change behind its cut (a growing log read as "no progress").
+fn result_print(text: &str) -> (usize, u64) {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    (text.len(), hasher.finish())
 }
 
 /// Identical consecutive tool rounds that mean "stuck": a degraded model
@@ -462,18 +509,51 @@ fn take_slot(inflight: &Mutex<HashMap<String, u32>>, provider_id: &str, cap: Opt
     true
 }
 
-struct SlotGuard {
+/// One turn's hold on a provider slot. A turn parked on a card gives the
+/// slot back and takes one again when the user has answered: the model
+/// server is idle meanwhile, and with one or two slots an unanswered card
+/// used to block every other conversation on that provider.
+struct SlotLease {
     inflight: Arc<Mutex<HashMap<String, u32>>>,
     provider_id: String,
+    cap: Option<u32>,
+    held: AtomicBool,
 }
 
-impl Drop for SlotGuard {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.inflight.lock()
-            && let Some(used) = map.get_mut(&self.provider_id)
-        {
-            *used = used.saturating_sub(1);
+impl SlotLease {
+    /// Takes a slot if the share has one free; true while one is held.
+    fn try_take(&self) -> bool {
+        if self.held.load(Ordering::Acquire) {
+            return true;
         }
+        let taken = take_slot(&self.inflight, &self.provider_id, self.cap);
+        if taken {
+            self.held.store(true, Ordering::Release);
+        }
+        taken
+    }
+
+    /// Waits for a slot. A Stop while waiting drops the future before a slot
+    /// is taken, so there is nothing to give back.
+    async fn take(&self) {
+        while !self.try_take() {
+            tokio::time::sleep(SLOT_WAIT).await;
+        }
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::AcqRel) {
+            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(used) = map.get_mut(&self.provider_id) {
+                *used = used.saturating_sub(1);
+            }
+        }
+    }
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -525,6 +605,20 @@ struct ApprovalCtx {
     agents: AgentState,
     task_id: String,
     journal: journal::Turn,
+    /// The turn's model slot, given back while a card is open.
+    slot: Arc<SlotLease>,
+}
+
+impl ApprovalCtx {
+    /// After a card: the next model call needs a slot again.
+    async fn retake_slot(&self) {
+        if !self.slot.try_take() {
+            self.agents.update(&self.app, &self.task_id, |t| {
+                t.detail = "waiting for a free model slot".to_string();
+            });
+            self.slot.take().await;
+        }
+    }
 }
 
 /// One local AI tool endpoint the Tools page knows about (a discovered scan
@@ -666,26 +760,27 @@ pub fn start_turn(
             audit_stages: Vec::new(),
         },
     );
+    // Held across spawn and insert: a task that fails at once on another
+    // worker would otherwise remove its entry before it exists and leave the
+    // handle in the map for good. It also keeps a Stop click from finding
+    // nothing to abort in between.
+    let mut cancel_map = cancels.lock().unwrap_or_else(|e| e.into_inner());
     let handle = tokio::spawn(async move {
-        // Waits its turn; a Stop while waiting drops the future before a
-        // slot is taken, so there is nothing to give back.
-        let mut waiting = false;
-        while !take_slot(&inflight, &guard_provider, cap) {
-            if !waiting {
-                waiting = true;
-                log::info!("turn waits: every slot of the provider is in use");
-                agents.update(&app_for_task, &channel_for_approval, |t| {
-                    t.detail = "waiting for a free model slot".to_string();
-                });
-            }
-            tokio::time::sleep(SLOT_WAIT).await;
-        }
-        // The guard releases the slot on every exit path, including abort:
+        // The lease releases the slot on every exit path, including abort:
         // a dropped future runs Drop, not the code after the await (blocker 1).
-        let _slot = SlotGuard {
+        let slot = Arc::new(SlotLease {
             inflight: inflight.clone(),
             provider_id: guard_provider,
-        };
+            cap,
+            held: AtomicBool::new(false),
+        });
+        if !slot.try_take() {
+            log::info!("turn waits: every slot of the provider is in use");
+            agents.update(&app_for_task, &channel_for_approval, |t| {
+                t.detail = "waiting for a free model slot".to_string();
+            });
+            slot.take().await;
+        }
         // The inner async block moves `agents`; the failure hook below still
         // needs a handle after it returns.
         let agents_outcome = agents.clone();
@@ -978,6 +1073,19 @@ pub fn start_turn(
                 .and_then(|list| list.iter().find(|e| e.flavor == "comfyui"))
                 .map(|e| e.base_url.clone());
             let generate_image_on = comfy_base.is_some() && tools_enabled;
+            // Only a chat has someone at the other end of its channel. A
+            // review or audit turn that parks on a card or a question would
+            // wait for ever (nobody listens there), so it gets neither the
+            // tools that ask nor the pause that expects the chat to resume.
+            let interactive = kind_for_mem == "chat";
+            // Resolved once per turn: per round, a server that does not start
+            // cost every tool round its whole start timeout, and the tool
+            // list could change under a running turn.
+            let mcp_specs = if tools_enabled && interactive {
+                mcp::tool_specs(&app_for_task).await
+            } else {
+                Vec::new()
+            };
             let emit = |event: ChatEvent| {
                 let _ = app_for_task.emit(&emit_channel, &event);
             };
@@ -995,6 +1103,7 @@ pub fn start_turn(
                 agents: agents.clone(),
                 task_id: channel_for_approval.clone(),
                 journal: journal::Turn::new(&app_for_task, &allow_key_for_task, &exec_cwd),
+                slot: slot.clone(),
             };
             let mut history = messages;
             // Assigned on every loop iteration; the context-pause break
@@ -1023,11 +1132,13 @@ pub fn start_turn(
             // Same call, same result, round after round: a SUCCESS streak that
             // makes no progress (180 identical command_output polls of a
             // finished build, user report 2026-12-16 — the failure-based
-            // triggers never see it). The previous round's per-call details
-            // tell a finished poll (static output) from a running one (growing
-            // output, legitimately repeated).
+            // triggers never see it). The previous round's per-call results
+            // (see result_print) tell a finished poll (static output) from a
+            // running one (growing output, legitimately repeated).
             let mut no_progress_streak = 0u32;
-            let mut last_details: Vec<String> = Vec::new();
+            let mut last_prints: Vec<(usize, u64)> = Vec::new();
+            // The newest failed result was a refusal (see is_refusal).
+            let mut ended_on_refusal = false;
             let mut analyses = 0u32;
             loop {
                 // Mid-turn injections join here: a message typed while the
@@ -1069,6 +1180,14 @@ pub fn start_turn(
                         anchor,
                     );
                     if est * 1000 >= u64::from(window) * CONTEXT_PAUSE_PER_MILLE {
+                        if !interactive {
+                            // Nobody compacts and resumes a review: ending it
+                            // as done would show a clean verdict for a run
+                            // that never reached the model.
+                            return Err(format!(
+                                "the review does not fit this model's context window: about {est} tokens against a window of {window} — pick a model with a larger window or review a smaller change"
+                            ));
+                        }
                         log::warn!(
                             "turn paused: {est} estimated tokens against a {window}-token window — the frontend will compact and resume"
                         );
@@ -1125,6 +1244,9 @@ pub fn start_turn(
                                 "the task is stuck: every tool call failed for {failing_rounds} round(s) in a row even after {MAX_ANALYSES} self-analysis rounds"
                             )
                         };
+                        if !interactive {
+                            return Err(format!("{stuck_msg}; see the last tool results"));
+                        }
                         let answer = park_question(
                             Some("Stuck task — decision needed".to_string()),
                             format!(
@@ -1177,7 +1299,7 @@ pub fn start_turn(
                                 failing_rounds = 0;
                                 repeat_streak = 0;
                                 no_progress_streak = 0;
-                                last_details.clear();
+                                last_prints.clear();
                                 analyses = 0;
                                 last_sig.clear();
                                 continue;
@@ -1207,16 +1329,14 @@ pub fn start_turn(
                 if exec_tools_on {
                     specs.extend(exec::tool_specs());
                 }
-                if tools_enabled {
-                    specs.extend(mcp::tool_specs(&app_for_task).await);
-                }
+                specs.extend(mcp_specs.iter().cloned());
                 if report_finding {
                     specs.push(workflows::report_finding_spec());
                 }
                 if memory_note_on {
                     specs.push(crate::commands::memory::memory_note_spec(memory_root.is_some()));
                 }
-                if tools_enabled {
+                if tools_enabled && interactive {
                     // Decision questions (user ask 2026-12-10): the model can
                     // park the turn on an option card instead of asking in
                     // plain text and hoping for a follow-up message.
@@ -1342,7 +1462,7 @@ pub fn start_turn(
                     // and nudge it to fix-and-retry (bounded by MAX_END_NUDGES),
                     // because a plain-text stop after crashes is exactly the
                     // mid-work stop the user keeps reporting (2026-12-10).
-                    if tool_failures > 0 && end_nudges < MAX_END_NUDGES {
+                    if tool_failures > 0 && !ended_on_refusal && end_nudges < MAX_END_NUDGES {
                         end_nudges += 1;
                         log::info!(
                             "turn held: model tried to end with {tool_failures} failing tool result(s) — retry nudge {end_nudges}/{MAX_END_NUDGES}"
@@ -1433,7 +1553,7 @@ pub fn start_turn(
                         agents.update(&app_for_task, &channel_for_approval, |t| {
                             let target = agents::tool_target(&call.arguments);
                             t.detail = detail.clone();
-                            t.tools.push(TaskTool {
+                            t.push_tool(TaskTool {
                                 name: call.name.clone(),
                                 target,
                                 ok: Some(false),
@@ -1492,7 +1612,10 @@ pub fn start_turn(
                     .collect();
                 history.push(ChatMessage {
                     role: "assistant".to_string(),
-                    content: String::new(),
+                    // What the model wrote before its calls stays its own
+                    // words: without it the next round does not know its plan
+                    // or the answer it already gave, and says it again.
+                    content: answer.lock().map(|a| a.clone()).unwrap_or_default(),
                     tool_calls: Some(stored_calls),
                     tool_call_id: None,
                     attachments: None,
@@ -1504,6 +1627,7 @@ pub fn start_turn(
                 let mut round_any_ok = false;
                 let mut round_all_malformed = true;
                 let mut round_details: Vec<String> = Vec::new();
+                let mut round_prints: Vec<(usize, u64)> = Vec::new();
                 for call in &outcome.tool_calls {
                     log::debug!("tool call {} {}", call.name, call.arguments);
                     approval_ctx.journal.begin(&call.name, &call.arguments);
@@ -1514,7 +1638,7 @@ pub fn start_turn(
                     agents.update(&app_for_task, &channel_for_approval, |t| {
                         let target = agents::tool_target(&call.arguments);
                         t.detail = target.clone();
-                        t.tools.push(TaskTool {
+                        t.push_tool(TaskTool {
                             name: call.name.clone(),
                             target,
                             ok: None,
@@ -1576,7 +1700,7 @@ pub fn start_turn(
                         .await
                         .unwrap_or_else(|e| Err(format!("memory note task failed: {e}")))
                         .map(|()| "memory note recorded".to_string())
-                    } else if call.name == "ask_user" {
+                    } else if interactive && call.name == "ask_user" {
                         ask_user(&call.arguments, &channel_for_approval, &approval_ctx, &emit)
                             .await
                     } else if generate_image_on && call.name == "generate_image" {
@@ -1640,7 +1764,7 @@ pub fn start_turn(
                             change = done;
                             text
                         })
-                    } else if tools_enabled && mcp::is_tool(&call.name) {
+                    } else if tools_enabled && interactive && mcp::is_tool(&call.name) {
                         mcp_call(
                             &call.name,
                             &call.arguments,
@@ -1690,6 +1814,9 @@ pub fn start_turn(
                         Err(e) => (false, short_detail(e)),
                     };
                     round_details.push(detail.clone());
+                    round_prints.push(result_print(match &result {
+                        Ok(text) | Err(text) => text,
+                    }));
                     // A success clears the failing tail: the nudge at the turn
                     // end only fires when the model stops on an unresolved
                     // failure, not on one it already fixed. A call rejected
@@ -1701,11 +1828,18 @@ pub fn start_turn(
                         .as_ref()
                         .err()
                         .is_some_and(|e| e.starts_with("malformed tool call"));
+                    // A denied card or a refused command is a decision, not
+                    // a failure to fix: it does not feed the retry nudge, or
+                    // the model is pushed past the user's "no" and repeats
+                    // its closing answer up to three times.
+                    ended_on_refusal = result.as_ref().err().is_some_and(|e| is_refusal(e));
                     if ok {
                         round_any_ok = true;
                         tool_failures = 0;
                     } else {
-                        tool_failures += 1;
+                        if !ended_on_refusal {
+                            tool_failures += 1;
+                        }
                         if !malformed {
                             round_all_malformed = false;
                         }
@@ -1790,7 +1924,7 @@ pub fn start_turn(
                     // counts finished/stopped commands or plain identical
                     // results of other tools.
                     let polling_alive = round_details.iter().any(|d| d.contains("still running"));
-                    if tool_failures == 0 && !polling_alive && round_details == last_details {
+                    if tool_failures == 0 && !polling_alive && round_prints == last_prints {
                         no_progress_streak += 1;
                     } else {
                         no_progress_streak = 0;
@@ -1800,7 +1934,7 @@ pub fn start_turn(
                     no_progress_streak = 0;
                 }
                 last_sig = sig;
-                last_details = round_details;
+                last_prints = round_prints;
             }
             agents.update(&app_for_task, &channel_for_approval, |t| {
                 // Guarded: a Stop that landed just before this point must not
@@ -1851,20 +1985,17 @@ pub fn start_turn(
         // left parked (task aborted while the card was open) goes with it —
         // dropping the sender reads as "denied" on the loop side, but the map
         // entry itself must not survive the turn.
-        if let Ok(mut map) = cancels_for_task.lock() {
-            map.remove(&channel_for_map);
-        }
+        cancels_for_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&channel_for_map);
         if let Ok(mut map) = approvals_for_exit.lock() {
             let prefix = format!("{channel_for_map}:");
             map.retain(|id, _| !id.starts_with(&prefix));
         }
     });
 
-    // Register BEFORE returning: a Stop click between spawn and insert would
-    // otherwise find nothing to abort.
-    if let Ok(mut map) = cancels.lock() {
-        map.insert(channel, handle);
-    }
+    cancel_map.insert(channel, handle);
     Ok(())
 }
 
@@ -1896,8 +2027,13 @@ pub fn cancel_turn(
             if matches!(t.status, TaskStatus::Running | TaskStatus::WaitingApproval) {
                 t.status = TaskStatus::Stopped;
                 t.detail = "stopped by the user".to_string();
+                // The aborted future never writes its tool's outcome: a
+                // stopped task must not show a step as still running.
+                t.close_open_tools();
             }
         });
+        // Neither exit path of the turn runs after an abort.
+        midturn_clear(channel);
     }
     // Parked approvals for this channel die with the turn.
     if let Ok(mut map) = state.approvals.lock() {
@@ -1907,9 +2043,9 @@ pub fn cancel_turn(
     Ok(had_handle)
 }
 
-/// Parks the turn on a user approval card and waits for the decision. Returns
-/// `Err` when the user denies, the card times out, or the turn is cancelled
-/// (the dropped sender reads as "denied"). "Always" is recorded per class of
+/// Parks the turn on a user approval card and waits for the decision, without
+/// a time limit. Returns `Err` when the user denies or the card is dropped
+/// unanswered (the dropped sender reads as "denied"). "Always" is recorded per class of
 /// grant: the folder for writes and project work, else the exact argv.
 // The approval flow needs the card context, the allow-lists and the emit
 // closure side by side; splitting them would scatter one decision path.
@@ -2074,6 +2210,7 @@ async fn await_approval(
     // Without a limit: an absent user has not decided anything. Stop ends the
     // wait by dropping the sender.
     let mut reason = String::new();
+    ctx.slot.release();
     let decision = match rx.await {
         Ok((d, why)) => {
             if matches!(d, ApprovalDecision::Deny) {
@@ -2098,6 +2235,7 @@ async fn await_approval(
             t.status = TaskStatus::Running;
         }
     });
+    ctx.retake_slot().await;
     match decision {
         ApprovalDecision::Deny => {
             let noun = match class {
@@ -2436,8 +2574,9 @@ struct AskUserArgs {
 
 /// One ask_user call: the turn parks like an approval, the card offers the
 /// options plus a free-text line, and the answer goes back to the model as
-/// the tool result. A timeout or a cancelled turn yields "no answer" instead
-/// of an error, so the model can proceed on its own judgment.
+/// the tool result. There is no time limit; a card dropped unanswered yields
+/// "no answer" instead of an error, so the model can proceed on its own
+/// judgment.
 async fn ask_user(
     arguments: &str,
     channel: &str,
@@ -2471,8 +2610,7 @@ async fn ask_user(
     {
         Some(answer) => Ok(answer),
         None => Ok(
-            "the user did not answer in time; proceed with your best judgment and say so"
-                .to_string(),
+            "the question went unanswered; proceed with your best judgment and say so".to_string(),
         ),
     }
 }
@@ -2507,6 +2645,7 @@ async fn park_question(
         question: question.clone(),
         options,
     });
+    ctx.slot.release();
     let answer = match rx.await {
         Ok(text) => Some(text),
         Err(_) => {
@@ -2525,6 +2664,7 @@ async fn park_question(
             t.status = TaskStatus::Running;
         }
     });
+    ctx.retake_slot().await;
     Ok(answer)
 }
 
@@ -2709,9 +2849,9 @@ mod tests {
     }
 
     use super::{
-        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotGuard, anchored_estimate, attached_image,
+        IMAGE_TOKEN_ESTIMATE, SYSTEM_MARKER_RESERVE, SlotLease, anchored_estimate, attached_image,
         cap_system_section, claims_work, enforced_estimate, estimate_history_tokens,
-        image_extensions, take_slot,
+        image_extensions, is_refusal, result_print, take_slot,
     };
     use crate::providers::{Attachment, ChatMessage};
 
@@ -2744,11 +2884,67 @@ mod tests {
         assert!(take_slot(&inflight, "q", Some(1)));
         assert!(take_slot(&inflight, "free", None));
         assert!(take_slot(&inflight, "free", None));
-        drop(SlotGuard {
+        // Dropping a lease that holds the slot gives it back.
+        let lease = SlotLease {
             inflight: inflight.clone(),
             provider_id: "p".to_string(),
-        });
+            cap: Some(1),
+            held: std::sync::atomic::AtomicBool::new(true),
+        };
+        drop(lease);
         assert!(take_slot(&inflight, "p", Some(1)));
+    }
+
+    /// A turn parked on a card gives its slot to the next one and takes one
+    /// again afterwards; giving back twice must not free someone else's slot.
+    #[test]
+    fn a_parked_turn_lends_its_slot() {
+        let inflight = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let lease = |inflight: &std::sync::Arc<_>| SlotLease {
+            inflight: std::sync::Arc::clone(inflight),
+            provider_id: "p".to_string(),
+            cap: Some(1),
+            held: std::sync::atomic::AtomicBool::new(false),
+        };
+        let (a, b) = (lease(&inflight), lease(&inflight));
+        assert!(a.try_take());
+        // Holding one already: no second booking.
+        assert!(a.try_take());
+        assert!(!b.try_take());
+        a.release();
+        assert!(b.try_take());
+        a.release();
+        assert!(!a.try_take());
+        drop(b);
+        assert!(a.try_take());
+        assert_eq!(inflight.lock().unwrap().get("p"), Some(&1));
+    }
+
+    #[test]
+    fn a_denied_or_refused_call_is_not_a_failure_to_fix() {
+        assert!(is_refusal("the user denied this command"));
+        assert!(is_refusal(
+            "the user denied this write and says: not that file"
+        ));
+        assert!(is_refusal(
+            "Norn Studio blocked this command because it is not allowed"
+        ));
+        assert!(is_refusal(
+            "Norn Studio did not run this command: it hands code over inline"
+        ));
+        assert!(!is_refusal("command exited with code 1"));
+        assert!(!is_refusal("malformed tool call: invalid arguments"));
+    }
+
+    /// A result that changes behind the display cut is progress.
+    #[test]
+    fn a_result_is_compared_as_a_whole() {
+        let head = "x".repeat(400);
+        assert_eq!(result_print(&head), result_print(&head));
+        assert_ne!(
+            result_print(&format!("{head}a")),
+            result_print(&format!("{head}b"))
+        );
     }
 
     /// The picture to save: the newest one that still has its payload, or
@@ -2806,6 +3002,16 @@ mod tests {
         assert!(!claims_work(
             "Rust's borrow checker enforces one writer or many readers."
         ));
+        // The same words in a plain explanation report no work.
+        assert!(!claims_work("Die Datei wird beim Start erstellt."));
+        assert!(!claims_work(
+            "Der Wert wird geprüft, bevor der Dienst gestartet wird."
+        ));
+        assert!(!claims_work("The signature is verified on every request."));
+        assert!(!claims_work("Let me know if you need anything else."));
+        assert!(!claims_work("The wifi ran out of range."));
+        assert!(claims_work("Den Fehler habe ich gefunden."));
+        assert!(claims_work("I've verified the build."));
     }
 
     /// Phase 3b: attachments ride the wire, so they ride the estimate —
