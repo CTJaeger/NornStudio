@@ -144,6 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written without a card; overwriting a file still asks. Files that run
   or configure code (scripts, build and tool configs, dotfiles, `.git`,
   `.vscode`) ask as before, new or not.
+- A request to a computer of the own network may be allowed once — also
+  when the model wraps it in `cmd /c` or saves the answer in the
+  project's `.norn` folder; before, such a request asked every time.
 
 ### Fixed
 
