@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A generated picture can go into the project: `save_generated` copies what
+  `generate_image` or a ComfyUI workflow made to a path in the project, asking
+  like any write. Commands cannot reach the folder those files lie in.
+
+### Changed
+
+- A ComfyUI server is checked for its runnable workflows by itself: when the
+  Tools page first shows it and before the first turn that could use it.
+  "Check workflows" is for checking again.
+
+### Fixed
+
+- Switching a chat to "Auto" for commands or to auto-approve holds at once:
+  the turn that runs goes by it and its open card is answered, instead of
+  asking on until the next turn.
+- Picture previews in the chat keep their frame: the picture no longer hangs
+  out of its box over the line below.
+
 ## [0.40.0] - 2026-12-23
 
 ### Added

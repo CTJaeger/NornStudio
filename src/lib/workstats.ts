@@ -53,6 +53,7 @@ export function workKind(name: string): WorkKind {
 		case 'write_file':
 		case 'edit_file':
 		case 'save_attachment':
+		case 'save_generated':
 			return 'files';
 		case 'run_command':
 		case 'command_output':

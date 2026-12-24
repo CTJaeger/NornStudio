@@ -1,6 +1,7 @@
 <script lang="ts">
 /**
- * ComfyUI's official templates that run on one server: checked on demand
+ * ComfyUI's official templates that run on one server: checked when the
+ * server is first seen and on demand
  * (the server's template list against the model files it holds), each one
  * switched on or off for the model's `run_comfy_workflow` tool.
  */
@@ -29,6 +30,9 @@ onMount(async () => {
 	} catch {
 		catalog = null;
 	}
+	// A server seen for the first time is checked by itself: without the
+	// check the model has no workflow tool and nothing says why.
+	if (!catalog) void check();
 });
 
 async function check(): Promise<void> {

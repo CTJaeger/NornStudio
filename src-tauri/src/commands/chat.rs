@@ -308,6 +308,13 @@ pub fn chat_inject(channel: String, text: String) {
     runner::midturn_inject(&channel, text);
 }
 
+/// The user switched the approval modes of a conversation whose turn runs:
+/// the rest of the turn goes by them.
+#[tauri::command]
+pub fn chat_modes(channel: String, auto_approve: bool, command_auto: bool) {
+    runner::midturn_modes(&channel, auto_approve, command_auto);
+}
+
 /// Current slot usage + governor cap for one provider (status strip).
 #[tauri::command]
 pub fn chat_status(state: State<'_, ChatState>, config: ProviderConfig) -> ChatStatus {

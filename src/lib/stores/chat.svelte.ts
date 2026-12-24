@@ -16,6 +16,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
 	chatCancel,
 	chatInject,
+	chatModes,
 	chatQuestionAnswer,
 	chatStatus,
 	chatStream,
@@ -1461,6 +1462,7 @@ class ChatStore {
 		if (conv) {
 			conv.autoApprove = on;
 			void this.persistConversations();
+			this.modesSwitched(conv, on ? 'write' : null);
 		} else {
 			this.newChatPrefs = { ...this.newChatPrefs, autoApprove: on };
 			this.persistNewChatPrefs();
@@ -1475,9 +1477,23 @@ class ChatStore {
 		if (conv) {
 			conv.commandAuto = on;
 			void this.persistConversations();
+			this.modesSwitched(conv, on ? 'command' : null);
 		} else {
 			this.newChatPrefs = { ...this.newChatPrefs, commandAuto: on };
 			this.persistNewChatPrefs();
+		}
+	}
+
+	/** A running turn goes by the modes as they are now, not as it started:
+	 *  it is told, and a card of the kind that no longer asks is answered. */
+	private modesSwitched(conv: Conversation, cleared: 'write' | 'command' | null): void {
+		const stream = this.streams[conv.id];
+		if (!stream) return;
+		void chatModes(stream.channel, conv.autoApprove === true, conv.commandAuto === true).catch(
+			() => undefined
+		);
+		if (cleared && stream.approval?.class === cleared && this.activeStream === stream) {
+			this.resolveApproval('allow');
 		}
 	}
 

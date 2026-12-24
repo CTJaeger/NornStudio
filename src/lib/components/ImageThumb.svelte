@@ -52,6 +52,8 @@ $effect(() => {
 		align-items: center;
 		gap: 4px;
 		max-width: 224px;
+		/* Not the one height of row controls: the picture sets it. */
+		height: auto;
 		padding: 6px;
 		border: 1px solid var(--border);
 		border-radius: 8px;
