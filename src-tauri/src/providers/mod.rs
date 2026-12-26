@@ -396,6 +396,9 @@ pub enum ChatEvent {
         /// Writes: the file can run code or steer the project, so it asks
         /// even in auto mode — the card says so.
         sensitive: bool,
+        /// Commands: asks in every mode, so a switch to auto leaves the
+        /// card open.
+        held: bool,
     },
     /// The model called ask_user (decision question): the turn PAUSES until
     /// `chat_question_answer` delivers the chosen option or free text, which

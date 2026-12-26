@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A command that fetches from an address outside the own network (`curl`,
+  `wget`, `Invoke-WebRequest` and the like) asks in every command mode, each
+  time. Requests to computers of the own network are as before.
+- A program file a conversation made itself (`.exe`, `.bat`, `.cmd`, `.ps1`,
+  `.msi`, …: written by a file tool or brought by a command) asks before its
+  first start, in every command mode. Once let run, it is a program like any
+  other.
+
 ## [0.41.0] - 2026-12-24
 
 ### Added

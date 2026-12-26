@@ -349,6 +349,7 @@ export type ChatEvent =
 			/** Writes: the file can run code or steer the project, so it asks
 			    even in auto mode. */
 			sensitive: boolean;
+			held: boolean;
 	  }
 	/** The model called ask_user (decision question): the turn is parked
 	 *  until the user picks an option or types free text through
