@@ -28,6 +28,7 @@ import { advance } from '../smooth';
 import { ui } from '../stores/ui.svelte';
 import { agents } from '../stores/agents.svelte';
 import { draftBody, draftPath, draftSize } from '../draft';
+import type { PlanStep } from '../plan';
 import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
 import { baseName } from '../paths';
@@ -840,6 +841,7 @@ function elapsedLabel(since: number): string {
 function draftLabel(name: string | null, text: string): string {
 	if (name === null) return t('chat.draft.think');
 	if (name === 'run_command') return t('chat.draft.command');
+	if (name === 'update_plan') return t('chat.draft.plan');
 	if (name !== 'write_file' && name !== 'edit_file')
 		return t('chat.draft.tool').replace('{target}', () => name);
 	const path = draftPath(text);
@@ -1379,6 +1381,26 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
+<!-- The model's step list (update_plan). Every row has one fixed height
+     and the three marks one size, so a step changing state moves nothing. -->
+{#snippet planBox(list: PlanStep[])}
+	<div class="plan-box" role="list">
+		{#each list as step, si (si)}
+			<div class="plan-row" role="listitem" class:running={step.state === 'running'} title={step.text}>
+				{#if step.state === 'done'}
+					<svg class="plan-mark" viewBox="0 0 14 14" aria-hidden="true">
+						<circle cx="7" cy="7" r="7" fill="currentColor" />
+						<path d="M4 7.2 6.2 9.4 10 5" fill="none" stroke="var(--bg-main)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+					</svg>
+				{:else}
+					<span class="plan-mark {step.state}" aria-hidden="true"></span>
+				{/if}
+				<span class="plan-text">{step.text}</span>
+			</div>
+		{/each}
+	</div>
+{/snippet}
+
 {#snippet transcript(items: TranscriptItem[], key: string, live = false)}
 	{#each items as item, n (n)}
 		{#if item.kind === 'prose'}
@@ -1707,6 +1729,9 @@ function newChat(): void {
 								</p>
 							{/if}
 							{@render transcript(segsView.flat, `${chat.activeId}:${i}`)}
+							{#if msg.plan?.length}
+								{@render planBox(msg.plan)}
+							{/if}
 							{#if segsView.tail !== null || msg.failed || images.length || citations.length}
 								<div class="body">
 									{#if segsView.tail !== null}
@@ -1774,6 +1799,9 @@ function newChat(): void {
 							{/if}
 							{#if msg.tools?.length}
 								{@render steps(msg.tools, `${chat.activeId}:${i}:all`)}
+							{/if}
+							{#if msg.plan?.length}
+								{@render planBox(msg.plan)}
 							{/if}
 							{#if msg.role === 'assistant' || msg.compacted}
 								{@const html = renderMarkdown(msg.content)}
@@ -1854,6 +1882,9 @@ function newChat(): void {
 									`${stream.conversationId}:${stream.assistantIndex}`,
 									true
 								)}
+								{#if stream.plan?.length}
+									{@render planBox(stream.plan)}
+								{/if}
 								<!-- The live line lives in a slot that keeps its room
 								     between rounds: appearing and vanishing must not move
 								     the whole transcript (user report 2026-12-12). -->
@@ -2996,6 +3027,46 @@ function newChat(): void {
 	.steps-label,
 	.steps-failed {
 		flex: none;
+		white-space: nowrap;
+	}
+	/* The model's step list: fixed row height and mark size, so a step
+	   changing state moves nothing. */
+	.plan-box {
+		margin: 8px 0;
+		padding: 6px 12px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+	}
+	.plan-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: 24px;
+		font-size: 13px;
+		color: var(--fg-muted);
+	}
+	.plan-row.running {
+		color: var(--fg);
+	}
+	.plan-mark {
+		flex: none;
+		box-sizing: border-box;
+		width: 14px;
+		height: 14px;
+		border-radius: 50%;
+	}
+	.plan-mark.pending {
+		border: 1.5px dashed var(--fg-muted);
+	}
+	.plan-mark.running {
+		border: 2px solid var(--border);
+		border-top-color: var(--accent);
+		animation: spin 1s linear infinite;
+	}
+	.plan-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	/* Live status line: what the model is producing before it is visible. */

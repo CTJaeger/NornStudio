@@ -64,6 +64,7 @@ import {
 import { findSuggestion, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { regenerateFrom } from '../regenerate';
+import { settledPlan, type PlanStep } from '../plan';
 import { filesToRewind } from '../rewind-files';
 import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
 import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
@@ -173,6 +174,8 @@ export interface ChatMsg {
 	 *  the bubble, the trailing prose block becomes the bubble's final report.
 	 *  Absent on legacy messages and tool-less turns. */
 	segs?: MsgSeg[];
+	/** The step list the model kept for this turn (update_plan). */
+	plan?: PlanStep[];
 	/** A mid-turn user message: typed while a turn ran and injected into it.
 	 *  It rides in the history as a real user message but renders as a flat
 	 *  line inside the turn transcript, not as its own bubble. */
@@ -704,6 +707,8 @@ export interface ChatStream {
 	/** Ordered live-bubble segments (prose blocks and tool rows); the tools
 	 *  array holds the same tool objects, so results update both. */
 	segments: StreamSeg[];
+	/** The model's step list for this turn, once it sent one. */
+	plan?: PlanStep[];
 	/** What the model is producing right now but has not finished: a tool
 	 *  call's JSON arguments (`name` set) or reasoning text (`name` null). */
 	draft?: { key: string; name: string | null; text: string; startedAt: number };
@@ -1254,12 +1259,14 @@ class ChatStore {
 			const tools = stream.tools.map((tool) =>
 				tool.ok === undefined ? { ...tool, ok: false, detail: TURN_INTERRUPTED } : tool
 			);
+			const plan = settledPlan(stream.plan, false);
 			const partial: ChatMsg = {
 				...slot,
 				content: stream.text,
 				failed: TURN_INTERRUPTED,
 				...(tools.length ? { tools } : {}),
-				...(segs ? { segs } : {})
+				...(segs ? { segs } : {}),
+				...(plan ? { plan } : {})
 			};
 			return {
 				...c,
@@ -2529,6 +2536,9 @@ class ChatStore {
 							// auto-resumes instead of the task stalling over the limit.
 							this.pausedForCompact.add(conv.id);
 							break;
+						case 'plan':
+							state.plan = event.payload.steps;
+							break;
 						case 'injected': {
 							// A mid-turn message joined the running turn: its line
 							// shows inline in the transcript, and it rides the NEXT
@@ -2594,6 +2604,7 @@ class ChatStore {
 							const chars = state.historyChars;
 							const tools = state.tools;
 							const segments = state.segments;
+							const plan = settledPlan(state.plan, true);
 							// Fabrication-guard flag (2026-12-13): zero tool rounds while
 							// tools were available — the backend's round count and the
 							// observed tool activity must agree (see noToolsFlag).
@@ -2609,7 +2620,7 @@ class ChatStore {
 							// its tool traffic (see calibrationTokens).
 							const calib = calibrationTokens(state.est0, event.payload.usage?.input_tokens);
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools, workMs, calib);
+							void this.writeFinal(conv!, assistantIndex, text, event.payload.usage ?? null, undefined, chars, tools, segments, noTools, workMs, calib, plan);
 							if (tools.some((tool) => tool.change)) {
 								// Files landed in the workspace: the explorer tree must
 								// show them without a manual collapse/expand.
@@ -2626,9 +2637,10 @@ class ChatStore {
 							const chars = state.historyChars;
 							const tools = state.tools;
 							const segments = state.segments;
+							const plan = settledPlan(state.plan, false);
 							const workMs = Date.now() - state.startedAt;
 							this.closeStream(conv.id);
-							void this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools, segments, undefined, workMs);
+							void this.writeFinal(conv!, assistantIndex, text, null, event.payload.message, chars, tools, segments, undefined, workMs, undefined, plan);
 							this.flushQueueFor(conv.id);
 							break;
 						}
@@ -2768,6 +2780,7 @@ class ChatStore {
 		// second Stop click must not write over this result.
 		const { text, conversationId: streamConvId, assistantIndex, mode, segments } = state;
 		const workMs = Date.now() - state.startedAt;
+		const plan = settledPlan(state.plan, false);
 		const tools = state.tools.map((tool) =>
 			tool.ok === undefined ? { ...tool, ok: false, detail: 'cancelled' } : tool
 		);
@@ -2806,7 +2819,7 @@ class ChatStore {
 		// nothing left to finalize.
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
 		if (idx !== -1)
-			void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments, undefined, workMs);
+			void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments, undefined, workMs, undefined, plan);
 	}
 
 	/** Detaches one stream's event listener and marks it finished. The
@@ -2880,7 +2893,8 @@ class ChatStore {
 		segments?: StreamSeg[],
 		noTools?: boolean,
 		workMs?: number,
-		calibTokens?: number | null
+		calibTokens?: number | null,
+		plan?: PlanStep[]
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
 		const suggestion = failure ? null : findSuggestion(text);
@@ -2895,7 +2909,8 @@ class ChatStore {
 						...(tools?.length ? { tools } : {}),
 						...(noTools ? { noTools: true } : {}),
 						...(workMs !== undefined && workMs > 0 ? { workMs } : {}),
-						...(segs ? { segs } : {})
+						...(segs ? { segs } : {}),
+						...(plan ? { plan } : {})
 					}
 				: m
 		);
