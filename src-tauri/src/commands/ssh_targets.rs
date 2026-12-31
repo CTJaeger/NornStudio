@@ -163,7 +163,10 @@ pub fn note(names: &[String], keys: &[String]) -> Option<String> {
     if !names.is_empty() {
         text.push_str(&format!(
             " The user has set up these hosts in their ssh config: {}. Reach one with \
-             `ssh <name> <command>` — ssh picks the key itself.",
+             `ssh <name> <command>` — ssh picks the key itself. They are different machines, \
+             and most have nothing to do with the task: use a host only when the user or the \
+             project's own files name it, by this name or by its address. When the machine \
+             you need does not answer, say so and ask — never try the other hosts to find it.",
             names.join(", ")
         ));
     }
@@ -275,6 +278,13 @@ mod tests {
             "{text}"
         );
         assert!(note(&hosts, &[]).unwrap().contains("box1, build"));
+        // The list is no invitation to try one host after the other.
+        assert!(text.contains("never try the other hosts"), "{text}");
+        assert!(
+            !note(&[], &keys)
+                .unwrap()
+                .contains("never try the other hosts")
+        );
         assert!(note(&[], &keys).unwrap().contains("ssh -i"));
         assert!(note(&[], &[]).is_none());
     }
