@@ -12,9 +12,10 @@
 //! - Plaintext secrets never touch disk or logs in either mode. There is no
 //!   IPC command that returns a stored secret to the frontend: reads happen
 //!   inside Rust ([`read_secret`]) and are consumed there directly.
-//! - The `keyring` crate needs explicit backend features (Cargo.toml); an
-//!   unfeatured build stores secrets in process memory only.
-//!   [`keyring_backend_available`] therefore probes with a real round trip.
+//! - The `keyring` crate needs its `v1` feature (Cargo.toml) for the
+//!   platform stores; without a store that initialises, [`Entry::new`]
+//!   fails and [`keyring_backend_available`] still probes with a real
+//!   round trip before trusting the store.
 //! - Slow work (scrypt derivation, file IO) runs in `spawn_blocking` and the
 //!   state mutex is never held across it.
 
@@ -195,10 +196,11 @@ fn vault_save(path: &std::path::Path, password: &str, vault: &Vault) -> Result<(
 
 /// True when a *real* OS keyring backend answers (Keychain / Credential
 /// Manager / Secret Service). A store-and-return round trip, not just
-/// `Entry::new`: keyring 3 compiles an in-memory no-op backend when no
-/// feature is enabled, and there `Entry::new` succeeds while nothing is
-/// persisted — which once made the app believe secrets were safe (user
-/// report 2026-12-06). Only trust a backend that stores and returns a value.
+/// `Entry::new`: a backend that accepts writes without persisting them once
+/// made the app believe secrets were safe (user report 2026-12-06), and
+/// keyring 4 reports a store that failed to initialise only as
+/// `NoDefaultStore` at entry creation. Only trust a backend that stores and
+/// returns a value.
 fn keyring_backend_available() -> bool {
     static PROBED: Mutex<bool> = Mutex::new(false);
     probe_once(&PROBED, probe_keyring)

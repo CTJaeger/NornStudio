@@ -37,18 +37,14 @@ ego-tree = "0.11"
 futures-util = { version = "0.3", features = ["sink"] }
 # The web preview steers a local Edge/Chrome over its DevTools websocket.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
-# Features are mandatory, not optional cosmetics: keyring 3 compiles NO
-# backend without them, and the no-backend build stores secrets in process
-# memory only — writes "succeed" in-process and vanish on restart (user
-# report 2026-12-06: subscription token lost, "requires an API key" on the
-# next send). sync-secret-service talks to the same org.freedesktop.secrets
-# daemon as GNOME Keyring / secret-tool; crypto-rust keeps it openssl-free.
-keyring = { version = "3", features = [
-    "apple-native",
-    "windows-native",
-    "sync-secret-service",
-    "crypto-rust",
-] }
+# The v1 feature keeps the original Entry API and pulls in the three
+# platform stores: Keychain (apple-native), Credential Manager
+# (windows-native) and the org.freedesktop.secrets daemon (zbus). When no
+# store initialises, Entry::new fails with NoDefaultStore — the app probes
+# with a real round trip and falls back to the vault (user report
+# 2026-12-06: a keyring that "succeeds" in memory loses secrets on
+# restart).
+keyring = { version = "4", features = ["v1"] }
 age = { version = "0.13", features = ["armor"] }
 # "net": async DNS lookup for the web tool's outbound URL guard.
 tokio = { version = "1", features = ["rt", "net", "process", "sync", "time", "macros"] }
