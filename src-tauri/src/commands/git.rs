@@ -255,7 +255,7 @@ pub(crate) fn git_status_blocking(raw: &str) -> Result<GitStatus, String> {
             let mut behind = 0u32;
             if head.is_branch() {
                 let b = Branch::wrap(head);
-                branch_name = b.name().ok().flatten().map(|s| s.to_string());
+                branch_name = b.name().ok().map(|s| s.to_string());
                 if let Ok(upstream) = b.upstream() {
                     has_upstream = true;
                     if let (Some(local), Some(up_oid)) = (b.get().target(), upstream.get().target())

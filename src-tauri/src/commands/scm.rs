@@ -142,7 +142,9 @@ fn diff_one(
     let rel = rel_path(file)?;
 
     let mut opts = DiffOptions::new();
+    // git2 0.22: the pathspec setter fails instead of panicking on a bad input.
     opts.pathspec(rel.to_string_lossy().as_ref())
+        .map_err(|e| format!("diff pathspec failed: {e}"))?
         // The path is one literal file: as a glob, `[id]` in a folder name
         // would be a character class and match nothing.
         .disable_pathspec_match(true)
@@ -302,7 +304,10 @@ fn discard_blocking(raw: &str, files: &[String]) -> Result<(), String> {
     for f in files {
         let rel = rel_path(f)?;
         if index.get_path(&rel, 0).is_some() {
-            tracked.path(&rel);
+            // git2 0.22: path() fails instead of panicking on a NUL byte.
+            tracked
+                .path(&rel)
+                .map_err(|e| format!("discarding `{f}` failed: {e}"))?;
             any_tracked = true;
         } else {
             let target = workdir.join(&rel);
@@ -506,8 +511,9 @@ fn branches_blocking(raw: &str) -> Result<GitBranches, String> {
         let (b, _branch_type) = res.map_err(|e| format!("listing branches failed: {e}"))?;
         // Branch::name is the shorthand ("main"); the reference name would
         // carry the refs/heads/ prefix the switcher must not show.
-        // Branch::name yields Result<Option<&str>> (None when detached).
-        let Some(name) = b.name().ok().flatten() else {
+        // Branch::name yields Result<&str> in git2 0.22 (a non-UTF-8 name
+        // is an error, not None).
+        let Some(name) = b.name().ok() else {
             continue;
         };
         branches.push(GitBranchInfo {
@@ -713,7 +719,7 @@ fn push_target(raw: &str) -> Result<(String, String), String> {
 /// The repository's remote when it has exactly one.
 fn only_remote(repo: &Repository) -> Option<String> {
     let names = repo.remotes().ok()?;
-    let mut names = names.iter().filter_map(|n| n.ok().flatten());
+    let mut names = names.iter().filter_map(|n| n.ok());
     let first = names.next()?;
     names.next().is_none().then(|| first.to_string())
 }
@@ -749,13 +755,13 @@ fn pull_blocking(
     let mut fetch_opts = git2::FetchOptions::new();
     fetch_opts.remote_callbacks(cbs);
     // The configured fetch refspecs: exactly what the CLI would fetch.
-    // Each refspec arrives as Result<Option<&str>, Error>: a non-UTF-8 or
-    // unreadable refspec is skipped rather than failing the whole fetch.
+    // Each refspec arrives as Result<&str, Error>: a non-UTF-8 or unreadable
+    // refspec is skipped rather than failing the whole fetch.
     let refspecs: Vec<String> = remote
         .fetch_refspecs()
         .map_err(|e| format!("reading fetch refspecs failed: {e}"))?
         .iter()
-        .filter_map(|r| r.ok().flatten())
+        .filter_map(|r| r.ok())
         .map(str::to_string)
         .collect();
     remote
@@ -964,7 +970,10 @@ fn merge_abort_blocking(raw: &str) -> Result<(), String> {
     let mut any = false;
     for path in &touched {
         if head_tree.get_path(path).is_ok() {
-            checkout.path(path);
+            // git2 0.22: path() fails instead of panicking on a NUL byte.
+            checkout
+                .path(path)
+                .map_err(|e| fail("checking out the merged file", e))?;
             any = true;
         } else {
             // Only the other side has it: the merge brought it in.

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.2] - 2026-12-31
+
+### Security
+
+- `git2` 0.21 → 0.22 (with `libgit2-sys` 0.19.0): clears the unsound
+  advisory RUSTSEC-2026-0706 (potential undefined behavior in
+  `DiffBinaryFile::data()`, a method the app never calls). The 0.22 API
+  changes are covered: `Branch::name()` and the string-array iterators
+  now fail on a non-UTF-8 name instead of returning `None`, and the
+  checkout/diff path setters return errors instead of panicking — the
+  app skips or reports those, as before.
+
 ## [0.42.1] - 2026-12-31
 
 ### Security

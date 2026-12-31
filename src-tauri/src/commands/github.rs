@@ -1443,7 +1443,7 @@ fn remotes_blocking(raw: &str, base: &reqwest::Url) -> Result<Vec<GithubRemote>,
         .map_err(|e| format!("listing the remotes failed: {e}"))?;
     Ok(names
         .iter()
-        .filter_map(|n| n.ok().flatten())
+        .filter_map(|n| n.ok())
         .filter_map(|name| {
             let remote = repo.find_remote(name).ok()?;
             Some(GithubRemote {

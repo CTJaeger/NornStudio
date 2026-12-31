@@ -93,7 +93,7 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     if let Ok(branches) = repo.branches(Some(BranchType::Local)) {
         for entry in branches {
             let Ok((branch, _kind)) = entry else { continue };
-            let Ok(Some(name)) = branch.name() else {
+            let Ok(name) = branch.name() else {
                 continue;
             };
             if let Ok(commit) = branch.get().peel_to_commit() {
@@ -124,7 +124,7 @@ fn decorate_refs(repo: &Repository) -> HashMap<git2::Oid, Vec<String>> {
     }
     if let Ok(names) = repo.tag_names(None) {
         for item in &names {
-            let Ok(Some(name)) = item else { continue };
+            let Ok(name) = item else { continue };
             let Ok(reference) = repo.find_reference(&format!("refs/tags/{name}")) else {
                 continue;
             };
@@ -344,7 +344,7 @@ fn tag_list_blocking(raw: &str) -> Result<Vec<GitTagInfo>, String> {
     let mut tags = Vec::new();
     if let Ok(names) = repo.tag_names(None) {
         for item in &names {
-            let Ok(Some(name)) = item else { continue };
+            let Ok(name) = item else { continue };
             let Ok(reference) = repo.find_reference(&format!("refs/tags/{name}")) else {
                 continue;
             };

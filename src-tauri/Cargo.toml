@@ -1,6 +1,6 @@
 [package]
 name = "norn-studio"
-version = "0.42.1"
+version = "0.42.2"
 description = "Norn Studio - a standalone multi-provider AI development environment"
 authors = ["you"]
 edition = "2024"
@@ -65,7 +65,7 @@ open = "5.4.5"
 # https: git2 0.21 has no default features, so without it libgit2 has no
 # TLS and every https clone fails with "there is no TLS stream available".
 # Windows uses WinHTTP, macOS Secure Transport, Linux the vendored OpenSSL.
-git2 = { version = "0.21.0", features = ["https", "ssh", "vendored-openssl"] }
+git2 = { version = "0.22.0", features = ["https", "ssh", "vendored-openssl"] }
 # Phase 1g chat attachments: clipboard image capture (arboard), PNG encoding
 # for the clipboard's raw RGBA buffer (image, jpeg codec only — the capture is
 # downscaled and JPEG-encoded here so the webview never touches a full-res
