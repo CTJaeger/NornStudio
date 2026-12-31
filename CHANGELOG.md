@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-31
+
+### Security
+
+- `keyring` 3 → 4: the `v1` feature keeps the Entry API, and the tree drops
+  the secret-service 4 / zbus 4 chain (no fixed release for the open
+  advisories) for secret-service 5.2.0 on the fixed zbus 5.19.2. The scoped
+  audit ignores that covered those findings are removed with the chain.
+- `libc` 0.2.192 and `notify` 9.0.1.
+
+### Changed
+
+- Dependency bumps: `@sveltejs/kit` 3.7.0, `marked` 18.4.4,
+  `@sveltejs/vite-plugin-svelte` 7.4.0.
+
 ## [0.42.0] - 2026-12-31
 
 ### Added
