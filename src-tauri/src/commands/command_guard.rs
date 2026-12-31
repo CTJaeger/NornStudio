@@ -1015,6 +1015,14 @@ fn project_step(
             !leaves_computer && matches!(sub, "run" | "test" | "start" | "run-script")
         }
         "msbuild" | "make" | "cmake" | "ninja" | "gradle" | "mvn" | "tsc" => !leaves_computer,
+        // The syntax check of the project's own files: it runs none of
+        // them. No other module, each can do what it likes.
+        "python" | "python3" | "py"
+            if matches!(args, ["-m", "py_compile", files @ ..]
+                if !files.is_empty() && files.iter().all(|f| own_program(f, &["py"]))) =>
+        {
+            true
+        }
         "python" | "python3" | "py" | "node" | "php" | "ruby" | "perl" => {
             args.first().is_some_and(|script| own_program(script, &[]))
         }
@@ -2293,6 +2301,12 @@ mod tests {
             &["cargo", "test"],
             &["npm", "run", "build"],
             &["python", "t.py"],
+            &["python", "-m", "py_compile", "t.py"],
+            &[
+                "cmd",
+                "/c",
+                "python -m py_compile t.py t.py && echo SYNTAX-OK",
+            ],
             &["cmd", "/c", "dotnet", "build", "app/app.csproj", "2>&1"],
             &["cmd", "/c", "cd app && dotnet run"],
             &["rm", "-f", "app/a.cs"],
@@ -2323,6 +2337,17 @@ mod tests {
             &["dotnet", "build", "--output=../x"],
             &["npm", "run", "deploy"],
             &["python", "-c", "print(1)"],
+            &["python", "-m", "py_compile"],
+            &["python", "-m", "py_compile", "../x.py"],
+            &["python", "-m", "py_compile", "gone.py"],
+            &["python", "-m", "py_compile", "app/a.cs"],
+            &["python", "-m", "pip", "install", "x"],
+            &["python", "-m", "http.server"],
+            &[
+                "cmd",
+                "/c",
+                "python -m py_compile t.py && python -m pip install x",
+            ],
             &["rm", "-rf", "app"],
             &["rm", "../x"],
             &["rm", "..\\x"],

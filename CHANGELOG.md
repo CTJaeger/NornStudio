@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `python -m py_compile` on files of the project counts as work inside the
+  project, like running one of its scripts.
+
 ## [0.41.1] - 2026-12-26
 
 ### Changed
