@@ -648,6 +648,7 @@ export default {
 	'chat.draft.writeUnknown': 'Schreibt Datei',
 	'chat.draft.command': 'Bereitet Befehl vor',
 	'chat.draft.tool': 'Bereitet {target} vor',
+	'chat.draft.plan': 'Notiert die Schritte',
 	'chat.draft.show': 'Live mitlesen',
 	'chat.draft.hide': 'Mitlesen ausblenden',
 	'chat.toolLogShow': 'Alle Tool-Schritte dieses Laufs anzeigen',

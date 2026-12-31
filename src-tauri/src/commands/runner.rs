@@ -1236,6 +1236,10 @@ pub fn start_turn(
             // usage, so the newest real count is the base.
             let mut anchor: Option<(u64, u64)> = None;
             let mut rounds = 0u32;
+            // Whether a tool that does work was called. Keeping the step
+            // list is not work: a turn that only lists steps and then
+            // reports them done is held like one without any call.
+            let mut acted = false;
             let mut parse_retries = 0u32;
             // Failing tool results since the last success, and the retry
             // nudges already spent (MAX_END_NUDGES / MAX_ZERO_ROUND_NUDGES).
@@ -1462,6 +1466,7 @@ pub fn start_turn(
                     // park the turn on an option card instead of asking in
                     // plain text and hoping for a follow-up message.
                     specs.push(ask_user_spec());
+                    specs.push(crate::commands::plan::spec());
                 }
                 if generate_image_on {
                     specs.push(generate_image_spec());
@@ -1611,7 +1616,7 @@ pub fn start_turn(
                         });
                         rounds += 1;
                         continue;
-                    } else if rounds == 0
+                    } else if !acted
                         && tools_enabled
                         && zero_round_nudges < MAX_ZERO_ROUND_NUDGES
                         && claims_work(&answer.lock().map(|a| a.clone()).unwrap_or_default())
@@ -1759,19 +1764,27 @@ pub fn start_turn(
                 for call in &outcome.tool_calls {
                     log::debug!("tool call {} {}", call.name, call.arguments);
                     approval_ctx.journal.begin(&call.name, &call.arguments);
-                    emit(ChatEvent::ToolCall {
-                        name: call.name.clone(),
-                        arguments: call.arguments.clone(),
-                    });
-                    agents.update(&app_for_task, &channel_for_approval, |t| {
-                        let target = agents::tool_target(&call.arguments);
-                        t.detail = target.clone();
-                        t.push_tool(TaskTool {
+                    // The step list is shown as a list, not as a tool row: it
+                    // does no work, so it is no line of the turn's log either.
+                    let plan_call = tools_enabled
+                        && interactive
+                        && call.name == crate::commands::plan::TOOL_NAME;
+                    acted |= !plan_call;
+                    if !plan_call {
+                        emit(ChatEvent::ToolCall {
                             name: call.name.clone(),
-                            target,
-                            ok: None,
+                            arguments: call.arguments.clone(),
                         });
-                    });
+                        agents.update(&app_for_task, &channel_for_approval, |t| {
+                            let target = agents::tool_target(&call.arguments);
+                            t.detail = target.clone();
+                            t.push_tool(TaskTool {
+                                name: call.name.clone(),
+                                target,
+                                ok: None,
+                            });
+                        });
+                    }
                     // Each branch is gated on the SAME flag that decided the
                     // tool specs, so a hallucinated call can never reach a
                     // tool whose surface is off this turn: a model asking for
@@ -1782,7 +1795,13 @@ pub fn start_turn(
                     // and could write outside any opened folder.
                     let mut change = None;
                     let mut shot = None;
-                    let result = if report_finding && call.name == "report_finding" {
+                    let result = if plan_call {
+                        crate::commands::plan::parse(&call.arguments).map(|steps| {
+                            let ack = crate::commands::plan::ack(&steps);
+                            emit(ChatEvent::Plan { steps });
+                            ack
+                        })
+                    } else if report_finding && call.name == "report_finding" {
                         // Review workflows (Phase 3c): the wire schema IS the
                         // validation. A malformed call must NOT fail the whole
                         // turn (`?` here would): the error goes back to the
@@ -2006,23 +2025,25 @@ pub fn start_turn(
                     } else {
                         log::debug!("tool {} ok", call.name);
                     }
-                    agents.update(&app_for_task, &channel_for_approval, |t| {
-                        if let Some(tool) = t
-                            .tools
-                            .iter_mut()
-                            .rev()
-                            .find(|x| x.name == call.name && x.ok.is_none())
-                        {
-                            tool.ok = Some(ok);
-                        }
-                        t.detail = detail.clone();
-                    });
-                    emit(ChatEvent::ToolResult {
-                        name: call.name.clone(),
-                        ok,
-                        detail,
-                        change,
-                    });
+                    if !plan_call {
+                        agents.update(&app_for_task, &channel_for_approval, |t| {
+                            if let Some(tool) = t
+                                .tools
+                                .iter_mut()
+                                .rev()
+                                .find(|x| x.name == call.name && x.ok.is_none())
+                            {
+                                tool.ok = Some(ok);
+                            }
+                            t.detail = detail.clone();
+                        });
+                        emit(ChatEvent::ToolResult {
+                            name: call.name.clone(),
+                            ok,
+                            detail,
+                            change,
+                        });
+                    }
                     // Only the newest screenshot stays: each one costs the
                     // model's context as much as a page of text.
                     if shot.is_some() {
@@ -2114,7 +2135,7 @@ pub fn start_turn(
             midturn_clear(&channel_for_approval);
             emit(ChatEvent::Done {
                 usage,
-                tool_rounds: rounds,
+                tool_rounds: if acted { rounds } else { 0 },
                 tools_enabled,
                 held_without_tools: zero_round_nudges > 0,
             });

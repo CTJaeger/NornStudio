@@ -287,6 +287,26 @@ pub struct QuestionOption {
     pub description: Option<String>,
 }
 
+/// One step of the list a model keeps for a longer task (update_plan).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    #[serde(default)]
+    pub state: PlanState,
+}
+
+/// Where a step stands. The other words are what models send by habit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    #[default]
+    Pending,
+    #[serde(alias = "in_progress", alias = "active")]
+    Running,
+    #[serde(alias = "completed", alias = "finished")]
+    Done,
+}
+
 /// Streamed chat events, forwarded to the frontend over Tauri events.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -409,6 +429,10 @@ pub enum ChatEvent {
         title: Option<String>,
         question: String,
         options: Vec<QuestionOption>,
+    },
+    /// The model's step list for this turn, whole, each time it changes.
+    Plan {
+        steps: Vec<PlanStep>,
     },
     /// A mid-turn user message joined the running turn (typed while it ran):
     /// the loop drains the injection at a round boundary and the UI shows the

@@ -647,6 +647,7 @@ export default {
 	'chat.draft.writeUnknown': 'Writing file',
 	'chat.draft.command': 'Preparing command',
 	'chat.draft.tool': 'Preparing {target}',
+	'chat.draft.plan': 'Noting the steps',
 	'chat.draft.show': 'Read along live',
 	'chat.draft.hide': 'Hide live text',
 	'chat.toolLogShow': 'Show every tool step of this turn',
