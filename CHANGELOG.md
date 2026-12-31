@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project, like running one of its scripts.
 - Python started by a command writes its output as UTF-8, so umlauts and
   other signs in its messages arrive as they are.
+- The model is told to use a host of the ssh config only when the user or
+  the project names it, and to ask instead of trying the others.
 
 ## [0.41.1] - 2026-12-26
 
