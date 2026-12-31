@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-31
+
 ### Added
 
 - Step list in the chat: for a task of several steps the model can name the
@@ -21,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other signs in its messages arrive as they are.
 - The model is told to use a host of the ssh config only when the user or
   the project names it, and to ask instead of trying the others.
+
+### Security
+
+- Updated `zbus` (5.19.2, 6.11.1), `zvariant` (5.15.2) and `libgit2-sys`
+  (0.18.9) against recent advisories. The three findings that sit behind
+  `keyring` 3 are ignored in `src-tauri/.cargo/audit.toml` until the
+  keyring 3 → 4 upgrade lands.
 
 ## [0.41.1] - 2026-12-26
 
