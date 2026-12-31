@@ -123,6 +123,10 @@ const NONINTERACTIVE_ENV: &[(&str, &str)] = &[
         "GIT_SSH_COMMAND",
         "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
     ),
+    // Into a pipe Python on Windows writes the ANSI code page, which reads
+    // as garbled letters here: a model took them in a syntax error for the
+    // fault and rewrote every umlaut and dash of the file.
+    ("PYTHONIOENCODING", "utf-8"),
 ];
 
 /// The tool offered to the model when command tooling is on and a workspace
