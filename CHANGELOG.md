@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `python -m py_compile` on files of the project counts as work inside the
   project, like running one of its scripts.
+- Python started by a command writes its output as UTF-8, so umlauts and
+  other signs in its messages arrive as they are.
 
 ## [0.41.1] - 2026-12-26
 
