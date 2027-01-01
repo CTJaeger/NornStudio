@@ -290,6 +290,9 @@ struct Session {
     navigations: AtomicU64,
     /// The model made the last move, not the user.
     agent: AtomicBool,
+    /// Pages opened on purpose (address bar, model), not by a link inside
+    /// the shown one: the panel gives each of those a tab.
+    opens: AtomicU64,
     /// Model steps in flight. While one runs, every navigation counts as the
     /// model's, whatever the user does in the panel at the same moment.
     acting: AtomicU64,
@@ -347,6 +350,7 @@ struct State {
     title: String,
     loading: bool,
     phone: bool,
+    opens: u64,
 }
 
 impl Session {
@@ -362,6 +366,7 @@ impl Session {
             title: inner.title.clone(),
             loading: inner.loading,
             phone: inner.phone,
+            opens: self.opens.load(Ordering::Relaxed),
         }
     }
 
@@ -1109,6 +1114,7 @@ async fn connect(
         loaded: Notify::new(),
         navigations: AtomicU64::new(0),
         agent: AtomicBool::new(false),
+        opens: AtomicU64::new(0),
         acting: AtomicU64::new(0),
         phone_agent: AtomicBool::new(false),
         process: Mutex::new(Some(process)),
@@ -1219,6 +1225,7 @@ fn close_now() {
                 title: String::new(),
                 loading: false,
                 phone: false,
+                opens: 0,
             }),
         );
     }
@@ -1601,6 +1608,7 @@ async fn execute_inner(
                 session.inner().phone = phone;
                 session.apply_viewport().await?;
             }
+            session.opens.fetch_add(1, Ordering::Relaxed);
             session.go(&url).await?;
             let text = session.describe().await?;
             let shot = if vision {
@@ -1773,6 +1781,7 @@ pub async fn preview_open(app: AppHandle, url: String, root: Option<String>) -> 
         return Ok(());
     }
     let target = address(&url, root.as_deref(), false)?;
+    session.opens.fetch_add(1, Ordering::Relaxed);
     let result = session
         .conn
         .call("Page.navigate", json!({ "url": target.as_str() }))

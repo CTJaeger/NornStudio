@@ -6,12 +6,19 @@ import { composer } from '../stores/composer.svelte';
 import { faults } from '../stores/faults.svelte';
 import { preview, type PickedElement } from '../stores/preview.svelte';
 import { ui } from '../stores/ui.svelte';
+import { chat } from '../stores/chat.svelte';
+import { pageKey, pageLabel } from '../previewPages';
+
+// The tabs go with the chat.
+$effect(() => preview.showChat(chat.activeId));
 
 let address = $state('');
 let editing = $state(false);
 $effect(() => {
 	// Without a page the address offers the one this project showed last.
-	const url = preview.state.open ? preview.state.url : preview.lastUrl;
+	const url = preview.state.open
+		? preview.state.url
+		: (preview.pages[preview.current]?.url ?? preview.lastUrl);
 	if (!editing) address = url === 'about:blank' ? '' : url;
 });
 
@@ -285,6 +292,26 @@ function onPaste(e: ClipboardEvent): void {
 			onclick={() => (problemsOpen = !problemsOpen)}>!</button
 		>
 	</div>
+	<!-- Always there, so a second page moves nothing. -->
+	<div class="pages" role="tablist">
+		{#each preview.pages as page, i (pageKey(page.url))}
+			<div class="page" class:on={i === preview.current}>
+				<button
+					class="page-name"
+					role="tab"
+					aria-selected={i === preview.current}
+					title={page.url}
+					onclick={() => preview.showPage(i)}>{pageLabel(page)}</button
+				>
+				<button
+					class="page-close"
+					title={t('preview.closePage')}
+					aria-label={t('preview.closePage')}
+					onclick={() => preview.closeTab(i)}>×</button
+				>
+			</div>
+		{/each}
+	</div>
 	<div class="view" bind:this={view}>
 		{#if preview.frame && shown}
 			<!-- A remote screen: it takes the mouse and every key. -->
@@ -408,6 +435,64 @@ function onPaste(e: ClipboardEvent): void {
 	.mode.on {
 		color: var(--fg);
 		border-color: var(--accent);
+	}
+	.pages {
+		display: flex;
+		flex: none;
+		height: 30px;
+		overflow: hidden;
+		border-bottom: 1px solid var(--border);
+	}
+	.page {
+		display: flex;
+		align-items: center;
+		flex: 0 1 170px;
+		min-width: 60px;
+		border-right: 1px solid var(--border);
+		color: var(--fg-muted);
+	}
+	/* As the editor's tabs. */
+	.page.on {
+		background: var(--bg-main);
+		color: var(--fg);
+		box-shadow: inset 0 2px 0 var(--accent);
+	}
+	.page-name {
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		padding: 0 4px 0 10px;
+		overflow: hidden;
+		border: none;
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		font-size: 12px;
+		text-align: left;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.page-close {
+		flex: none;
+		height: 100%;
+		padding: 0 8px 0 4px;
+		border: none;
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		font-size: 12px;
+		line-height: 1;
+		opacity: 0.5;
+	}
+	.page-name:hover:not(:disabled),
+	.page-close:hover:not(:disabled) {
+		background: transparent;
+	}
+	.page-name:hover {
+		color: var(--fg);
+	}
+	.page-close:hover {
+		opacity: 1;
 	}
 	.address {
 		flex: 1;
