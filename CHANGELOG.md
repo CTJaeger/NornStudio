@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The preview keeps several pages as tabs: a page opened from the address
+  bar or by the model gets a tab of its own, a link followed inside a page
+  stays in its tab. Each chat has its own tabs; they stay over a restart.
+
 ## [0.47.0] - 2027-01-01
 
 ### Added

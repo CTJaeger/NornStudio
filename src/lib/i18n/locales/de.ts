@@ -120,6 +120,7 @@ export default {
 	'terminal.empty': 'Noch kein Befehl gelaufen',
 	'preview.title': 'Vorschau',
 	'preview.back': 'Zurück',
+	'preview.closePage': 'Seite schließen',
 	'preview.forward': 'Vor',
 	'preview.reload': 'Neu laden',
 	'preview.address': 'Adresse oder Datei des Projekts',
