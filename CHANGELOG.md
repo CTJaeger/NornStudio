@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2027-01-01
+
 ### Added
 
 - Backup (Settings → General): writes the chats with their checkpoints, the
@@ -21,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New version notice: Settings → About asks the release feed on a click and,
   unless switched off there, once a day at start. Nothing is downloaded or
   installed — a newer version shows with a link to its release page.
+
+### Changed
+
+- Dependency bumps: `quick-xml` 0.43.0, `tokio` 1.55.1, `dompurify` 3.5.2.
 
 ### Security
 
