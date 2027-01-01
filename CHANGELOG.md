@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes before the turn ends: a restart of the server or a short network
   drop no longer costs the turn its work.
 
+- A project without `AGENTS.md` and `NORN.md` gets its rules from
+  `CLAUDE.md`, where it has one.
+
 ## [0.46.0] - 2027-01-01
 
 ### Added
