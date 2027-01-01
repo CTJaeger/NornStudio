@@ -1146,6 +1146,7 @@ pub async fn audit_start(
                         ui_language: None,
                         answer_symbols: true,
                         ssh_targets: false,
+                        plan_mode: false,
                     },
                 ) {
                     close_stage(

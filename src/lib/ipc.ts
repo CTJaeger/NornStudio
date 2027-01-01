@@ -504,7 +504,9 @@ export function chatStream(
 	/** Answers may carry symbols (an emoji as each heading's icon). */
 	answerSymbols = true,
 	/** Tell the model the host names of the user's ssh config. */
-	sshTargets = true
+	sshTargets = true,
+	/** Plan mode: the turn only looks and asks, and answers with a plan. */
+	planMode = false
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -521,7 +523,8 @@ export function chatStream(
 		localTools,
 		uiLanguage,
 		answerSymbols,
-		sshTargets
+		sshTargets,
+		planMode
 	});
 }
 
