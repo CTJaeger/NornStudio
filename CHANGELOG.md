@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `null` for a field left out, and tool or field names carried over from
   other programs (`bash`, `file_path`, `old_string`, a command as one line).
 
+- Editing a file finds its place more often: characters that only look
+  alike (curly and straight quotes, dashes, non-breaking blanks) and blanks
+  at the ends of lines no longer hide it. A miss names the closest passage
+  with its line numbers, and a path that does not exist names the files it
+  probably means or the first folder that is missing.
+
 ## [0.45.0] - 2027-01-01
 
 ### Added
