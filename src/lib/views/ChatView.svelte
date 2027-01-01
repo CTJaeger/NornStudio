@@ -666,6 +666,22 @@ const rightsOn = $derived(
 	].filter((x): x is string => typeof x === 'string' && x !== '')
 );
 
+/** The user message being edited. Gone when the chat changes under it. */
+let editing = $state<{ index: number; text: string } | null>(null);
+$effect(() => {
+	void chat.activeId;
+	editing = null;
+});
+
+async function sendEdit(): Promise<void> {
+	if (!editing) return;
+	const { index, text } = editing;
+	const later = chat.turnsAfter(index);
+	if (later > 0 && !window.confirm(t('chat.editConfirm').replace('{n}', () => String(later)))) return;
+	editing = null;
+	await chat.editAndResend(index, text);
+}
+
 /** Citation chips (Phase 1d): click opens the URL in the default browser
  *  through the Rust guard (http/https only, no blocked ranges). The chip shows
  *  the host; the full URL is the tooltip. Opening is best-effort — a refusal
@@ -1806,8 +1822,34 @@ function newChat(): void {
 							{#if msg.role === 'assistant' || msg.compacted}
 								{@const html = renderMarkdown(msg.content)}
 								{@html html}
+							{:else if editing?.index === i}
+								<textarea
+									class="edit-text"
+									rows={Math.min(12, Math.max(2, editing.text.split('\n').length))}
+									bind:value={editing.text}
+									onkeydown={(e) => {
+										if (e.key === 'Escape') editing = null;
+									}}
+								></textarea>
+								<div class="edit-actions">
+									<button type="button" onclick={() => (editing = null)}>{t('chat.editCancel')}</button>
+									<button
+										type="button"
+										class="primary"
+										disabled={!editing.text.trim()}
+										onclick={() => void sendEdit()}>{t('chat.editSend')}</button
+									>
+								</div>
 							{:else}
 								<span class="plain">{msg.content}</span>
+								{#if msg.role === 'user' && chat.canEdit(i)}
+									<button
+										type="button"
+										class="edit-msg"
+										onclick={() => (editing = { index: i, text: msg.content })}
+										>{t('chat.edit')}</button
+									>
+								{/if}
 							{/if}
 							{#if images.length}
 								<div class="thumbs">
@@ -3370,6 +3412,50 @@ function newChat(): void {
 		border: 1px solid transparent;
 		border-radius: 6px;
 		cursor: pointer;
+	}
+	/* Beside the bubble, out of the flow: showing it moves nothing. */
+	.msg.user {
+		position: relative;
+	}
+	.edit-msg {
+		position: absolute;
+		right: 100%;
+		top: 8px;
+		margin-right: 6px;
+		padding: 2px 8px;
+		font-size: 12px;
+		white-space: nowrap;
+		color: var(--fg-muted);
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		cursor: pointer;
+		opacity: 0;
+	}
+	.msg.user:hover .edit-msg,
+	.edit-msg:focus-visible {
+		opacity: 1;
+	}
+	.edit-msg:hover {
+		color: var(--fg);
+		border-color: var(--border);
+	}
+	.edit-text {
+		display: block;
+		width: min(560px, 60vw);
+		resize: vertical;
+		font: inherit;
+		color: inherit;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 6px 8px;
+	}
+	.edit-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+		margin-top: 8px;
 	}
 	.regenerate button:hover {
 		color: var(--fg);
