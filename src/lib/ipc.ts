@@ -48,6 +48,8 @@ export interface UpdateInfo {
 /** Asks the project's release feed once; nothing is downloaded. */
 export function updateCheck(): Promise<UpdateInfo> {
 	return invoke<UpdateInfo>('update_check');
+}
+
 /** Whether this build can hold commands to reading (confined mode). */
 export function commandConfineAvailable(): Promise<boolean> {
 	return invoke<boolean>('command_confine_available');
