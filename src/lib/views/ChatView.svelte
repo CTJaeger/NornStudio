@@ -1494,6 +1494,18 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
+<!-- The answers a question of the model has, when it named more than one:
+     a click sends it. One answer alone stays the draft in the input. -->
+{#snippet replies(msg: ChatMsg, index: number)}
+	{#if msg.suggestions && index === (chat.active?.messages.length ?? 0) - 1 && !chat.busy}
+		<div class="replies">
+			{#each msg.suggestions as reply (reply)}
+				<button type="button" onclick={() => void chat.send(reply)}>{reply}</button>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet failure(msg: ChatMsg, index: number)}
 	{#if msg.failed}
 		<p
@@ -1822,6 +1834,7 @@ function newChat(): void {
 									{/if}
 									{@render failure(msg, i)}
 									{@render planRun(msg, i)}
+									{@render replies(msg, i)}
 								</div>
 							{/if}
 							{@render changesLine(msg)}
@@ -1921,6 +1934,7 @@ function newChat(): void {
 							{/if}
 							{@render failure(msg, i)}
 							{@render planRun(msg, i)}
+							{@render replies(msg, i)}
 						</div>
 						{/if}
 					</div>
@@ -3800,6 +3814,24 @@ function newChat(): void {
 		font-size: 12px;
 		color: var(--fg-muted);
 		padding: 6px 8px;
+	}
+	.replies {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 10px;
+	}
+	.replies button {
+		height: 28px;
+		padding: 0 12px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: transparent;
+		color: var(--fg);
+		font-size: 13px;
+	}
+	.replies button:hover {
+		background: var(--bg-hover);
 	}
 	.accept {
 		position: absolute;

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A question of the model with two or three answers shows them as buttons
+  under it; a click sends the answer. A choice named only by its letter
+  carries the name the answer gave it. One answer alone stays the draft in
+  the input, as before.
+
 ## [0.44.0] - 2027-01-01
 
 ### Added
