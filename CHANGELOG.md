@@ -7,6 +7,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2027-01-01
+
+### Added
+
+- The app updates itself. Settings → About offers a newer release with an
+  Install button: it asks before starting, shows the download progress and
+  can be cancelled. The download is checked against a signature made for
+  that exact version and file, so only the release the project published
+  can ever be installed. In place is possible for the AppImage and the
+  Windows installers; every other package (deb, rpm, pacman, macOS) gets
+  the notice and a link to the release page. Install waits while an answer
+  is running or an editor tab has unsaved changes. Releases up to 0.49.0
+  still install by hand — the in-app path starts with the next one.
+
+## [0.48.0] - 2027-01-01
+
+### Added
+
+- The preview keeps several pages as tabs: a page opened from the address
+  bar or by the model gets a tab of its own, a link followed inside a page
+  stays in its tab. Each chat has its own tabs; they stay over a restart.
+
+### Changed
+
+- The status bar says less: one activity at a time (the others on hover),
+  the count of running turns only from two on, no version number (it is
+  under Settings → About). A failure reads in plain words where the cause
+  is known, with the message on hover, and leaves after 20 seconds.
+
+- The row of a generated picture names the model that drew it.
+
+### Fixed
+
+- `generate_image` without a named model no longer starts with a
+  checkpoint that draws nothing (segmentation, sound): it takes the model
+  that drew last on that server, and passes over one that failed and never
+  drew.
+
+## [0.47.0] - 2027-01-01
+
+### Added
+
+- A file of the project that an answer names in code style is a link: a
+  click opens a page in the preview, a picture in the viewer and anything
+  else in the editor. A picture an answer names inside the project, or
+  that its turn wrote, shows under the answer; a page shows as a small
+  picture of itself (its own HTML in a frame that runs and loads nothing).
+
+### Changed
+
+- A model server that cannot be reached is tried again for about two
+  minutes before the turn ends: a restart of the server or a short network
+  drop no longer costs the turn its work.
+
+- A project without `AGENTS.md` and `NORN.md` gets its rules from
+  `CLAUDE.md`, where it has one.
+
+## [0.46.0] - 2027-01-01
+
+### Added
+
+- A question of the model with two or three answers shows them as buttons
+  under it; a click sends the answer. A choice named only by its letter
+  carries the name the answer gave it. One answer alone stays the draft in
+  the input, as before.
+
+### Changed
+
+- A tool call with a slip in its shape is put right instead of sent back:
+  arguments packed into a string, a number or a switch written as text,
+  `null` for a field left out, and tool or field names carried over from
+  other programs (`bash`, `file_path`, `old_string`, a command as one line).
+
+- Editing a file finds its place more often: characters that only look
+  alike (curly and straight quotes, dashes, non-breaking blanks) and blanks
+  at the ends of lines no longer hide it. A miss names the closest passage
+  with its line numbers, and a path that does not exist names the files it
+  probably means or the first folder that is missing.
+
+## [0.45.0] - 2027-01-01
+
+### Added
+
+- "Send now" on a message that waits behind a running answer: stops the
+  answer and sends the message at once, without a "cancelled" line in the
+  chat. The model is told where the stopped answer stood (its step list and
+  what it had run), so it goes on from there instead of starting over. The
+  hint of a waiting message now says what happens to it: it is handed over
+  at the next step.
+
+- Confined command mode (Windows, per chat, beside manual and auto):
+  commands run without a card — only the hard safety floor stops one — and
+  the operating system keeps every command from creating or changing a file
+  outside the project. Whether
+  commands may write inside the project folder is a switch of its own under
+  the mode: it marks the folder, asks first and can be taken back. Without
+  it commands only read, and files change through the file tools.
+
+## [0.44.0] - 2027-01-01
+
+### Added
+
+- A chat can be saved as a Markdown file ("⋯" menu of the chat): the
+  messages in order, each tool call as one line.
+
+- An earlier message of yours can be edited and sent again ("Edit" beside
+  it): the chat continues from there, what came after it is dropped.
+
+- Command palette (Ctrl+K or Ctrl+Shift+P): finds a view, a chat or a recent
+  project by name and opens it. Ctrl+N starts a new chat, Ctrl+, opens the
+  settings.
+
+## [0.43.0] - 2027-01-01
+
+### Added
+
+- Backup (Settings → General): writes the chats with their checkpoints, the
+  memory notes, the global rules, the skill sources and the settings into
+  one file. Adding from a backup only adds what is missing; keys and what
+  was allowed (folders, commands, machines) are never part of one.
+
+- Plan mode (per chat, in the rights menu): the model only reads, searches
+  and asks, and answers with a plan. "Carry out the plan" leaves the mode
+  and starts the work.
+
+- New version notice: Settings → About asks the release feed on a click and,
+  unless switched off there, once a day at start. Nothing is downloaded or
+  installed — a newer version shows with a link to its release page.
+
+### Changed
+
+- Dependency bumps: `quick-xml` 0.43.0, `tokio` 1.55.1, `dompurify` 3.5.2.
+
+### Security
+
+- `zbus` 5.19.2 → 5.19.3 and 6.11.1 → 6.12.0 (lock file only): clears the
+  advisory RUSTSEC-2026-0752 that `cargo audit` reports.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

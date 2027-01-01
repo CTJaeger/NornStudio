@@ -1,6 +1,6 @@
 [package]
 name = "norn-studio"
-version = "0.42.2"
+version = "0.49.0"
 description = "Norn Studio - a standalone multi-provider AI development environment"
 authors = ["you"]
 edition = "2024"
@@ -85,7 +85,8 @@ trash = "5"
 # the versions calamine already uses.
 calamine = "0.40"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
+tauri-plugin-updater = "2.14.1"
 
 # Two windows would share one chat store and overwrite each other. Windows only:
 # macOS starts an app once anyway, and the Linux side needs a session bus.

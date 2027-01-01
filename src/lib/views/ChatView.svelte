@@ -31,7 +31,10 @@ import { draftBody, draftPath, draftSize } from '../draft';
 import type { PlanStep } from '../plan';
 import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
-import { baseName } from '../paths';
+import { baseName, pathKey } from '../paths';
+import { fileRefKind, projectImages, projectPages, resolveFileRef } from '../fileRefs';
+import PageThumb from '../components/PageThumb.svelte';
+import { preview } from '../stores/preview.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import { externalHref } from '../links';
 import { restoreDraft, switchDraft, type ComposerDraft } from '../composer-drafts';
@@ -44,7 +47,12 @@ import {
 	memoryPath,
 	type Attachment,
 	type CheckpointInfo,
-	type RulesEnabled
+	type RulesEnabled,
+	fsCreateFile,
+	writeTextFile,
+	commandConfineAvailable,
+	commandConfineProject,
+	commandConfineProjectSet
 } from '../ipc';
 import { composer } from '../stores/composer.svelte';
 import { terminal } from '../stores/terminal.svelte';
@@ -57,7 +65,8 @@ import {
 	sniffMime,
 	visionSupported
 } from '../attachments';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { conversationMarkdown, exportFileName } from '../chatExport';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
@@ -84,10 +93,20 @@ function toolTarget(args: string): string {
 		// id so the line says WHAT was polled instead of rendering blank (the
 		// 180-line blank "Command" streak, user report 2026-12-16).
 		if (v.id !== undefined) return `#${String(v.id)}`;
+		// generate_image: the model asked for, until the result names the
+		// one that drew (imageModel).
+		if (typeof v.model === 'string') return v.model;
 		return '';
 	} catch {
 		return '';
 	}
+}
+
+/** The model that drew a picture, as the result of generate_image names
+ *  it — also where the call left the choice to the server. */
+function imageModel(tool: ToolActivity): string | null {
+	if (tool.name !== 'generate_image' || !tool.ok) return null;
+	return /\bmodel ([^()]+)\)\s*$/.exec(tool.detail ?? '')?.[1].trim() ?? null;
 }
 
 $effect(() => {
@@ -364,13 +383,63 @@ function onLinkClick(e: MouseEvent): void {
 	const url = externalHref(anchor.getAttribute('href'));
 	if (url) openCitation(url);
 }
+/** The pictures shown under a message: the ones it names by a full path,
+ *  and for an answer also the ones it names inside the project and the
+ *  ones its turn wrote — a generated picture shows whether or not the
+ *  answer spells out where it went. */
+function shownImages(msg: ChatMsg): { label: string; path: string }[] {
+	const images = extractLocalImages(msg.content);
+	if (msg.role !== 'assistant') return images;
+	const written = (msg.tools ?? [])
+		.map((tool) => tool.change)
+		.filter((change) => change && !change.undone && fileRefKind(change.full_path) === 'image')
+		.map((change) => change!.full_path);
+	const seen = new Set(images.map((img) => pathKey(img.path)));
+	for (const path of [...projectImages(msg.content, ui.workspacePath), ...written]) {
+		if (seen.has(pathKey(path))) continue;
+		seen.add(pathKey(path));
+		images.push({ label: baseName(path), path });
+	}
+	return images;
+}
+/** The pages shown as small pictures under an answer: the ones its turn
+ *  wrote and the ones it names inside the project. A handful at most. */
+const MAX_PAGE_THUMBS = 6;
+function shownPages(msg: ChatMsg): { label: string; path: string }[] {
+	if (msg.role !== 'assistant' || msg.failed) return [];
+	const written = (msg.tools ?? [])
+		.map((tool) => tool.change)
+		.filter((change) => change && !change.undone && fileRefKind(change.full_path) === 'page')
+		.map((change) => change!.full_path);
+	const seen = new Set<string>();
+	const pages: { label: string; path: string }[] = [];
+	for (const path of [...projectPages(msg.content, ui.workspacePath), ...written]) {
+		if (seen.has(pathKey(path))) continue;
+		seen.add(pathKey(path));
+		pages.push({ label: baseName(path), path });
+	}
+	return pages.slice(0, MAX_PAGE_THUMBS);
+}
+/** A file the answer names opens on a click: a page in the preview, a
+ *  picture in the viewer, anything else in the editor. */
+function onFileClick(e: MouseEvent): void {
+	const code = (e.target as Element | null)?.closest('code[data-file]');
+	const path = resolveFileRef(code?.getAttribute('data-file') ?? '', ui.workspacePath);
+	if (!path) return;
+	const kind = fileRefKind(path);
+	if (kind === 'page') void preview.openUrl(path);
+	else if (kind === 'image') void ui.openImage(path);
+	else void ui.openFile(path);
+}
 function copyButtons(node: HTMLElement): { destroy(): void } {
+	node.addEventListener('click', onFileClick);
 	node.addEventListener('click', onCopyClick);
 	node.addEventListener('click', onRunClick);
 	node.addEventListener('click', onLinkClick);
 	node.addEventListener('auxclick', onLinkClick);
 	return {
 		destroy: () => {
+			node.removeEventListener('click', onFileClick);
 			node.removeEventListener('click', onCopyClick);
 			node.removeEventListener('click', onRunClick);
 			node.removeEventListener('click', onLinkClick);
@@ -658,6 +727,7 @@ const contextTitle = $derived.by(() => {
 });
 const rightsOn = $derived(
 	[
+		chat.planModeOn && t('chat.planMode'),
 		settings.webTools && chat.webToolsOn && t('chat.webTools'),
 		chat.activeWorkspace && chat.writeAccess && t('chat.writeAccess'),
 		settings.commandTools && chat.execToolsOn && t('chat.commandTools'),
@@ -665,6 +735,84 @@ const rightsOn = $derived(
 		settings.commandTools && chat.autoApproveOn && t('chat.autoApprove')
 	].filter((x): x is string => typeof x === 'string' && x !== '')
 );
+
+/** The active chat as a Markdown file, where the save dialog says. */
+async function saveAsMarkdown(): Promise<void> {
+	const conv = chat.active;
+	if (!conv) return;
+	const title = conv.title || t('chat.newChat');
+	const path = await save({
+		defaultPath: exportFileName(title),
+		filters: [{ name: 'Markdown', extensions: ['md'] }]
+	});
+	if (typeof path !== 'string') return;
+	const text = conversationMarkdown(title, conv.messages, {
+		user: t('chat.export.user'),
+		assistant: t('chat.export.assistant'),
+		summary: t('chat.export.summary'),
+		attachments: t('chat.export.attachments')
+	});
+	try {
+		// A new file has to exist before it is written; one the dialog
+		// already asked about is there.
+		await fsCreateFile(path).catch(() => undefined);
+		await writeTextFile(path, text, null);
+		ui.setStatus(t('chat.export.saved'));
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
+}
+
+/** The user message being edited. Gone when the chat changes under it. */
+let editing = $state<{ index: number; text: string } | null>(null);
+$effect(() => {
+	void chat.activeId;
+	editing = null;
+});
+
+async function sendEdit(): Promise<void> {
+	if (!editing) return;
+	const { index, text } = editing;
+	const later = chat.turnsAfter(index);
+	if (later > 0 && !window.confirm(t('chat.editConfirm').replace('{n}', () => String(later)))) return;
+	editing = null;
+	await chat.editAndResend(index, text);
+}
+
+/** Whether this system can hold commands to reading. */
+let confineAvailable = $state(false);
+void commandConfineAvailable()
+	.then((on) => (confineAvailable = on))
+	.catch(() => undefined);
+
+/** Whether confined commands can write in the open project folder: a mark
+ *  on the folder itself, so it is asked, not remembered. */
+let confineProject = $state(false);
+let confineProjectBusy = $state(false);
+$effect(() => {
+	const root = ui.workspacePath;
+	const shown = confineAvailable && chat.commandConfinedOn;
+	confineProject = false;
+	if (!root || !shown) return;
+	void commandConfineProject(root)
+		.then((on) => {
+			if (ui.workspacePath === root) confineProject = on;
+		})
+		.catch(() => undefined);
+});
+async function setConfineProject(on: boolean): Promise<void> {
+	const root = ui.workspacePath;
+	if (!root || confineProjectBusy) return;
+	if (on && !window.confirm(t('chat.confineProjectConfirm').replace('{path}', () => root))) return;
+	confineProjectBusy = true;
+	try {
+		confineProject = await commandConfineProjectSet(root, on);
+	} catch (err) {
+		ui.setStatus(String(err));
+	} finally {
+		confineProjectBusy = false;
+	}
+}
 
 /** Citation chips (Phase 1d): click opens the URL in the default browser
  *  through the Rust guard (http/https only, no blocked ranges). The chip shows
@@ -1326,7 +1474,7 @@ function newChat(): void {
 
 {#snippet toolRow(tool: ToolActivity)}
 	<span class="tool-name" title={tool.name}>{stepName(tool.name)}</span>
-	<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+	<span class="tool-arg">{imageModel(tool) ?? toolTarget(tool.arguments)}</span>
 	{#if tool.unrun}
 		<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
 	{:else if tool.ok === true}
@@ -1439,8 +1587,28 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
+{#snippet planRun(msg: ChatMsg, index: number)}
+	{#if chat.planModeOn && msg.role === 'assistant' && !msg.failed && !chat.busy && index === (chat.active?.messages.length ?? 0) - 1}
+		<p class="failed muted">
+			<button class="resume" onclick={() => chat.runPlan()}>{t('chat.planRun')}</button>
+		</p>
+	{/if}
+{/snippet}
+
+<!-- The answers a question of the model has, when it named more than one:
+     a click sends it. One answer alone stays the draft in the input. -->
+{#snippet replies(msg: ChatMsg, index: number)}
+	{#if msg.suggestions && index === (chat.active?.messages.length ?? 0) - 1 && !chat.busy}
+		<div class="replies">
+			{#each msg.suggestions as reply (reply)}
+				<button type="button" onclick={() => void chat.send(reply)}>{reply}</button>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet failure(msg: ChatMsg, index: number)}
-	{#if msg.failed}
+	{#if msg.failed && !msg.sentOver}
 		<p
 			class="failed"
 			class:muted={['cancelled', 'interrupted', 'cut off', 'cut off in a tool call'].includes(msg.failed)}
@@ -1595,6 +1763,13 @@ function newChat(): void {
 								toggleCheckpoints();
 							}}>{t('chat.checkpoints')}</button
 						>
+						<button
+							class="menu-item"
+							onclick={() => {
+								showMoreMenu = false;
+								void saveAsMarkdown();
+							}}>{t('chat.saveMarkdown')}</button
+						>
 					{/if}
 					<button
 						class="menu-item"
@@ -1684,13 +1859,17 @@ function newChat(): void {
 					     message, not just model replies: pasting a path into your
 					     own message is how images enter a conversation. User text
 					     still renders plain. -->
-					{@const images = extractLocalImages(msg.content)}
+					{@const images = shownImages(msg)}
+					{@const pages = shownPages(msg)}
 					<!-- Citation chips (Phase 1d): http(s) URLs an answer names,
 					     rendered under it. Only settled messages cite — a streaming
 					     slot has no final text yet. -->
 					{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
 					{@const segsView = msg.role === 'assistant' ? splitTranscript(msg) : null}
-					{#if !streamingSlot && !msg.midTurn}
+					<!-- Stopped by "Send now" before it said or did anything:
+					     nothing to show. -->
+					{@const sentOverEmpty = msg.sentOver === true && !msg.content && !msg.tools?.length}
+					{#if !streamingSlot && !msg.midTurn && !sentOverEmpty}
 					<div
 						class="msg"
 						class:user={msg.role === 'user'}
@@ -1737,8 +1916,11 @@ function newChat(): void {
 									{#if segsView.tail !== null}
 										{@html renderMarkdown(segsView.tail)}
 									{/if}
-									{#if images.length}
+									{#if images.length || pages.length}
 										<div class="thumbs">
+											{#each pages as page (page.path)}
+												<PageThumb path={page.path} label={page.label} />
+											{/each}
 											{#each images as img}
 												<ImageThumb path={img.path} label={img.label} />
 											{/each}
@@ -1759,6 +1941,8 @@ function newChat(): void {
 										</div>
 									{/if}
 									{@render failure(msg, i)}
+									{@render planRun(msg, i)}
+									{@render replies(msg, i)}
 								</div>
 							{/if}
 							{@render changesLine(msg)}
@@ -1806,11 +1990,40 @@ function newChat(): void {
 							{#if msg.role === 'assistant' || msg.compacted}
 								{@const html = renderMarkdown(msg.content)}
 								{@html html}
+							{:else if editing?.index === i}
+								<textarea
+									class="edit-text"
+									rows={Math.min(12, Math.max(2, editing.text.split('\n').length))}
+									bind:value={editing.text}
+									onkeydown={(e) => {
+										if (e.key === 'Escape') editing = null;
+									}}
+								></textarea>
+								<div class="edit-actions">
+									<button type="button" onclick={() => (editing = null)}>{t('chat.editCancel')}</button>
+									<button
+										type="button"
+										class="primary"
+										disabled={!editing.text.trim()}
+										onclick={() => void sendEdit()}>{t('chat.editSend')}</button
+									>
+								</div>
 							{:else}
 								<span class="plain">{msg.content}</span>
+								{#if msg.role === 'user' && chat.canEdit(i)}
+									<button
+										type="button"
+										class="edit-msg"
+										onclick={() => (editing = { index: i, text: msg.content })}
+										>{t('chat.edit')}</button
+									>
+								{/if}
 							{/if}
-							{#if images.length}
+							{#if images.length || pages.length}
 								<div class="thumbs">
+									{#each pages as page (page.path)}
+										<PageThumb path={page.path} label={page.label} />
+									{/each}
 									{#each images as img}
 										<ImageThumb path={img.path} label={img.label} />
 									{/each}
@@ -1831,6 +2044,8 @@ function newChat(): void {
 								</div>
 							{/if}
 							{@render failure(msg, i)}
+							{@render planRun(msg, i)}
+							{@render replies(msg, i)}
 						</div>
 						{/if}
 					</div>
@@ -1931,6 +2146,16 @@ function newChat(): void {
 					<div class="seg-user queued-line">
 						<span class="plain">{q.text}</span>
 						<span class="queued-chip">{t('chat.queuedLabel')}</span>
+						<!-- Only over a real turn: a compaction is not cut short
+						     for a message. -->
+						{#if chat.activeStream?.mode === 'turn'}
+							<button
+								type="button"
+								class="queued-now"
+								title={t('chat.sendNowHint')}
+								onclick={() => void chat.sendNow(qi)}>{t('chat.sendNow')}</button
+							>
+						{/if}
 					</div>
 				{/each}
 			</div>
@@ -2247,6 +2472,7 @@ function newChat(): void {
 					<button
 						class="rules-chip"
 						class:warn={(settings.commandTools && chat.autoApproveOn) || rulesTrouble}
+						class:plan={chat.planModeOn}
 						title={rightsOn.join(' · ')}
 						onclick={() => (showRightsMenu = !showRightsMenu)}
 					>
@@ -2254,6 +2480,16 @@ function newChat(): void {
 					</button>
 					{#if showRightsMenu}
 						<div class="rules-menu" role="menu">
+						<!-- Plan mode: the turn looks and asks, and answers with a
+						     plan. Above the rest, because it narrows all of it. -->
+						<label class="rules-toggle">
+							<input
+								type="checkbox"
+								checked={chat.planModeOn}
+								onchange={(e) => chat.setPlanMode(e.currentTarget.checked)}
+							/>
+							{t('chat.planMode')}
+						</label>
 						<!-- Web tools (Phase 1d): per-conversation toggle, default on.
 						     Hidden when the global Settings opt-out is active — the
 						     conversation toggle can only narrow, never re-enable. -->
@@ -2324,15 +2560,36 @@ function newChat(): void {
 								<label for="command-mode">{t('chat.commandMode')}</label>
 								<select
 									id="command-mode"
-									value={chat.commandAutoOn ? 'auto' : 'manual'}
+									value={chat.commandAutoOn ? 'auto' : chat.commandConfinedOn ? 'confined' : 'manual'}
 									onchange={(e) =>
-										chat.setCommandAuto(e.currentTarget.value === 'auto')
+										chat.setCommandMode(e.currentTarget.value as 'manual' | 'auto' | 'confined')
 									}
 								>
 									<option value="manual">{t('chat.commandMode.manual')}</option>
 									<option value="auto">{t('chat.commandMode.auto')}</option>
+									<!-- Only where the operating system can hold a command
+									     to it. -->
+									{#if confineAvailable}
+										<option value="confined">{t('chat.commandMode.confined')}</option>
+									{/if}
 								</select>
 							</div>
+							<!-- A lasting mark on the project folder, so it is the
+							     user's click and a confirm, never a default. -->
+							{#if confineAvailable && chat.commandConfinedOn && ui.workspacePath}
+								<label class="rules-toggle">
+									<input
+										type="checkbox"
+										checked={confineProject}
+										disabled={confineProjectBusy}
+										onchange={(e) => {
+											const box = e.currentTarget;
+											void setConfineProject(box.checked).then(() => (box.checked = confineProject));
+										}}
+									/>
+									{t('chat.confineProject')}
+								</label>
+							{/if}
 							<!-- Approval mode: per-conversation opt-in that skips the
 							     write approval cards. Only meaningful with command
 							     tools on, so it hides with them. -->
@@ -2946,6 +3203,18 @@ function newChat(): void {
 		border-radius: 5px;
 		background: var(--bg-panel);
 	}
+	.body :global(code.file-ref),
+	.seg-prose :global(code.file-ref) {
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: var(--border);
+		text-underline-offset: 3px;
+	}
+	.body :global(code.file-ref:hover),
+	.seg-prose :global(code.file-ref:hover) {
+		color: var(--accent);
+		text-decoration-color: var(--accent);
+	}
 	.thumbs {
 		display: flex;
 		gap: 8px;
@@ -3217,6 +3486,20 @@ function newChat(): void {
 		color: var(--fg-muted);
 		white-space: nowrap;
 	}
+	.queued-now {
+		margin-left: 6px;
+		padding: 1px 8px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 10px;
+		color: var(--fg);
+		background: none;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.queued-now:hover {
+		border-color: var(--accent);
+	}
 	.tool-line {
 		display: flex;
 		gap: 12px;
@@ -3370,6 +3653,50 @@ function newChat(): void {
 		border: 1px solid transparent;
 		border-radius: 6px;
 		cursor: pointer;
+	}
+	/* Beside the bubble, out of the flow: showing it moves nothing. */
+	.msg.user {
+		position: relative;
+	}
+	.edit-msg {
+		position: absolute;
+		right: 100%;
+		top: 8px;
+		margin-right: 6px;
+		padding: 2px 8px;
+		font-size: 12px;
+		white-space: nowrap;
+		color: var(--fg-muted);
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		cursor: pointer;
+		opacity: 0;
+	}
+	.msg.user:hover .edit-msg,
+	.edit-msg:focus-visible {
+		opacity: 1;
+	}
+	.edit-msg:hover {
+		color: var(--fg);
+		border-color: var(--border);
+	}
+	.edit-text {
+		display: block;
+		width: min(560px, 60vw);
+		resize: vertical;
+		font: inherit;
+		color: inherit;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 6px 8px;
+	}
+	.edit-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+		margin-top: 8px;
 	}
 	.regenerate button:hover {
 		color: var(--fg);
@@ -3656,6 +3983,24 @@ function newChat(): void {
 		color: var(--fg-muted);
 		padding: 6px 8px;
 	}
+	.replies {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 10px;
+	}
+	.replies button {
+		height: 28px;
+		padding: 0 12px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: transparent;
+		color: var(--fg);
+		font-size: 13px;
+	}
+	.replies button:hover {
+		background: var(--bg-hover);
+	}
 	.accept {
 		position: absolute;
 		top: 14px;
@@ -3885,6 +4230,9 @@ function newChat(): void {
 	}
 	.rules-chip.warn {
 		color: var(--fg-warning, #b26a00);
+	}
+	.rules-chip.plan {
+		color: var(--accent);
 	}
 	.rules-menu {
 		position: absolute;

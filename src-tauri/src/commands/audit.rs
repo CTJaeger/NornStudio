@@ -1139,6 +1139,7 @@ pub async fn audit_start(
                         exec_scope: Some(conversation.clone().unwrap_or_else(|| channel.clone())),
                         auto_approve: false,
                         command_auto: false,
+                        command_confined: false,
                         kind: "review".into(),
                         label: format!("{} (audit)", def.name),
                         report_finding: true,
@@ -1146,6 +1147,7 @@ pub async fn audit_start(
                         ui_language: None,
                         answer_symbols: true,
                         ssh_targets: false,
+                        plan_mode: false,
                     },
                 ) {
                     close_stage(

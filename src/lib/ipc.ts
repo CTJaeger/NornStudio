@@ -37,6 +37,62 @@ export interface AppInfo {
 	version: string;
 }
 
+/** The newest release against this build. */
+export interface UpdateInfo {
+	current: string;
+	latest: string;
+	newer: boolean;
+	url: string;
+}
+
+/** Asks the project's release feed once; nothing is downloaded. */
+export function updateCheck(): Promise<UpdateInfo> {
+	return invoke<UpdateInfo>('update_check');
+}
+
+/** How this build can be updated (issue #117): in place, or notice only. */
+export type UpdateMode = 'installable' | 'notice_only';
+
+/** One progress report of the running download. */
+export interface UpdateProgress {
+	received: number;
+	/** 0 when unknown. */
+	total: number;
+}
+
+/** How this copy of the app can be updated. */
+export function updateMode(): Promise<UpdateMode> {
+	return invoke<UpdateMode>('update_mode');
+}
+
+/** Downloads, verifies and installs the newer release, then restarts.
+ *  Progress arrives on the `update://progress` named event; a failure is
+ *  one of the short codes the store turns into words. */
+export function updateInstall(): Promise<void> {
+	return invoke<void>('update_install');
+}
+
+/** Stops the running download. */
+export function updateCancel(): Promise<void> {
+	return invoke<void>('update_cancel');
+}
+
+/** Whether this build can hold commands to reading (confined mode). */
+export function commandConfineAvailable(): Promise<boolean> {
+	return invoke<boolean>('command_confine_available');
+}
+
+/** Whether confined commands can write in this project folder. */
+export function commandConfineProject(root: string): Promise<boolean> {
+	return invoke<boolean>('command_confine_project', { root });
+}
+
+/** Opens the project folder to confined commands, or closes it again: a
+ *  lasting mark on the folder. Answers what holds afterwards. */
+export function commandConfineProjectSet(root: string, on: boolean): Promise<boolean> {
+	return invoke<boolean>('command_confine_project_set', { root, on });
+}
+
 /** Lists one directory level; rejects invalid paths and >1000-entry dirs. */
 export function listDir(path: string): Promise<DirListing> {
 	return invoke<DirListing>('list_dir', { path });
@@ -504,7 +560,11 @@ export function chatStream(
 	/** Answers may carry symbols (an emoji as each heading's icon). */
 	answerSymbols = true,
 	/** Tell the model the host names of the user's ssh config. */
-	sshTargets = true
+	sshTargets = true,
+	/** Plan mode: the turn only looks and asks, and answers with a plan. */
+	planMode = false,
+	/** Commands of the turn run confined: they read, they write nothing. */
+	commandConfined = false
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -521,7 +581,9 @@ export function chatStream(
 		localTools,
 		uiLanguage,
 		answerSymbols,
-		sshTargets
+		sshTargets,
+		planMode,
+		commandConfined
 	});
 }
 
@@ -811,6 +873,26 @@ export function conversationsSave(
  *  that could not be used. */
 export function conversationsSetAside(): Promise<void> {
 	return invoke<void>('conversations_set_aside');
+}
+
+/** Writes a backup (chats, checkpoints, memory, rules, skill sources and
+ *  the given settings document) to the file the user picked. */
+export function backupWrite(
+	path: string,
+	settings: string
+): Promise<{ files: number; conversations: number }> {
+	return invoke('backup_write', { path, settings });
+}
+
+/** Reads a backup: files the config dir lacks are added there, the chats
+ *  (one JSON array) and the settings document come back to be added. */
+export function backupRead(path: string): Promise<{
+	settings: string | null;
+	conversations: string;
+	added: number;
+	kept: number;
+}> {
+	return invoke('backup_read', { path });
 }
 
 /** The code-editor path of a chat's memory doc: its project's, or its own

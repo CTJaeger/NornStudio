@@ -63,6 +63,9 @@ export interface ImageDoc {
 /** How long a transient 'ok' status message stays in the status bar before
  *  it auto-clears (a completed-action note, not something to keep around). */
 const OK_STATUS_MS = 6000;
+/** A failure stays longer, to be read — but not for good: one that sits
+ *  in the bar for an hour says nothing about now. The × closes it sooner. */
+const ERROR_STATUS_MS = 20000;
 
 /** Welcome-screen shortcut list: the most recently opened folders. */
 const RECENT_FOLDERS_KEY = 'norn.recentFolders';
@@ -138,7 +141,7 @@ class UiStore {
 	activeTabPath = $state<string | null>(null);
 	statusMessage = $state<string | null>(null);
 	/** Styling for statusMessage: 'error' (the default) renders in the error
-	 *  colour and stays until replaced; 'ok' is a transient success note that
+	 *  colour and stays for a while; 'ok' is a transient success note that
 	 *  renders in the success colour and auto-clears — a success must not
 	 *  render as an error, and must not linger in the status bar. */
 	statusKind = $state<'error' | 'ok'>('error');
@@ -205,12 +208,15 @@ class UiStore {
 		}
 		this.statusMessage = msg;
 		this.statusKind = kind;
-		if (msg !== null && kind === 'ok') {
-			this.statusTimer = setTimeout(() => {
-				this.statusMessage = null;
-				this.statusKind = 'error';
-				this.statusTimer = null;
-			}, OK_STATUS_MS);
+		if (msg !== null) {
+			this.statusTimer = setTimeout(
+				() => {
+					this.statusMessage = null;
+					this.statusKind = 'error';
+					this.statusTimer = null;
+				},
+				kind === 'ok' ? OK_STATUS_MS : ERROR_STATUS_MS
+			);
 		}
 	}
 

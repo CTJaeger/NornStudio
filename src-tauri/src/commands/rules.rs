@@ -43,6 +43,11 @@ pub const MAX_RULE_SOURCE_BYTES: u64 = 128 * 1024;
 /// only — a recursive scan would be a path-confinement risk and a perf trap).
 pub const PROJECT_RULE_NAMES: [&str; 2] = ["AGENTS.md", "NORN.md"];
 
+/// Read in their place where a project has neither: many projects carry
+/// their rules under this name only, and without it the model works there
+/// with none.
+pub const PROJECT_RULE_FALLBACK: &str = "CLAUDE.md";
+
 /// Per-scope enable flags as sent from the frontend. All scopes default to
 /// enabled: rules are on by default, the user opts out (roadmap 1e "Controls").
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -531,7 +536,13 @@ fn gather_rules(
         if enabled.project
             && let Some(root) = project_root
         {
-            for name in PROJECT_RULE_NAMES {
+            for name in PROJECT_RULE_NAMES
+                .into_iter()
+                .chain([PROJECT_RULE_FALLBACK])
+            {
+                if name == PROJECT_RULE_FALLBACK && project_path.is_some() {
+                    continue;
+                }
                 let candidate = root.join(name);
                 // Discovery is best-effort — one odd file must not fail the
                 // turn — but failures are recorded for the report, never
@@ -809,6 +820,27 @@ mod tests {
     }
 
     /// Ordering contract (roadmap 1e): global → project → provider, all sent,
+    /// `CLAUDE.md` stands in only where the project has no rule file of
+    /// its own.
+    #[test]
+    fn claude_md_is_read_only_without_the_project_files() {
+        let enabled = RulesEnabled::default();
+        let report = |dir: &Path| {
+            build_report(&enabled, None, None, "/x/global.md", Some(dir), None, None).text
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("CLAUDE.md"), "claude body").unwrap();
+        let alone = report(dir.path());
+        assert!(alone.contains("## Project rules (CLAUDE.md)"), "{alone}");
+        assert!(alone.contains("claude body"));
+        std::fs::write(dir.path().join("NORN.md"), "norn body").unwrap();
+        let both = report(dir.path());
+        assert!(
+            both.contains("norn body") && !both.contains("claude body"),
+            "{both}"
+        );
+    }
+
     /// later wins on conflict — which only works if later text comes later.
     #[test]
     fn sections_are_ordered_global_project_provider() {

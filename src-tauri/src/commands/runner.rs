@@ -15,6 +15,7 @@ use tauri::Emitter;
 use tokio::sync::oneshot;
 
 use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
+use crate::commands::confine;
 use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
@@ -696,6 +697,8 @@ struct ApprovalCtx {
     /// guard decide — safe reads and granted project work run, the rest ask;
     /// true (auto) runs everything the floor let through without a card.
     command_auto: bool,
+    /// Commands of this turn run confined: they read, they write nothing.
+    command_confined: bool,
     /// Registry + task so the parked card shows up in the follow view, and
     /// the app handle to push the snapshot with.
     app: tauri::AppHandle,
@@ -751,6 +754,9 @@ pub struct TurnRequest {
     /// safe reads and granted project work run, the rest ask; true (auto)
     /// runs every command the blocked floor let through without a card.
     pub command_auto: bool,
+    /// Confined commands: the cards are those of the manual mode, and the
+    /// operating system keeps every command from writing (confine module).
+    pub command_confined: bool,
     /// Task family for the follow view: "chat" or "review".
     pub kind: String,
     /// Human label: the model id for chat turns, the workflow name for reviews.
@@ -770,6 +776,10 @@ pub struct TurnRequest {
     pub answer_symbols: bool,
     /// Tell the model the host names of the user's ssh config.
     pub ssh_targets: bool,
+    /// Plan mode: the turn may look (read, search, web) and ask, nothing
+    /// else — no write, no command, no tool of an MCP server. It answers
+    /// with a plan the user starts by leaving the mode.
+    pub plan_mode: bool,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -797,6 +807,7 @@ pub fn start_turn(
         exec_scope,
         auto_approve,
         command_auto,
+        command_confined,
         kind,
         label,
         report_finding,
@@ -804,7 +815,11 @@ pub fn start_turn(
         ui_language,
         answer_symbols,
         ssh_targets,
+        plan_mode,
     } = req;
+    // Nothing of the command surface exists in plan mode: not the tools, not
+    // the notes that speak of them.
+    let exec_tools = if plan_mode { Some(false) } else { exec_tools };
     // Kept for the memory injection further down: both are moved into the
     // task registration below.
     let exec_scope_for_mem = exec_scope.clone();
@@ -1079,8 +1094,14 @@ pub fn start_turn(
                      after \"Soll ich den Server neu starten?\" write <norn-reply>Ja, \
                      neu starten</norn-reply>. Read the line as if the user had typed \
                      it: if \"I\" in it would mean you, or it reports what you did or \
-                     found, leave the line out. The app shows it as the user's draft, so \
-                     do not mention it. Leave it out when your message asks nothing, \
+                     found, leave the line out. When the question has two or three \
+                     distinct answers, write one such line for each, the likeliest \
+                     first — after \"Tabs or spaces?\" write <norn-reply>Tabs</norn-reply>\
+                     <norn-reply>Spaces</norn-reply>; never more than three, and never \
+                     two that say the same. Each must say what it chooses in words: \
+                     after a list of variants A, B and C write <norn-reply>A — \
+                     classic</norn-reply>, never a bare letter or number. The app shows them as the user's draft, so \
+                     do not mention them. Leave it out when your message asks nothing, \
                      and never write it before a tool call."
                         .to_string(),
                 );
@@ -1128,6 +1149,24 @@ pub fn start_turn(
                      note or an earlier claim is not evidence — the check runs again \
                      before the report."
                         .to_string(),
+                );
+            }
+            if plan_mode {
+                system_parts.push(PLAN_MODE_NOTE.to_string());
+            }
+            // Without this a model reads each refused write as a fault to
+            // work around.
+            if command_confined && exec_tools.unwrap_or(false) {
+                let open = workspace_root
+                    .as_deref()
+                    .is_some_and(|root| confine::project_writable(std::path::Path::new(root)));
+                system_parts.push(
+                    if open {
+                        CONFINED_PROJECT_NOTE
+                    } else {
+                        CONFINED_NOTE
+                    }
+                    .to_string(),
                 );
             }
             let system = if system_parts.is_empty() {
@@ -1220,6 +1259,7 @@ pub fn start_turn(
                 approval_ids: approval_ids.clone(),
                 auto_approve,
                 command_auto,
+                command_confined,
                 app: app_for_task.clone(),
                 agents: agents.clone(),
                 task_id: channel_for_approval.clone(),
@@ -1482,6 +1522,9 @@ pub fn start_turn(
                 if file_tools_on && (generate_image_on || comfy_workflows_on) {
                     specs.push(save_generated_spec());
                 }
+                if plan_mode {
+                    specs.retain(|spec| plan_mode_allows(&spec.name));
+                }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
                 emit(ChatEvent::ContextSize {
@@ -1500,7 +1543,7 @@ pub fn start_turn(
                     }
                     emit(event);
                 };
-                let outcome = match providers::stream_chat(
+                let mut outcome = match providers::stream_chat(
                     &config,
                     api_key.as_deref(),
                     &history,
@@ -1572,6 +1615,16 @@ pub fn start_turn(
                         tokens: anchored_estimate(round_estimate, anchor),
                         anchored: true,
                     });
+                }
+                // What a call's schema settles beyond doubt is put right
+                // before anything looks at the call: the history, the cards
+                // and the tools all see the call as it was meant.
+                if let Some(specs) = specs.as_deref() {
+                    for call in &mut outcome.tool_calls {
+                        if crate::commands::tool_repair::repair(call, specs) {
+                            log::debug!("tool call repaired: {} {}", call.name, call.arguments);
+                        }
+                    }
                 }
                 // Cut off at the output limit. A call that is whole still runs;
                 // a broken one goes back with the reason, because "invalid
@@ -1795,7 +1848,14 @@ pub fn start_turn(
                     // and could write outside any opened folder.
                     let mut change = None;
                     let mut shot = None;
-                    let result = if plan_call {
+                    let result = if plan_mode && !plan_mode_allows(&call.name) {
+                        // Not offered this turn; a call that comes anyway
+                        // must not reach the tool.
+                        Err(format!(
+                            "{} is not available in plan mode: describe the step in the plan instead",
+                            call.name
+                        ))
+                    } else if plan_call {
                         crate::commands::plan::parse(&call.arguments).map(|steps| {
                             let ack = crate::commands::plan::ack(&steps);
                             emit(ChatEvent::Plan { steps });
@@ -2263,6 +2323,14 @@ async fn await_approval(
                      reach the same result another way; tell the user what you wanted \
                      to do and why.{hint}"
                 ));
+            }
+            if ctx.command_confined {
+                // The operating system holds the command to the project (or
+                // to reading): what a card would ask about cannot happen.
+                // The floor above stays.
+                ctx.journal.decided("confined");
+                log::debug!("command ran without a card (confined): {target}");
+                return Ok(());
             }
             if !command_auto && let Some(how) = command_guard::inline_code(&argv) {
                 ctx.journal.decided("blocked");
@@ -3030,7 +3098,13 @@ async fn run_command_approved(
             file_backups::keep(&base, &file)?;
         }
     }
-    exec::run_shown(&argv, cwd, exec::wants_background(arguments)).await
+    exec::run_shown(
+        &argv,
+        cwd,
+        exec::wants_background(arguments),
+        ctx.command_confined,
+    )
+    .await
 }
 
 /// Whether `path` lies in `own`, however it is spelled: judged by the deepest
@@ -3200,6 +3274,76 @@ fn is_absent(path: &std::path::Path) -> bool {
 fn new_file_free(path: &std::path::Path, root: &std::path::Path, rel: &str) -> bool {
     is_absent(path) && write_access::can_grant(root, rel)
 }
+
+/// What a turn in plan mode is told.
+const PLAN_MODE_NOTE: &str = "Plan mode is on: this turn plans, it does not do. Look at what      you need with the tools you have (reading, searching, the web), ask when a decision is      the user's, then answer with the plan: numbered steps, for each the files it touches,      and how the result will be checked. You cannot change a file or run a command in this      mode, so do not say you did. The user starts the work by leaving plan mode.";
+
+/// The tools a turn in plan mode keeps: the ones that only look, the
+/// question to the user and the step list. Everything else — also every tool of an MCP server,
+/// whose effects nobody here knows — is neither offered nor run.
+fn plan_mode_allows(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_file"
+            | "list_dir"
+            | "search"
+            | "web_search"
+            | "web_fetch"
+            | "ask_user"
+            | "update_plan"
+    )
+}
+
+#[cfg(test)]
+mod plan_mode_tests {
+    use super::plan_mode_allows;
+
+    #[test]
+    fn plan_mode_keeps_the_tools_that_only_look() {
+        for tool in [
+            "read_file",
+            "list_dir",
+            "search",
+            "web_search",
+            "web_fetch",
+            "ask_user",
+            "update_plan",
+        ] {
+            assert!(plan_mode_allows(tool), "{tool}");
+        }
+        for tool in [
+            "write_file",
+            "edit_file",
+            "run_command",
+            "command_output",
+            "stop_command",
+            "preview_open",
+            "preview_act",
+            "memory_note",
+            "generate_image",
+            "save_attachment",
+            "mcp__server__anything",
+            "",
+        ] {
+            assert!(!plan_mode_allows(tool), "{tool}");
+        }
+    }
+}
+/// What a turn with confined commands is told.
+const CONFINED_NOTE: &str = "Commands run confined in this chat: a command can read files and \
+     reach the network, but the operating system refuses it every write — no new file, no \
+     change, no build output, no install, anywhere. \"Access denied\" from a command is \
+     this rule, not a fault to work around. Change files with the file tools. When a step \
+     needs a command that writes (a build, a test run that writes, an install), say so and \
+     ask the user to switch the command mode; do not try other ways.";
+
+/// The same, where the user opened the project folder to confined commands.
+const CONFINED_PROJECT_NOTE: &str = "Commands run confined in this chat: a command can read \
+     files and reach the network, and it can create and change files inside the project \
+     folder — builds, tests and installs into the project work. The operating system refuses \
+     it every write outside the project folder. \"Access denied\" from a command is this \
+     rule, not a fault to work around: keep what a command writes inside the project, or say \
+     what needs to be written elsewhere and ask the user; do not try other ways.";
 
 #[cfg(test)]
 mod new_file_tests {

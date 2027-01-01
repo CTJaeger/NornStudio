@@ -176,10 +176,12 @@ pub async fn chat_stream(
     exec_scope: Option<String>,
     auto_approve: Option<bool>,
     command_auto: Option<bool>,
+    command_confined: Option<bool>,
     local_tools: Option<Vec<runner::LocalToolEndpoint>>,
     ui_language: Option<String>,
     answer_symbols: Option<bool>,
     ssh_targets: Option<bool>,
+    plan_mode: Option<bool>,
 ) -> Result<(), String> {
     let agents = agents.inner().clone();
 
@@ -210,11 +212,13 @@ pub async fn chat_stream(
             exec_scope,
             auto_approve: auto_approve.unwrap_or(false),
             command_auto: command_auto.unwrap_or(false),
+            command_confined: command_confined.unwrap_or(false),
             report_finding: false,
             local_tools,
             ui_language,
             answer_symbols: answer_symbols.unwrap_or(true),
             ssh_targets: ssh_targets.unwrap_or(true),
+            plan_mode: plan_mode.unwrap_or(false),
         },
     )?;
     Ok(())

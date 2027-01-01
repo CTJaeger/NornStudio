@@ -369,12 +369,119 @@ fn arg_path(args: &Value) -> Result<&str, String> {
 pub fn execute(name: &str, arguments: &str, root: &Path) -> Result<String, String> {
     let args: Value =
         serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {e}"))?;
-    match name {
+    let result = match name {
         "read_file" => read_file(&args, root),
         "write_file" | "edit_file" => write_file(name, arguments, root),
         "list_dir" => list_dir(&args, root),
         other => Err(format!("unknown tool: {other}")),
+    };
+    // A path that is not there is mostly a near miss: say what is.
+    match (result, name) {
+        (Err(error), "read_file" | "edit_file" | "list_dir") => {
+            let hint = args["path"]
+                .as_str()
+                .and_then(|rel| missing_hint(root, rel))
+                .map(|hint| format!("\n{hint}"))
+                .unwrap_or_default();
+            Err(format!("{error}{hint}"))
+        }
+        (result, _) => result,
     }
+}
+
+/// How alike two names are, 0 to 1: the share of letter pairs they have in
+/// common (Dice). Cheap, and it forgives what a model gets wrong in a name
+/// or a line: a letter, an ending, the case.
+fn likeness(a: &str, b: &str) -> f64 {
+    let pairs = |s: &str| -> Vec<(char, char)> {
+        let chars: Vec<char> = s.to_lowercase().chars().collect();
+        chars.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let (a, mut b) = (pairs(a), pairs(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let total = (a.len() + b.len()) as f64;
+    let mut shared = 0usize;
+    for pair in a {
+        if let Some(at) = b.iter().position(|other| *other == pair) {
+            b.swap_remove(at);
+            shared += 1;
+        }
+    }
+    2.0 * shared as f64 / total
+}
+
+/// For a path that does not exist: the files it most likely means, or the
+/// first folder of it that is missing. None when the path is there, or when
+/// it is no plain path below the root.
+fn missing_hint(root: &Path, rel: &str) -> Option<String> {
+    /// Entries looked at before the search gives up: a hint must stay cheap.
+    const MAX_WALK: usize = 20_000;
+    const MAX_SHOWN: usize = 3;
+    let given = below_root(root, rel);
+    if given.is_absolute()
+        || !given
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    let target = root.join(given);
+    if target.symlink_metadata().is_ok() {
+        return None;
+    }
+    let name = given.file_name()?.to_string_lossy().to_string();
+    let shown = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    // The same name elsewhere, then names that are close to it.
+    let mut scored: Vec<(f64, String)> = Vec::new();
+    let walk = ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .build();
+    for entry in walk.filter_map(Result::ok).take(MAX_WALK) {
+        if entry.depth() == 0 {
+            continue;
+        }
+        let found = entry.file_name().to_string_lossy();
+        let score = if found.eq_ignore_ascii_case(&name) {
+            1.0
+        } else {
+            likeness(&found, &name)
+        };
+        if score >= 0.5 {
+            scored.push((score, shown(entry.path())));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
+    scored.truncate(MAX_SHOWN);
+    if !scored.is_empty() {
+        let names: Vec<String> = scored.into_iter().map(|(_, path)| path).collect();
+        return Some(format!("Did you mean: {}", names.join(", ")));
+    }
+    // Nothing alike: name the first folder that is missing.
+    let mut parent = root.to_path_buf();
+    for part in given.parent()?.components() {
+        let next = parent.join(part);
+        if !next.is_dir() {
+            let within = if parent == root {
+                "the workspace root".to_string()
+            } else {
+                format!("`{}`", shown(&parent))
+            };
+            return Some(format!(
+                "The folder `{}` does not exist; the nearest one that does is {within}.",
+                shown(&next)
+            ));
+        }
+        parent = next;
+    }
+    None
 }
 
 fn read_file(args: &Value, root: &Path) -> Result<String, String> {
@@ -604,6 +711,8 @@ fn replace_in(text: &str, old: &str, new: &str, all: bool) -> Result<String, Str
     }
     match text.matches(&old).count() {
         0 => replace_across_line_ends(text, &old, &new, all)
+            .or_else(|| replace_lookalikes(text, &old, &new, all))
+            .or_else(|| replace_but_line_ends(text, &old, &new, all))
             .unwrap_or_else(|| Err(not_found(text, &old))),
         n if n > 1 && !all => Err(format!(
             "old_text occurs {n} times in the file (at {}); add surrounding lines or set \
@@ -661,6 +770,154 @@ fn replace_across_line_ends(
     }
 }
 
+/// A character a model writes in place of the one in the file, or the other
+/// way round: curly quotes for straight ones, the dashes, the blanks that
+/// are no plain space. One character for one, so places stay the same.
+fn plain_char(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => '"',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2007}' | '\u{2009}' | '\u{202F}' => ' ',
+        other => other,
+    }
+}
+
+/// `old` is in the file but for such characters. Only a single place counts
+/// (or all of them with `all`): the text there is replaced as it stands.
+fn replace_lookalikes(
+    text: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+) -> Option<Result<String, String>> {
+    let plain = |s: &str| s.chars().map(plain_char).collect::<Vec<char>>();
+    let (have, want) = (plain(text), plain(old));
+    if want.is_empty() || have.len() < want.len() {
+        return None;
+    }
+    let mut places = Vec::new();
+    let mut at = 0;
+    while at + want.len() <= have.len() {
+        if have[at..at + want.len()] == want[..] {
+            places.push(at);
+            at += want.len();
+        } else {
+            at += 1;
+        }
+    }
+    match places.len() {
+        0 => None,
+        n if n > 1 && !all => None,
+        _ => {
+            let chars: Vec<char> = text.chars().collect();
+            let mut out = String::with_capacity(text.len());
+            let mut from = 0;
+            for place in places {
+                out.extend(&chars[from..place]);
+                out.push_str(new);
+                from = place + want.len();
+            }
+            out.extend(&chars[from..]);
+            Some(Ok(out))
+        }
+    }
+}
+
+/// `old` is in the file but for blanks at the ends of lines, which nobody
+/// sees. Only whole lines, and only a single place.
+fn replace_but_line_ends(
+    text: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+) -> Option<Result<String, String>> {
+    let _ = all;
+    let want: Vec<&str> = old.lines().map(str::trim_end).collect();
+    if want.is_empty() || want.iter().all(|line| line.is_empty()) {
+        return None;
+    }
+    // Each line with where it starts and where its text ends.
+    let mut lines: Vec<(usize, usize, &str)> = Vec::new();
+    let mut start = 0;
+    for piece in text.split_inclusive('\n') {
+        let body = piece.trim_end_matches(['\n', '\r']);
+        lines.push((start, start + body.len(), body.trim_end()));
+        start += piece.len();
+    }
+    if lines.len() < want.len() {
+        return None;
+    }
+    let mut places = (0..=lines.len() - want.len()).filter(|&at| {
+        lines[at..at + want.len()]
+            .iter()
+            .zip(&want)
+            .all(|((_, _, line), wanted)| line == wanted)
+    });
+    let (Some(at), None) = (places.next(), places.next()) else {
+        return None;
+    };
+    let (from, to) = (lines[at].0, lines[at + want.len() - 1].1);
+    // The line end after the passage stays the file's own.
+    let new = new
+        .strip_suffix("\r\n")
+        .or(new.strip_suffix('\n'))
+        .unwrap_or(new);
+    Some(Ok(format!("{}{}{}", &text[..from], new, &text[to..])))
+}
+
+/// The passage of the file most like `old`, with its line numbers, when one
+/// is alike enough to be what was meant.
+fn nearest_passage(text: &str, old: &str) -> Option<String> {
+    const MIN_LIKENESS: f64 = 0.6;
+    const MAX_LINES: usize = 12;
+    const MAX_SCANNED: usize = 20_000;
+    const MAX_LINE: usize = 200;
+    let want: Vec<&str> = old.lines().collect();
+    let have: Vec<&str> = text.lines().collect();
+    if want.is_empty() || have.len() < want.len() {
+        return None;
+    }
+    let key = |lines: &[&str]| {
+        lines
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let wanted = key(&want);
+    if wanted.chars().count() < 8 {
+        return None;
+    }
+    let last = (have.len() - want.len()).min(MAX_SCANNED);
+    let (mut best, mut best_at) = (0.0, 0);
+    for at in 0..=last {
+        let score = likeness(&key(&have[at..at + want.len()]), &wanted);
+        if score > best {
+            (best, best_at) = (score, at);
+        }
+    }
+    if best < MIN_LIKENESS {
+        return None;
+    }
+    let shown = want.len().min(MAX_LINES);
+    let lines: Vec<String> = have[best_at..best_at + shown]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let cut: String = line.chars().take(MAX_LINE).collect();
+            format!("{}: {cut}", best_at + i + 1)
+        })
+        .collect();
+    Some(format!(
+        "old_text was not found in the file. The closest passage is at lines {}-{}:\n{}\n\
+         Copy the text from there exactly.",
+        best_at + 1,
+        best_at + want.len(),
+        lines.join("\n")
+    ))
+}
+
 /// Why `old` was not found. The usual miss is the indentation (tabs for
 /// spaces) or blanks at a line's end: when the lines are there but for that,
 /// the answer shows them as they stand, so the file need not be read again.
@@ -684,7 +941,7 @@ fn not_found(text: &str, old: &str) -> String {
             .all(|(line, wanted)| line.trim() == *wanted)
     });
     let (Some(at), None) = (places.next(), places.next()) else {
-        return PLAIN.to_string();
+        return nearest_passage(text, old).unwrap_or_else(|| PLAIN.to_string());
     };
     let found = have[at..at + want.len()].join("\n");
     let (from, to) = (at + 1, at + want.len());
@@ -1259,5 +1516,91 @@ mod tests {
         assert!(!looks_like_scratch("main.rs"));
         assert!(!looks_like_scratch("Cargo.toml"));
         assert!(!looks_like_scratch("README.md"));
+    }
+    #[test]
+    fn lookalike_characters_do_not_hide_the_place() {
+        // The file has the curly ones, the model wrote the plain ones.
+        let text = "say \u{201C}hi\u{201D} \u{2013} it\u{2019}s\u{00A0}fine\nnext\n";
+        assert_eq!(
+            replace_in(text, "say \"hi\" - it's fine", "done", false).unwrap(),
+            "done\nnext\n"
+        );
+        // And the other way round.
+        assert_eq!(
+            replace_in("a 'b' c\n", "a \u{2018}b\u{2019} c", "x", false).unwrap(),
+            "x\n"
+        );
+        // Two such places are no place.
+        assert!(replace_in("it\u{2019}s\nit\u{2019}s\n", "it's", "x", false).is_err());
+        assert_eq!(
+            replace_in("it\u{2019}s\nit\u{2019}s\n", "it's", "x", true).unwrap(),
+            "x\nx\n"
+        );
+    }
+
+    #[test]
+    fn blanks_at_line_ends_do_not_hide_the_place() {
+        let text = "fn a() {   \n    let x = 1;\t\n}\nrest\n";
+        assert_eq!(
+            replace_in(text, "fn a() {\n    let x = 1;\n}", "fn b() {}", false).unwrap(),
+            "fn b() {}\nrest\n"
+        );
+        // The model's own blanks at the end count as little.
+        assert_eq!(
+            replace_in("one\ntwo\n", "one  \ntwo  \n", "1\n", false).unwrap(),
+            "1\n"
+        );
+        // Windows line ends stay.
+        assert_eq!(
+            replace_in("one  \r\ntwo\r\n", "one\ntwo", "1\n2", false).unwrap(),
+            "1\r\n2\r\n"
+        );
+        // The indentation still has to be right: that miss gets its hint.
+        assert!(replace_in("    one  \n", "one", "x", false).is_ok());
+        assert!(replace_in("    one  \ntwo\n", "  one\ntwo", "x", false).is_err());
+    }
+
+    #[test]
+    fn a_miss_names_the_closest_passage() {
+        let text =
+            "alpha\nfn compute_total(items: &[Item]) -> u64 {\n    items.len() as u64\n}\nomega\n";
+        let err = replace_in(
+            text,
+            "fn compute_totals(items: &[Item]) -> u32 {\n    items.len() as u32\n}",
+            "x",
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("lines 2-4"), "{err}");
+        assert!(
+            err.contains("2: fn compute_total(items: &[Item]) -> u64 {"),
+            "{err}"
+        );
+        // Nothing alike: the plain answer.
+        let err = replace_in(text, "completely different words here", "x", false).unwrap_err();
+        assert!(err.contains("read it again"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_path_names_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/lib")).unwrap();
+        std::fs::write(root.join("src/lib/Settings.ts"), "x").unwrap();
+        std::fs::write(root.join("src/main.ts"), "x").unwrap();
+        let read = |path: &str| {
+            execute("read_file", &json!({ "path": path }).to_string(), root).unwrap_err()
+        };
+        // The right name in another folder, whatever its case.
+        assert!(read("src/settings.ts").contains("Did you mean: src/lib/Settings.ts"));
+        // A name that is close.
+        assert!(read("src/mian.ts").contains("Did you mean: src/main.ts"));
+        // Nothing alike: the first folder that is missing.
+        let err = read("app/core/zzzz.qq");
+        assert!(err.contains("The folder `app` does not exist"), "{err}");
+        assert!(err.contains("the workspace root"), "{err}");
+        // A file that is there gets no hint, whatever else fails.
+        assert!(missing_hint(root, "src/main.ts").is_none());
+        assert!(missing_hint(root, "../outside.ts").is_none());
     }
 }

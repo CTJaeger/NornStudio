@@ -536,19 +536,41 @@ fn retry_wait(status: u16, retry_after: Option<u64>, attempt: u32) -> Option<u64
     Some(retry_after.unwrap_or(3 * 4u64.pow(attempt)).min(30))
 }
 
+/// How long to wait before trying again to reach a server that did not take
+/// the connection, or None when it has been tried long enough. A model
+/// server that restarts, a machine that wakes up and a network that comes
+/// back are there again within a minute or two; a turn that ends over it
+/// loses its work. About two minutes in all: 2, 4, 8, 15, 15 … seconds.
+fn connect_wait(attempt: u32) -> Option<u64> {
+    const MAX_CONNECT_RETRIES: u32 = 10;
+    (attempt < MAX_CONNECT_RETRIES).then(|| (2u64 << attempt.min(3)).min(15))
+}
+
 /// Sends the request `build` makes, again after a pause while the service
-/// is only busy (`retry_wait`). The last answer comes back as it is, for the
-/// caller's own error handling.
+/// is only busy (`retry_wait`) or could not be reached at all
+/// (`connect_wait`: nothing was sent then, so sending again repeats
+/// nothing). The last answer comes back as it is, for the caller's own
+/// error handling.
 pub(crate) async fn send_patiently(
     provider: &str,
     build: impl Fn() -> reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, String> {
     let mut attempt = 0u32;
+    let mut unreached = 0u32;
     loop {
-        let sent = build()
-            .send()
-            .await
-            .map_err(|e| format!("request failed: {e}"))?;
+        let sent = match build().send().await {
+            Ok(sent) => sent,
+            Err(e) => {
+                let wait = e.is_connect().then(|| connect_wait(unreached)).flatten();
+                let Some(wait) = wait else {
+                    return Err(format!("request failed: {e}"));
+                };
+                log::warn!("{provider} not reached, attempt {unreached}: {e}");
+                unreached += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                continue;
+            }
+        };
         let retry_after = sent
             .headers()
             .get("retry-after")
@@ -666,6 +688,10 @@ mod tests {
         assert_eq!(retry_wait(429, Some(7), 0), Some(7));
         assert_eq!(retry_wait(429, Some(600), 0), Some(30));
         assert_eq!(retry_wait(429, None, MAX_429_RETRIES), None);
+        // A server that is not there is tried for about two minutes.
+        let waits: Vec<u64> = (0..).map_while(connect_wait).collect();
+        assert_eq!(waits, [2, 4, 8, 15, 15, 15, 15, 15, 15, 15]);
+        assert_eq!(waits.iter().sum::<u64>(), 119);
     }
 
     #[test]

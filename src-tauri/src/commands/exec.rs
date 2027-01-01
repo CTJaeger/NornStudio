@@ -446,27 +446,33 @@ fn spoofs_display(c: char) -> bool {
 /// streams — the model needs the stderr to fix its command. Not shown in the
 /// terminal panel: for the app's own checks.
 pub async fn run(argv: &[String], cwd: &Path) -> Result<String, String> {
-    run_inner(argv, cwd, false, false).await
+    run_inner(argv, cwd, false, false, false).await
 }
 
 /// A command of the model: shown in the terminal panel, where the user can
 /// end it. `background` returns after a few seconds and leaves it running.
-pub async fn run_shown(argv: &[String], cwd: &Path, background: bool) -> Result<String, String> {
-    run_inner(argv, cwd, true, background).await
+/// `confined` holds it to reading (see the confine module).
+pub async fn run_shown(
+    argv: &[String],
+    cwd: &Path,
+    background: bool,
+    confined: bool,
+) -> Result<String, String> {
+    run_inner(argv, cwd, true, background, confined).await
 }
 
 /// A shown command as it ran, so the user can run it again from the panel.
-type Ran = (Vec<String>, std::path::PathBuf, bool);
+type Ran = (Vec<String>, std::path::PathBuf, bool, bool);
 static RAN: LazyLock<Mutex<std::collections::HashMap<u64, Ran>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-fn remember(id: u64, argv: &[String], cwd: &Path, background: bool) {
+fn remember(id: u64, argv: &[String], cwd: &Path, background: bool, confined: bool) {
     if let Ok(mut ran) = RAN.lock() {
         // The panel drops old commands; what it no longer lists goes too.
         let listed: std::collections::HashSet<u64> =
             terminal::list().iter().map(|info| info.id).collect();
         ran.retain(|known, _| listed.contains(known));
-        ran.insert(id, (argv.to_vec(), cwd.to_path_buf(), background));
+        ran.insert(id, (argv.to_vec(), cwd.to_path_buf(), background, confined));
     }
 }
 
@@ -474,13 +480,14 @@ fn remember(id: u64, argv: &[String], cwd: &Path, background: bool) {
 /// for it; the output shows in the panel as a new command.
 #[tauri::command]
 pub fn terminal_rerun(id: u64) -> Result<(), String> {
-    let (argv, cwd, background) = RAN
-        .lock()
-        .ok()
-        .and_then(|ran| ran.get(&id).cloned())
-        .ok_or_else(|| "this command is no longer known".to_string())?;
+    // Again as it ran: a confined command stays confined.
+    let (argv, cwd, background, confined) =
+        RAN.lock()
+            .ok()
+            .and_then(|ran| ran.get(&id).cloned())
+            .ok_or_else(|| "this command is no longer known".to_string())?;
     tauri::async_runtime::spawn(async move {
-        let result = run_shown(&argv, &cwd, background).await;
+        let result = run_shown(&argv, &cwd, background, confined).await;
         show_if_never_started(&argv, &cwd, &result);
     });
     Ok(())
@@ -562,7 +569,7 @@ pub fn terminal_run(line: String, shell: Option<String>, root: String) -> Result
         return Err("no command".to_string());
     }
     tauri::async_runtime::spawn(async move {
-        let result = run_shown(&argv, &cwd, false).await;
+        let result = run_shown(&argv, &cwd, false, false).await;
         show_if_never_started(&argv, &cwd, &result);
     });
     Ok(())
@@ -593,13 +600,14 @@ async fn run_inner(
     cwd: &Path,
     shown: bool,
     background: bool,
+    confined: bool,
 ) -> Result<String, String> {
     let wait = if background {
         BACKGROUND_WAIT
     } else {
         timeout_for(argv)
     };
-    run_timed(argv, cwd, shown, background, wait).await
+    run_timed(argv, cwd, shown, background, confined, wait).await
 }
 
 /// `timeout` is how long the call waits. A command in the terminal that
@@ -610,8 +618,14 @@ async fn run_timed(
     cwd: &Path,
     shown: bool,
     background: bool,
+    confined: bool,
     timeout: std::time::Duration,
 ) -> Result<String, String> {
+    // Never unconfined in its place.
+    #[cfg(not(windows))]
+    if confined {
+        return Err(crate::commands::confine::UNAVAILABLE.to_string());
+    }
     if !cwd.is_dir() {
         return Err(format!(
             "working directory is not a directory: {}",
@@ -645,8 +659,21 @@ async fn run_timed(
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The usual temp folder is closed to a confined command; Windows keeps
+    // one it can use. npm writes its cache outside the project by default.
     #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
+    if let Some(temp) = crate::commands::confine::low_temp().filter(|_| confined) {
+        command
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env("npm_config_cache", temp.join("npm-cache"));
+    }
+    #[cfg(windows)]
+    command.creation_flags(if confined {
+        CREATE_NO_WINDOW | crate::commands::confine::CREATE_SUSPENDED
+    } else {
+        CREATE_NO_WINDOW
+    });
     #[cfg(not(windows))]
     // The child leads its own process group: ending the group (stop, timeout,
     // app exit) ends everything it started, not just the direct child.
@@ -663,9 +690,19 @@ async fn run_timed(
         .spawn()
         .map_err(|e| format!("could not start `{}`: {e}", argv[0]))?;
     let mut tree = KillTree::of(&child);
+    // It waits suspended until its level is set; if that fails it is ended
+    // (the tree and kill_on_drop) without having run.
+    #[cfg(windows)]
+    if confined {
+        let process = child
+            .raw_handle()
+            .ok_or("the confined command ended before it started")?;
+        crate::commands::confine::lower_and_resume(process as isize)
+            .map_err(|e| format!("the command was not run: {e}"))?;
+    }
     let (term, mut stop_rx) = if shown {
         let (handle, rx) = terminal::open(shown_line(argv), cwd.display().to_string());
-        remember(handle.id(), argv, cwd, background);
+        remember(handle.id(), argv, cwd, background, confined);
         (Some(handle), Some(rx))
     } else {
         (None, None)
@@ -1460,6 +1497,41 @@ mod tests {
         assert!(!dir.path().join("mark.txt").exists());
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_confined_command_runs_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(20);
+        let argv = |line: &str| vec!["cmd".to_string(), "/c".to_string(), line.to_string()];
+        let said = run_timed(&argv("echo hello"), dir.path(), false, false, true, wait)
+            .await
+            .unwrap();
+        assert!(said.contains("hello"), "{said}");
+        let refused = run_timed(
+            &argv("echo x> made.txt"),
+            dir.path(),
+            false,
+            false,
+            true,
+            wait,
+        )
+        .await;
+        assert!(refused.is_err());
+        assert!(!dir.path().join("made.txt").exists());
+        // The same line writes when it is not confined.
+        run_timed(
+            &argv("echo x> made.txt"),
+            dir.path(),
+            false,
+            false,
+            false,
+            wait,
+        )
+        .await
+        .unwrap();
+        assert!(dir.path().join("made.txt").exists());
+    }
+
     #[tokio::test]
     async fn a_command_that_outlasts_the_wait_runs_on_in_the_terminal() {
         let dir = tempfile::tempdir().unwrap();
@@ -1469,7 +1541,7 @@ mod tests {
         let argv = ["sh", "-c", "sleep 2; echo x > mark.txt"];
         let argv: Vec<String> = argv.map(String::from).to_vec();
         let wait = std::time::Duration::from_millis(500);
-        let said = run_timed(&argv, dir.path(), true, false, wait)
+        let said = run_timed(&argv, dir.path(), true, false, false, wait)
             .await
             .unwrap();
         assert!(said.contains("still running"), "{said}");
@@ -1479,7 +1551,7 @@ mod tests {
         assert!(dir.path().join("mark.txt").exists());
 
         // Without a terminal entry nobody could stop it later: it is ended.
-        let hidden = run_timed(&argv, dir.path(), false, false, wait).await;
+        let hidden = run_timed(&argv, dir.path(), false, false, false, wait).await;
         assert!(hidden.unwrap_err().contains("was killed"));
     }
 

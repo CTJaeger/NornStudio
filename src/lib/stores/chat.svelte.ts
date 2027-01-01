@@ -61,13 +61,15 @@ import {
 	type SlotUsage,
 	type Usage
 } from '../ipc';
-import { findSuggestion, stripSuggestion } from '../suggestion';
+import { findSuggestions, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
-import { regenerateFrom } from '../regenerate';
+import { canEditAt, regenerateFrom, turnsAfter } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
+import { freshChats } from '../backup';
 import { filesToRewind } from '../rewind-files';
 import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
-import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
+import { interruptedNote } from '../interrupted';
+import { clearInjected, injectedIndex, takeForSendNow, type QueuedMsg } from '../queue';
 import { droppedNames, freshNames } from '../attach-notice';
 import { stoppedStreams } from '../orphans';
 import { MAX_TEXT_BYTES, isImageMime, visionSupported } from '../attachments';
@@ -146,6 +148,9 @@ export interface ChatMsg {
 	content: string;
 	/** Set when the turn failed or was cancelled mid-stream. */
 	failed?: string;
+	/** The turn was stopped by "Send now": the message that follows says so
+	 *  by itself, the transcript does not mark the stop. */
+	sentOver?: boolean;
 	/** Model that produced an assistant turn — the bubble identifies itself. */
 	model?: string;
 	/** Provider id that produced an assistant turn — the avatar icon follows
@@ -182,6 +187,8 @@ export interface ChatMsg {
 	midTurn?: boolean;
 	/** The reply the model proposes for the user; the composer offers it. */
 	suggestion?: string;
+	/** All replies the answer proposed, when it proposed more than one. */
+	suggestions?: string[];
 	/** Phase 1g: images / PDFs / text files attached to this turn (user
 	 *  messages). `data` is absent on a placeholder chip (payload not stored
 	 *  this session) — those are never sent, and a send that meets one says so
@@ -287,6 +294,12 @@ export interface Conversation {
 	 *  command guard's safe verdicts run without a card; manual asks before
 	 *  every command. Also opt-in. */
 	commandAuto?: boolean;
+	/** Plan mode: turns only look and ask, and answer with a plan. */
+	planMode?: boolean;
+	/** Confined commands: they read and write nothing, held to it by the
+	 *  operating system. Takes effect with the next message. Never together
+	 *  with commandAuto. */
+	commandConfined?: boolean;
 	/** Project folder this conversation belongs to (Phase 4a); absent =
 	 *  legacy/global chat. The send path runs turns against the
 	 *  conversation's workspace, and the Projects page counts these. */
@@ -1197,6 +1210,22 @@ class ChatStore {
 		return this.migrateLegacyConversations();
 	}
 
+	/** Adds the chats of a backup the history does not hold yet and saves
+	 *  them; returns how many came. Null when they could not be saved — the
+	 *  list is then as it was. */
+	async addFromBackup(raw: string): Promise<number | null> {
+		const before = this.conversations;
+		const fresh = freshChats(
+			before.map((c) => c.id),
+			this.parseStoredList(raw).good
+		).map(sanitizeConversation);
+		if (fresh.length === 0) return 0;
+		this.conversations = [...before, ...fresh];
+		if (await this.persistConversations()) return fresh.length;
+		this.conversations = before;
+		return null;
+	}
+
 	/** The pre-disk localStorage copy, if one is still there. */
 	private readLegacyConversations(): string | null {
 		if (!browser) return null;
@@ -1828,6 +1857,53 @@ class ChatStore {
 		const c = this.active;
 		return c ? c.autoApprove === true : this.newChatPrefs.autoApprove;
 	}
+	/** Plan mode picked before the chat has its first message. Not kept
+	 *  across starts: a new chat works unless the mode is picked for it. */
+	private planPending = $state(false);
+
+	get planModeOn(): boolean {
+		const c = this.active;
+		return c ? c.planMode === true : this.planPending;
+	}
+
+	/** Takes effect with the next message; a running turn ends as it began. */
+	setPlanMode(on: boolean): void {
+		const conv = this.active;
+		if (conv) {
+			conv.planMode = on || undefined;
+			void this.persistConversations();
+		} else {
+			this.planPending = on;
+		}
+	}
+
+	/** Leaves plan mode and has the plan carried out. */
+	runPlan(): void {
+		this.setPlanMode(false);
+		void this.send(t('chat.planRunPrompt'));
+	}
+
+	/** Confined picked before the chat has its first message. Not kept
+	 *  across starts, like the mode itself is not a default for new chats. */
+	private confinedPending = $state(false);
+
+	get commandConfinedOn(): boolean {
+		const c = this.active;
+		return c ? c.commandConfined === true && c.commandAuto !== true : this.confinedPending;
+	}
+
+	/** The command mode of the active chat: manual, auto or confined. */
+	setCommandMode(mode: 'manual' | 'auto' | 'confined'): void {
+		this.setCommandAuto(mode === 'auto');
+		const conv = this.active;
+		if (conv) {
+			conv.commandConfined = mode === 'confined' || undefined;
+			void this.persistConversations();
+		} else {
+			this.confinedPending = mode === 'confined';
+		}
+	}
+
 	/** Command mode: absent means MANUAL (ask before every command), so this
 	 *  reads `=== true` like autoApproveOn. */
 	get commandAutoOn(): boolean {
@@ -1988,11 +2064,15 @@ class ChatStore {
 			execTools: this.newChatPrefs.execTools,
 			autoApprove: this.newChatPrefs.autoApprove,
 			commandAuto: this.newChatPrefs.commandAuto,
+			...(this.planPending ? { planMode: true } : {}),
+			...(this.confinedPending && !this.newChatPrefs.commandAuto ? { commandConfined: true } : {}),
 			// 4a: a chat created inside a project belongs to it — the send
 			// path runs its turns against this folder, not whatever happens
 			// to be open when the chat is reopened.
 			workspace: ui.workspacePath ?? undefined
 		};
+		this.planPending = false;
+		this.confinedPending = false;
 		this.conversations = [conv, ...this.conversations];
 		this.chatTabs = [...this.chatTabs, conv.id];
 		this.activeId = conv.id;
@@ -2173,6 +2253,34 @@ class ChatStore {
 		const user = conv.messages[from];
 		conv.messages = conv.messages.slice(0, from);
 		await this.send(user.content, user.attachments ?? [], conv.id);
+	}
+
+	/** Whether the user message at `index` of the active conversation can
+	 *  be edited now. */
+	canEdit(index: number): boolean {
+		const conv = this.active;
+		return (
+			!!conv &&
+			!this.isBusy(conv.id) &&
+			!this.queued.some((q) => q.conversationId === conv.id) &&
+			canEditAt(conv.messages, index)
+		);
+	}
+
+	/** The turns of the user an edit at `index` drops besides its own. */
+	turnsAfter(index: number): number {
+		return this.active ? turnsAfter(this.active.messages, index) : 0;
+	}
+
+	/** Replaces the user message at `index` by `text` and sends it again;
+	 *  everything after it is dropped. What the dropped turns did to files
+	 *  stays as it is. */
+	async editAndResend(index: number, text: string): Promise<void> {
+		const conv = this.active;
+		if (!conv || !this.canEdit(index) || !text.trim()) return;
+		const attachments = conv.messages[index].attachments ?? [];
+		conv.messages = conv.messages.slice(0, index);
+		await this.send(text, attachments, conv.id);
 	}
 
 	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<boolean> {
@@ -2369,7 +2477,11 @@ class ChatStore {
 			const skipped = active.flatMap(placeholderNames);
 			const history: ChatMessage[] = active.map((m) => {
 				const atts = wireAttachments(m, provider, model);
-				return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
+				// A turn "Send now" stopped left no answer that says where it
+				// stood; the note does.
+				const note = m.sentOver ? interruptedNote(m) : '';
+				const content = note ? [m.content, note].filter(Boolean).join('\n\n') : m.content;
+				return { role: m.role, content, ...(atts ? { attachments: atts } : {}) };
 			});
 			// The calibration anchor counts attachment payload too, so it stays in
 			// the same units as the estimate (inContextChars).
@@ -2717,7 +2829,9 @@ class ChatStore {
 					// 2026-12-12).
 					settings.resolvedLanguage,
 					settings.answerSymbols,
-					settings.sshTargets
+					settings.sshTargets,
+					conv.planMode === true,
+					conv.commandConfined === true && conv.commandAuto !== true
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second
@@ -2822,6 +2936,32 @@ class ChatStore {
 			void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments, undefined, workMs, undefined, plan);
 	}
 
+	/** "Send now" on a waiting message of the active conversation: stops the
+	 *  running turn and sends the message as its own turn. What else waits
+	 *  there follows after it. What the stopped turn did so far stays. */
+	async sendNow(index: number): Promise<void> {
+		const id = this.activeId;
+		if (id === null) return;
+		const taken = takeForSendNow(this.queued, id, index);
+		if (!taken) return;
+		// The stop is the user's next message, not a cancel to point at. Set
+		// before the stop, which finalizes this slot and keeps its fields.
+		const stream = this.streams[id];
+		const conv = this.conversations.find((c) => c.id === id);
+		if (stream?.mode === 'turn' && conv) {
+			conv.messages = conv.messages.map((m, i) =>
+				i === stream.assistantIndex ? { ...m, sentOver: true } : m
+			);
+		}
+		// Stop drops the conversation's queue, this entry with it.
+		await this.stop(id);
+		// The send claims the conversation before its first await, so the
+		// others are back in the queue before anything could flush them.
+		const sending = this.send(taken.entry.text, taken.entry.attachments, id);
+		this.queued = [...this.queued, ...taken.rest];
+		await sending;
+	}
+
 	/** Detaches one stream's event listener and marks it finished. The
 	 *  status-bar "working" signal clears only when the LAST stream ends, so
 	 *  no exit path can leave a stuck indicator or cut a sibling's signal. */
@@ -2897,7 +3037,8 @@ class ChatStore {
 		plan?: PlanStep[]
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
-		const suggestion = failure ? null : findSuggestion(text);
+		const suggestions = failure ? [] : findSuggestions(text);
+		const suggestion = suggestions[0] ?? null;
 		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
 			i === assistantIndex
@@ -2906,6 +3047,7 @@ class ChatStore {
 						content: stripSuggestion(text),
 						failed: failure,
 						...(suggestion ? { suggestion } : {}),
+						...(suggestions.length > 1 ? { suggestions } : {}),
 						...(tools?.length ? { tools } : {}),
 						...(noTools ? { noTools: true } : {}),
 						...(workMs !== undefined && workMs > 0 ? { workMs } : {}),

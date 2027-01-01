@@ -450,6 +450,7 @@ pub async fn workflow_start(
             exec_scope: Some(scope),
             auto_approve: false,
             command_auto: false,
+            command_confined: false,
             kind: "review".into(),
             label: def.name.into(),
             report_finding: true,
@@ -457,6 +458,7 @@ pub async fn workflow_start(
             ui_language: None,
             answer_symbols: true,
             ssh_targets: false,
+            plan_mode: false,
         },
     )
 }

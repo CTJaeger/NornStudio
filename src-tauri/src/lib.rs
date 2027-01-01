@@ -29,7 +29,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // Remembers window size/position across sessions.
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        // In-app updates: the plugin fetches and verifies from Rust; the
+        // page only calls the custom commands in commands/update.rs.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::runner::ChatState::default())
+        .manage(commands::update::UpdaterState::default())
         .manage(commands::agents::AgentState::default())
         .manage(commands::watch::WatchState::default())
         .manage(commands::lifecycle::LifecycleState::default())
@@ -92,6 +96,11 @@ pub fn run() {
             commands::conversations::conversations_load,
             commands::conversations::conversations_save,
             commands::conversations::conversations_set_aside,
+            commands::backup::backup_write,
+            commands::backup::backup_read,
+            commands::confine::command_confine_available,
+            commands::confine::command_confine_project,
+            commands::confine::command_confine_project_set,
             commands::memory::memory_path,
             commands::memory::memory_project_merge,
             commands::memory::memory_doc_exists,
@@ -135,6 +144,10 @@ pub fn run() {
             commands::lifecycle::set_dirty_tabs,
             commands::lifecycle::close_window_confirmed,
             commands::web::open_external_url,
+            commands::update::update_check,
+            commands::update::update_mode,
+            commands::update::update_install,
+            commands::update::update_cancel,
             commands::web_search::search_config_get,
             commands::web_search::search_config_set,
             commands::web_search::search_service_test,

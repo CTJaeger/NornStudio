@@ -26,7 +26,7 @@ import { chat } from '../lib/stores/chat.svelte';
 import { baseName } from '../lib/paths';
 import { workspaces } from '../lib/stores/workspaces.svelte';
 import { noteVisit, switchBack } from '../lib/sessions';
-import { appInfo, type AppInfo } from '../lib/ipc';
+import { statusText } from '../lib/statusText';
 import { preview } from '../lib/stores/preview.svelte';
 import { saveLocal } from '../lib/stores/storage';
 import { terminal } from '../lib/stores/terminal.svelte';
@@ -34,13 +34,15 @@ import FilePanel from '../lib/components/FilePanel.svelte';
 import Icon from '../lib/components/Icon.svelte';
 import PreviewPanel from '../lib/components/PreviewPanel.svelte';
 import { faults } from '../lib/stores/faults.svelte';
+import { update } from '../lib/stores/update.svelte';
 import { sideFile } from '../lib/stores/sidefile.svelte';
 import TerminalPanel from '../lib/components/TerminalPanel.svelte';
 import ProjectRail from '../lib/components/ProjectRail.svelte';
 import { moduleName } from '../lib/components/settings/settingsSections';
+import CommandPalette from '../lib/components/CommandPalette.svelte';
+import type { PaletteEntry } from '../lib/palette';
 import { t } from '../lib/i18n';
 
-let info = $state<AppInfo | null>(null);
 let sidebarComponent = $state<Component | null>(null);
 let mainComponent = $state<Component | null>(null);
 
@@ -57,7 +59,8 @@ onMount(async () => {
 	void terminal.init();
 	void preview.init();
 	faults.init();
-	info = await appInfo();
+	void update.init();
+	void update.checkAtStart();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup
 	// would just walk every source twice.
@@ -338,7 +341,71 @@ $effect(() => {
 	if (previewProject !== undefined && path !== previewProject && (preview.shown || preview.state.open)) preview.close();
 	previewProject = path;
 });
+// Command palette: every view, chat and recent project by name.
+let paletteOpen = $state(false);
+const paletteEntries = $derived.by((): PaletteEntry[] => {
+	if (!paletteOpen) return [];
+	const views = allModules()
+		// The editor and the image viewer open with a file, not by name.
+		.filter((m) => isActive(m) && m.id !== 'core.editor' && m.id !== 'core.imageviewer')
+		.map((m) => ({ id: `view:${m.id}`, label: moduleName(m), hint: t('palette.view') }));
+	const chats = chat.conversations
+		.filter((c) => c.title || c.messages.length > 0)
+		.map((c) => ({ id: `chat:${c.id}`, label: c.title || t('chat.newChat'), hint: t('palette.chat') }));
+	const folders = ui.recentFolders.map((path) => ({
+		id: `folder:${path}`,
+		label: path,
+		hint: t('palette.project')
+	}));
+	return [{ id: 'new-chat', label: t('chat.newChat') }, ...views, ...chats, ...folders];
+});
+
+function startChat(): void {
+	const provider = chat.activeProvider ?? chat.providers[0];
+	if (provider) chat.newConversation(provider);
+	ui.mainView = 'core.chat';
+}
+
+function pickPalette(id: string): void {
+	paletteOpen = false;
+	const rest = id.slice(id.indexOf(':') + 1);
+	if (id === 'new-chat') {
+		startChat();
+	} else if (id.startsWith('view:')) {
+		const mod = allModules().find((m) => m.id === rest);
+		if (mod?.surface === 'sidebar') {
+			if (ui.sidebarView !== rest) toggleSidebar(rest);
+		} else if (mod) {
+			ui.mainView = rest;
+		}
+	} else if (id.startsWith('chat:')) {
+		chat.openChatTab(rest);
+		ui.mainView = 'core.chat';
+	} else if (id.startsWith('folder:')) {
+		void ui.openWorkspace(rest);
+	}
+}
+
+/** Keys the terminal and the editor use themselves stay theirs. */
+function typingInTool(e: KeyboardEvent): boolean {
+	return e.target instanceof Element && e.target.closest('.xterm, .cm-editor') !== null;
+}
+
 function onShortcut(e: KeyboardEvent): void {
+	if (e.ctrlKey && !e.altKey && !e.metaKey && e.key !== 'Tab') {
+		const key = e.key.toLowerCase();
+		const palette = (key === 'k' && !e.shiftKey && !typingInTool(e)) || (key === 'p' && e.shiftKey);
+		const fresh = key === 'n' && !e.shiftKey && !typingInTool(e);
+		const prefs = e.key === ',' && !e.shiftKey;
+		if (!palette && !fresh && !prefs) return;
+		e.preventDefault();
+		e.stopPropagation();
+		if (e.repeat) return;
+		if (palette) paletteOpen = !paletteOpen;
+		else if (fresh) startChat();
+		else ui.mainView = 'core.settings';
+		return;
+	}
 	if (e.key !== 'Tab' || !e.ctrlKey || e.altKey || e.metaKey) return;
 	e.preventDefault();
 	e.stopPropagation();
@@ -403,6 +470,10 @@ $effect(() => {
 </script>
 
 <svelte:window onkeydowncapture={onShortcut} />
+
+{#if paletteOpen}
+	<CommandPalette entries={paletteEntries} onpick={pickPalette} onclose={() => (paletteOpen = false)} />
+{/if}
 
 <div
 	class="shell"
@@ -853,8 +924,9 @@ $effect(() => {
 		>
 			{projectName ?? ui.workspacePath ?? t('shell.noFolder')}
 		</span>
-		{#if chat.runningCount > 0}
-			<!-- 4c: parallel turns — the strip names how many run at once. -->
+		{#if chat.runningCount > 1}
+			<!-- 4c: parallel turns — the strip names how many run at once.
+			     One alone is what the activity beside it says already. -->
 			<span class="status-running" title={t('chat.runningTurnsHint')}>
 				{t('chat.runningTurns').replace('{n}', String(chat.runningCount))}
 			</span>
@@ -865,11 +937,18 @@ $effect(() => {
 			     streaming, provider test); several can run at once. -->
 			<span class="status-activity">
 				<span class="activity-spinner" aria-hidden="true"></span>
-				<span class="activity-label">{ui.activities.map((a) => a.label).join(' · ')}</span>
+				<!-- One at a time, the others on hover: a row of labels reads
+				     as noise. -->
+				<span class="activity-label" title={ui.activities.map((a) => a.label).join(' · ')}
+					>{ui.activities[0].label}</span
+				>
 			</span>
 		{/if}
 		{#if ui.statusMessage}
-			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'}>{ui.statusMessage}</span>
+			{@const said = statusText(ui.statusMessage)}
+			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'} title={said.text}
+				>{said.key ? t(said.key).replace('{name}', () => said.name) : said.text}</span
+			>
 			<!-- C11: errors stay until replaced — give the user the dismiss
 			     click instead of a message they cannot clear. -->
 			<button
@@ -880,8 +959,6 @@ $effect(() => {
 				onclick={() => ui.setStatus(null)}>×</button
 			>
 		{/if}
-		<span class="spacer"></span>
-		{#if info}<span>{info.name} {info.version}</span>{/if}
 	</footer>
 </div>
 

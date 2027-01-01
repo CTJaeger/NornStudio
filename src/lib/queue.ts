@@ -33,3 +33,21 @@ export function clearInjected<A>(queue: readonly QueuedMsg<A>[], conversationId:
 		q.conversationId === conversationId && q.injected ? { ...q, injected: false } : q
 	);
 }
+
+/** "Send now" on the `index`-th waiting message of a conversation: that
+ *  entry, and the conversation's other entries as they go back into the
+ *  queue — handed to nothing, since the turn they were handed to is stopped.
+ *  Null when there is no such entry. */
+export function takeForSendNow<A>(
+	queue: readonly QueuedMsg<A>[],
+	conversationId: string,
+	index: number
+): { entry: QueuedMsg<A>; rest: QueuedMsg<A>[] } | null {
+	const mine = queue.filter((q) => q.conversationId === conversationId);
+	const entry = mine[index];
+	if (!entry) return null;
+	return {
+		entry,
+		rest: mine.filter((q) => q !== entry).map((q) => ({ ...q, injected: false }))
+	};
+}
