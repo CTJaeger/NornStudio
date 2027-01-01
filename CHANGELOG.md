@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A tool call with a slip in its shape is put right instead of sent back:
+  arguments packed into a string, a number or a switch written as text,
+  `null` for a field left out, and tool or field names carried over from
+  other programs (`bash`, `file_path`, `old_string`, a command as one line).
+
 ## [0.45.0] - 2027-01-01
 
 ### Added
