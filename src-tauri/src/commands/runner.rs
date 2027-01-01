@@ -1094,8 +1094,14 @@ pub fn start_turn(
                      after \"Soll ich den Server neu starten?\" write <norn-reply>Ja, \
                      neu starten</norn-reply>. Read the line as if the user had typed \
                      it: if \"I\" in it would mean you, or it reports what you did or \
-                     found, leave the line out. The app shows it as the user's draft, so \
-                     do not mention it. Leave it out when your message asks nothing, \
+                     found, leave the line out. When the question has two or three \
+                     distinct answers, write one such line for each, the likeliest \
+                     first — after \"Tabs or spaces?\" write <norn-reply>Tabs</norn-reply>\
+                     <norn-reply>Spaces</norn-reply>; never more than three, and never \
+                     two that say the same. Each must say what it chooses in words: \
+                     after a list of variants A, B and C write <norn-reply>A — \
+                     classic</norn-reply>, never a bare letter or number. The app shows them as the user's draft, so \
+                     do not mention them. Leave it out when your message asks nothing, \
                      and never write it before a tool call."
                         .to_string(),
                 );

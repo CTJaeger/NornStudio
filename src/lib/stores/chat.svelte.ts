@@ -61,7 +61,7 @@ import {
 	type SlotUsage,
 	type Usage
 } from '../ipc';
-import { findSuggestion, stripSuggestion } from '../suggestion';
+import { findSuggestions, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { canEditAt, regenerateFrom, turnsAfter } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
@@ -187,6 +187,8 @@ export interface ChatMsg {
 	midTurn?: boolean;
 	/** The reply the model proposes for the user; the composer offers it. */
 	suggestion?: string;
+	/** All replies the answer proposed, when it proposed more than one. */
+	suggestions?: string[];
 	/** Phase 1g: images / PDFs / text files attached to this turn (user
 	 *  messages). `data` is absent on a placeholder chip (payload not stored
 	 *  this session) — those are never sent, and a send that meets one says so
@@ -3035,7 +3037,8 @@ class ChatStore {
 		plan?: PlanStep[]
 	): Promise<void> {
 		const segs = ChatStore.msgSegs(segments);
-		const suggestion = failure ? null : findSuggestion(text);
+		const suggestions = failure ? [] : findSuggestions(text);
+		const suggestion = suggestions[0] ?? null;
 		// Spread keeps the model stamp (and role) the slot was created with.
 		conv.messages = conv.messages.map((m, i) =>
 			i === assistantIndex
@@ -3044,6 +3047,7 @@ class ChatStore {
 						content: stripSuggestion(text),
 						failed: failure,
 						...(suggestion ? { suggestion } : {}),
+						...(suggestions.length > 1 ? { suggestions } : {}),
 						...(tools?.length ? { tools } : {}),
 						...(noTools ? { noTools: true } : {}),
 						...(workMs !== undefined && workMs > 0 ? { workMs } : {}),

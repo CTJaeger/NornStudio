@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its line numbers, and a path that does not exist names the files it
   probably means or the first folder that is missing.
 
+### Added
+
+- A question of the model with two or three answers shows them as buttons
+  under it; a click sends the answer. A choice named only by its letter
+  carries the name the answer gave it. One answer alone stays the draft in
+  the input, as before.
+
 ## [0.45.0] - 2027-01-01
 
 ### Added
