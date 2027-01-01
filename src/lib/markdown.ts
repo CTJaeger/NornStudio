@@ -18,6 +18,7 @@ import { classHighlighter, highlightCode } from '@lezer/highlight';
 import { languageFor } from './languages';
 import { t } from './i18n';
 import { LruCache } from './lru';
+import { fileRef } from './fileRefs';
 
 /** Longer blocks stay plain: they render again with every streamed token. */
 const MAX_COLORED = 20_000;
@@ -89,6 +90,14 @@ marked.use({
 	renderer: {
 		code({ text, lang }) {
 			return codeBlock(text, (lang ?? '').trim().split(/\s/)[0]);
+		},
+		// A file name opens on a click (ChatView takes the click over).
+		codespan({ text }) {
+			// marked hands the text over escaped already.
+			const plain = text.replace(/&amp;/g, '&');
+			return fileRef(plain) === null
+				? `<code>${text}</code>`
+				: `<code class="file-ref" data-file="${text}">${text}</code>`;
 		},
 		heading({ tokens, depth }) {
 			const inline = this.parser.parseInline(tokens);
