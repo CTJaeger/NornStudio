@@ -7,9 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2027-01-01
+
 ### Added
 
-<<<<<<< HEAD
 - "Send now" on a message that waits behind a running answer: stops the
   answer and sends the message at once, without a "cancelled" line in the
   chat. The model is told where the stopped answer stood (its step list and
