@@ -1440,7 +1440,7 @@ function newChat(): void {
 {/snippet}
 
 {#snippet failure(msg: ChatMsg, index: number)}
-	{#if msg.failed}
+	{#if msg.failed && !msg.sentOver}
 		<p
 			class="failed"
 			class:muted={['cancelled', 'interrupted', 'cut off', 'cut off in a tool call'].includes(msg.failed)}
@@ -1690,7 +1690,10 @@ function newChat(): void {
 					     slot has no final text yet. -->
 					{@const citations = msg.role === 'assistant' ? extractCitations(msg.content) : []}
 					{@const segsView = msg.role === 'assistant' ? splitTranscript(msg) : null}
-					{#if !streamingSlot && !msg.midTurn}
+					<!-- Stopped by "Send now" before it said or did anything:
+					     nothing to show. -->
+					{@const sentOverEmpty = msg.sentOver === true && !msg.content && !msg.tools?.length}
+					{#if !streamingSlot && !msg.midTurn && !sentOverEmpty}
 					<div
 						class="msg"
 						class:user={msg.role === 'user'}
@@ -1931,6 +1934,16 @@ function newChat(): void {
 					<div class="seg-user queued-line">
 						<span class="plain">{q.text}</span>
 						<span class="queued-chip">{t('chat.queuedLabel')}</span>
+						<!-- Only over a real turn: a compaction is not cut short
+						     for a message. -->
+						{#if chat.activeStream?.mode === 'turn'}
+							<button
+								type="button"
+								class="queued-now"
+								title={t('chat.sendNowHint')}
+								onclick={() => void chat.sendNow(qi)}>{t('chat.sendNow')}</button
+							>
+						{/if}
 					</div>
 				{/each}
 			</div>
@@ -3216,6 +3229,20 @@ function newChat(): void {
 		font-size: 10px;
 		color: var(--fg-muted);
 		white-space: nowrap;
+	}
+	.queued-now {
+		margin-left: 6px;
+		padding: 1px 8px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 10px;
+		color: var(--fg);
+		background: none;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.queued-now:hover {
+		border-color: var(--accent);
 	}
 	.tool-line {
 		display: flex;

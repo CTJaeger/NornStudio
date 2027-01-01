@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- "Send now" on a message that waits behind a running answer: stops the
+  answer and sends the message at once, without a "cancelled" line in the
+  chat. The hint of a waiting message now says what happens to it: it is
+  handed over at the next step.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

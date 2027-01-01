@@ -67,7 +67,7 @@ import { regenerateFrom } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
 import { filesToRewind } from '../rewind-files';
 import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
-import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
+import { clearInjected, injectedIndex, takeForSendNow, type QueuedMsg } from '../queue';
 import { droppedNames, freshNames } from '../attach-notice';
 import { stoppedStreams } from '../orphans';
 import { MAX_TEXT_BYTES, isImageMime, visionSupported } from '../attachments';
@@ -146,6 +146,9 @@ export interface ChatMsg {
 	content: string;
 	/** Set when the turn failed or was cancelled mid-stream. */
 	failed?: string;
+	/** The turn was stopped by "Send now": the message that follows says so
+	 *  by itself, the transcript does not mark the stop. */
+	sentOver?: boolean;
 	/** Model that produced an assistant turn — the bubble identifies itself. */
 	model?: string;
 	/** Provider id that produced an assistant turn — the avatar icon follows
@@ -2820,6 +2823,32 @@ class ChatStore {
 		const idx = assistantSlot ? conv.messages.indexOf(assistantSlot) : -1;
 		if (idx !== -1)
 			void this.writeFinal(conv, idx, text, null, 'cancelled', undefined, tools, segments, undefined, workMs, undefined, plan);
+	}
+
+	/** "Send now" on a waiting message of the active conversation: stops the
+	 *  running turn and sends the message as its own turn. What else waits
+	 *  there follows after it. What the stopped turn did so far stays. */
+	async sendNow(index: number): Promise<void> {
+		const id = this.activeId;
+		if (id === null) return;
+		const taken = takeForSendNow(this.queued, id, index);
+		if (!taken) return;
+		// The stop is the user's next message, not a cancel to point at. Set
+		// before the stop, which finalizes this slot and keeps its fields.
+		const stream = this.streams[id];
+		const conv = this.conversations.find((c) => c.id === id);
+		if (stream?.mode === 'turn' && conv) {
+			conv.messages = conv.messages.map((m, i) =>
+				i === stream.assistantIndex ? { ...m, sentOver: true } : m
+			);
+		}
+		// Stop drops the conversation's queue, this entry with it.
+		await this.stop(id);
+		// The send claims the conversation before its first await, so the
+		// others are back in the queue before anything could flush them.
+		const sending = this.send(taken.entry.text, taken.entry.attachments, id);
+		this.queued = [...this.queued, ...taken.rest];
+		await sending;
 	}
 
 	/** Detaches one stream's event listener and marks it finished. The
