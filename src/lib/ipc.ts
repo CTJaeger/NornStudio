@@ -813,6 +813,26 @@ export function conversationsSetAside(): Promise<void> {
 	return invoke<void>('conversations_set_aside');
 }
 
+/** Writes a backup (chats, checkpoints, memory, rules, skill sources and
+ *  the given settings document) to the file the user picked. */
+export function backupWrite(
+	path: string,
+	settings: string
+): Promise<{ files: number; conversations: number }> {
+	return invoke('backup_write', { path, settings });
+}
+
+/** Reads a backup: files the config dir lacks are added there, the chats
+ *  (one JSON array) and the settings document come back to be added. */
+export function backupRead(path: string): Promise<{
+	settings: string | null;
+	conversations: string;
+	added: number;
+	kept: number;
+}> {
+	return invoke('backup_read', { path });
+}
+
 /** The code-editor path of a chat's memory doc: its project's, or its own
  *  outside a project (created empty on demand; the runner injects it into
  *  chat turns' system section). */

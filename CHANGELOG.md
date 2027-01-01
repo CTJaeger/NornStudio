@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Backup (Settings → General): writes the chats with their checkpoints, the
+  memory notes, the global rules, the skill sources and the settings into
+  one file. Adding from a backup only adds what is missing; keys and what
+  was allowed (folders, commands, machines) are never part of one.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

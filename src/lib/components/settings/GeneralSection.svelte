@@ -9,11 +9,64 @@ import {
 	type LanguageMode,
 	type ChatTextSize
 } from '../../stores/settings.svelte';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { t } from '../../i18n';
+import { backupRead, backupWrite } from '../../ipc';
+import { missingSettings, settingsForBackup } from '../../backup';
+import { chat } from '../../stores/chat.svelte';
+import { ui } from '../../stores/ui.svelte';
 import SettingsSection from './SettingsSection.svelte';
 import SettingGroup from './SettingGroup.svelte';
 import SettingRow from './SettingRow.svelte';
 import Toggle from './Toggle.svelte';
+
+const ZIP = [{ name: 'Norn Studio', extensions: ['zip'] }];
+let working = $state(false);
+
+async function backUp(): Promise<void> {
+	const day = new Date().toISOString().slice(0, 10);
+	const path = await save({ defaultPath: `norn-backup-${day}.zip`, filters: ZIP });
+	if (typeof path !== 'string') return;
+	working = true;
+	try {
+		const done = await backupWrite(
+			path,
+			settingsForBackup((key) => localStorage.getItem(key))
+		);
+		ui.setStatus(t('settings.backupDone').replace('{n}', () => String(done.conversations)));
+	} catch (err) {
+		ui.setStatus(`${t('settings.backupFailed')}: ${String(err)}`);
+	} finally {
+		working = false;
+	}
+}
+
+/** Only adds: chats the history lacks, files and settings this computer
+ *  does not have. Settings are read at start, so new ones need a reload. */
+async function addFromBackup(): Promise<void> {
+	const path = await open({ multiple: false, filters: ZIP });
+	if (typeof path !== 'string') return;
+	working = true;
+	try {
+		const backup = await backupRead(path);
+		const chats = await chat.addFromBackup(backup.conversations);
+		if (chats === null) {
+			ui.setStatus(t('settings.backupFailed'));
+			return;
+		}
+		const settingsNew = missingSettings(
+			backup.settings,
+			(key) => localStorage.getItem(key) !== null
+		);
+		for (const [key, value] of settingsNew) localStorage.setItem(key, value);
+		ui.setStatus(t('settings.restoreDone').replace('{n}', () => String(chats)));
+		if (settingsNew.length > 0 || backup.added > 0) window.location.reload();
+	} catch (err) {
+		ui.setStatus(`${t('settings.backupFailed')}: ${String(err)}`);
+	} finally {
+		working = false;
+	}
+}
 </script>
 
 <SettingsSection title={t('settings.general')} subtitle={t('settings.generalHint')}>
@@ -90,6 +143,24 @@ import Toggle from './Toggle.svelte';
 				onchange={(v) => settings.setNotifications(v)}
 				label={t('settings.notifications')}
 			/>
+		</SettingRow>
+	</SettingGroup>
+
+	<SettingGroup label={t('settings.backupGroup')}>
+		<SettingRow label={t('settings.backup')}>
+			<button type="button" disabled={working} onclick={() => void backUp()}>
+				{t('settings.backupSave')}
+			</button>
+		</SettingRow>
+		<!-- Not while an answer runs: its save and the added chats would cross. -->
+		<SettingRow label={t('settings.restore')}>
+			<button
+				type="button"
+				disabled={working || chat.runningCount > 0}
+				onclick={() => void addFromBackup()}
+			>
+				{t('settings.restoreOpen')}
+			</button>
 		</SettingRow>
 	</SettingGroup>
 </SettingsSection>
