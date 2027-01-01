@@ -10,6 +10,7 @@ pub mod checkpoints;
 pub mod clipboard;
 pub mod comfy_workflows;
 pub mod command_guard;
+pub mod confine;
 pub mod context;
 pub mod conversations;
 pub mod exec;

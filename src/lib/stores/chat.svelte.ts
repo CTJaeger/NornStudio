@@ -287,6 +287,10 @@ export interface Conversation {
 	 *  command guard's safe verdicts run without a card; manual asks before
 	 *  every command. Also opt-in. */
 	commandAuto?: boolean;
+	/** Confined commands: they read and write nothing, held to it by the
+	 *  operating system. Takes effect with the next message. Never together
+	 *  with commandAuto. */
+	commandConfined?: boolean;
 	/** Project folder this conversation belongs to (Phase 4a); absent =
 	 *  legacy/global chat. The send path runs turns against the
 	 *  conversation's workspace, and the Projects page counts these. */
@@ -1828,6 +1832,27 @@ class ChatStore {
 		const c = this.active;
 		return c ? c.autoApprove === true : this.newChatPrefs.autoApprove;
 	}
+	/** Confined picked before the chat has its first message. Not kept
+	 *  across starts, like the mode itself is not a default for new chats. */
+	private confinedPending = $state(false);
+
+	get commandConfinedOn(): boolean {
+		const c = this.active;
+		return c ? c.commandConfined === true && c.commandAuto !== true : this.confinedPending;
+	}
+
+	/** The command mode of the active chat: manual, auto or confined. */
+	setCommandMode(mode: 'manual' | 'auto' | 'confined'): void {
+		this.setCommandAuto(mode === 'auto');
+		const conv = this.active;
+		if (conv) {
+			conv.commandConfined = mode === 'confined' || undefined;
+			void this.persistConversations();
+		} else {
+			this.confinedPending = mode === 'confined';
+		}
+	}
+
 	/** Command mode: absent means MANUAL (ask before every command), so this
 	 *  reads `=== true` like autoApproveOn. */
 	get commandAutoOn(): boolean {
@@ -1988,11 +2013,13 @@ class ChatStore {
 			execTools: this.newChatPrefs.execTools,
 			autoApprove: this.newChatPrefs.autoApprove,
 			commandAuto: this.newChatPrefs.commandAuto,
+			...(this.confinedPending && !this.newChatPrefs.commandAuto ? { commandConfined: true } : {}),
 			// 4a: a chat created inside a project belongs to it — the send
 			// path runs its turns against this folder, not whatever happens
 			// to be open when the chat is reopened.
 			workspace: ui.workspacePath ?? undefined
 		};
+		this.confinedPending = false;
 		this.conversations = [conv, ...this.conversations];
 		this.chatTabs = [...this.chatTabs, conv.id];
 		this.activeId = conv.id;
@@ -2717,7 +2744,8 @@ class ChatStore {
 					// 2026-12-12).
 					settings.resolvedLanguage,
 					settings.answerSymbols,
-					settings.sshTargets
+					settings.sshTargets,
+					conv.commandConfined === true && conv.commandAuto !== true
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second

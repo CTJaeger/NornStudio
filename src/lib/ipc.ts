@@ -37,6 +37,22 @@ export interface AppInfo {
 	version: string;
 }
 
+/** Whether this build can hold commands to reading (confined mode). */
+export function commandConfineAvailable(): Promise<boolean> {
+	return invoke<boolean>('command_confine_available');
+}
+
+/** Whether confined commands can write in this project folder. */
+export function commandConfineProject(root: string): Promise<boolean> {
+	return invoke<boolean>('command_confine_project', { root });
+}
+
+/** Opens the project folder to confined commands, or closes it again: a
+ *  lasting mark on the folder. Answers what holds afterwards. */
+export function commandConfineProjectSet(root: string, on: boolean): Promise<boolean> {
+	return invoke<boolean>('command_confine_project_set', { root, on });
+}
+
 /** Lists one directory level; rejects invalid paths and >1000-entry dirs. */
 export function listDir(path: string): Promise<DirListing> {
 	return invoke<DirListing>('list_dir', { path });
@@ -504,7 +520,9 @@ export function chatStream(
 	/** Answers may carry symbols (an emoji as each heading's icon). */
 	answerSymbols = true,
 	/** Tell the model the host names of the user's ssh config. */
-	sshTargets = true
+	sshTargets = true,
+	/** Commands of the turn run confined: they read, they write nothing. */
+	commandConfined = false
 ): Promise<void> {
 	return invoke<void>('chat_stream', {
 		channel,
@@ -521,7 +539,8 @@ export function chatStream(
 		localTools,
 		uiLanguage,
 		answerSymbols,
-		sshTargets
+		sshTargets,
+		commandConfined
 	});
 }
 
