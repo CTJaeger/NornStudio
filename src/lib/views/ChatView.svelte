@@ -31,7 +31,10 @@ import { draftBody, draftPath, draftSize } from '../draft';
 import type { PlanStep } from '../plan';
 import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
-import { baseName } from '../paths';
+import { baseName, pathKey } from '../paths';
+import { fileRefKind, projectImages, projectPages, resolveFileRef } from '../fileRefs';
+import PageThumb from '../components/PageThumb.svelte';
+import { preview } from '../stores/preview.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import { externalHref } from '../links';
 import { restoreDraft, switchDraft, type ComposerDraft } from '../composer-drafts';
@@ -370,13 +373,63 @@ function onLinkClick(e: MouseEvent): void {
 	const url = externalHref(anchor.getAttribute('href'));
 	if (url) openCitation(url);
 }
+/** The pictures shown under a message: the ones it names by a full path,
+ *  and for an answer also the ones it names inside the project and the
+ *  ones its turn wrote — a generated picture shows whether or not the
+ *  answer spells out where it went. */
+function shownImages(msg: ChatMsg): { label: string; path: string }[] {
+	const images = extractLocalImages(msg.content);
+	if (msg.role !== 'assistant') return images;
+	const written = (msg.tools ?? [])
+		.map((tool) => tool.change)
+		.filter((change) => change && !change.undone && fileRefKind(change.full_path) === 'image')
+		.map((change) => change!.full_path);
+	const seen = new Set(images.map((img) => pathKey(img.path)));
+	for (const path of [...projectImages(msg.content, ui.workspacePath), ...written]) {
+		if (seen.has(pathKey(path))) continue;
+		seen.add(pathKey(path));
+		images.push({ label: baseName(path), path });
+	}
+	return images;
+}
+/** The pages shown as small pictures under an answer: the ones its turn
+ *  wrote and the ones it names inside the project. A handful at most. */
+const MAX_PAGE_THUMBS = 6;
+function shownPages(msg: ChatMsg): { label: string; path: string }[] {
+	if (msg.role !== 'assistant' || msg.failed) return [];
+	const written = (msg.tools ?? [])
+		.map((tool) => tool.change)
+		.filter((change) => change && !change.undone && fileRefKind(change.full_path) === 'page')
+		.map((change) => change!.full_path);
+	const seen = new Set<string>();
+	const pages: { label: string; path: string }[] = [];
+	for (const path of [...projectPages(msg.content, ui.workspacePath), ...written]) {
+		if (seen.has(pathKey(path))) continue;
+		seen.add(pathKey(path));
+		pages.push({ label: baseName(path), path });
+	}
+	return pages.slice(0, MAX_PAGE_THUMBS);
+}
+/** A file the answer names opens on a click: a page in the preview, a
+ *  picture in the viewer, anything else in the editor. */
+function onFileClick(e: MouseEvent): void {
+	const code = (e.target as Element | null)?.closest('code[data-file]');
+	const path = resolveFileRef(code?.getAttribute('data-file') ?? '', ui.workspacePath);
+	if (!path) return;
+	const kind = fileRefKind(path);
+	if (kind === 'page') void preview.openUrl(path);
+	else if (kind === 'image') void ui.openImage(path);
+	else void ui.openFile(path);
+}
 function copyButtons(node: HTMLElement): { destroy(): void } {
+	node.addEventListener('click', onFileClick);
 	node.addEventListener('click', onCopyClick);
 	node.addEventListener('click', onRunClick);
 	node.addEventListener('click', onLinkClick);
 	node.addEventListener('auxclick', onLinkClick);
 	return {
 		destroy: () => {
+			node.removeEventListener('click', onFileClick);
 			node.removeEventListener('click', onCopyClick);
 			node.removeEventListener('click', onRunClick);
 			node.removeEventListener('click', onLinkClick);
@@ -1796,7 +1849,8 @@ function newChat(): void {
 					     message, not just model replies: pasting a path into your
 					     own message is how images enter a conversation. User text
 					     still renders plain. -->
-					{@const images = extractLocalImages(msg.content)}
+					{@const images = shownImages(msg)}
+					{@const pages = shownPages(msg)}
 					<!-- Citation chips (Phase 1d): http(s) URLs an answer names,
 					     rendered under it. Only settled messages cite — a streaming
 					     slot has no final text yet. -->
@@ -1852,8 +1906,11 @@ function newChat(): void {
 									{#if segsView.tail !== null}
 										{@html renderMarkdown(segsView.tail)}
 									{/if}
-									{#if images.length}
+									{#if images.length || pages.length}
 										<div class="thumbs">
+											{#each pages as page (page.path)}
+												<PageThumb path={page.path} label={page.label} />
+											{/each}
 											{#each images as img}
 												<ImageThumb path={img.path} label={img.label} />
 											{/each}
@@ -1952,8 +2009,11 @@ function newChat(): void {
 									>
 								{/if}
 							{/if}
-							{#if images.length}
+							{#if images.length || pages.length}
 								<div class="thumbs">
+									{#each pages as page (page.path)}
+										<PageThumb path={page.path} label={page.label} />
+									{/each}
 									{#each images as img}
 										<ImageThumb path={img.path} label={img.label} />
 									{/each}
@@ -3132,6 +3192,18 @@ function newChat(): void {
 		padding: 1px 5px;
 		border-radius: 5px;
 		background: var(--bg-panel);
+	}
+	.body :global(code.file-ref),
+	.seg-prose :global(code.file-ref) {
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: var(--border);
+		text-underline-offset: 3px;
+	}
+	.body :global(code.file-ref:hover),
+	.seg-prose :global(code.file-ref:hover) {
+		color: var(--accent);
+		text-decoration-color: var(--accent);
 	}
 	.thumbs {
 		display: flex;
