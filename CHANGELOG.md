@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The status bar says less: one activity at a time (the others on hover),
+  the count of running turns only from two on, no version number (it is
+  under Settings → About). A failure reads in plain words where the cause
+  is known, with the message on hover, and leaves after 20 seconds.
+
 ## [0.44.0] - 2027-01-01
 
 ### Added

@@ -6,6 +6,8 @@ export default {
 	'shell.welcomeHint': 'Öffne einen Ordner im Explorer oder wähle eine Ansicht in der Aktivitätsleiste.',
 	'shell.recentFolders': 'Zuletzt geöffnete Projektordner',
 	'shell.dismissStatus': 'Statusmeldung schließen',
+	'status.notAFile': '„{name}“ ist ein Ordner, keine Datei',
+	'status.notFound': '„{name}“ wurde nicht gefunden',
 	'shell.openFolder': 'Ordner öffnen…',
 	'shell.noFolder': 'Kein Ordner geöffnet',
 	'shell.settings': 'Einstellungen',

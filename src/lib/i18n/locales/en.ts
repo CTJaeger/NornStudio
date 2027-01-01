@@ -6,6 +6,8 @@ export default {
 	'shell.welcomeHint': 'Open a folder from the Explorer, or pick a view from the activity bar.',
 	'shell.recentFolders': 'Recent project folders',
 	'shell.dismissStatus': 'Dismiss status message',
+	'status.notAFile': '"{name}" is a folder, not a file',
+	'status.notFound': '"{name}" was not found',
 	'shell.openFolder': 'Open Folder…',
 	'shell.noFolder': 'No folder opened',
 	'shell.settings': 'Settings',

@@ -26,7 +26,7 @@ import { chat } from '../lib/stores/chat.svelte';
 import { baseName } from '../lib/paths';
 import { workspaces } from '../lib/stores/workspaces.svelte';
 import { noteVisit, switchBack } from '../lib/sessions';
-import { appInfo, type AppInfo } from '../lib/ipc';
+import { statusText } from '../lib/statusText';
 import { preview } from '../lib/stores/preview.svelte';
 import { saveLocal } from '../lib/stores/storage';
 import { terminal } from '../lib/stores/terminal.svelte';
@@ -43,7 +43,6 @@ import CommandPalette from '../lib/components/CommandPalette.svelte';
 import type { PaletteEntry } from '../lib/palette';
 import { t } from '../lib/i18n';
 
-let info = $state<AppInfo | null>(null);
 let sidebarComponent = $state<Component | null>(null);
 let mainComponent = $state<Component | null>(null);
 
@@ -61,7 +60,6 @@ onMount(async () => {
 	void preview.init();
 	faults.init();
 	void update.checkAtStart();
-	info = await appInfo();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup
 	// would just walk every source twice.
@@ -925,8 +923,9 @@ $effect(() => {
 		>
 			{projectName ?? ui.workspacePath ?? t('shell.noFolder')}
 		</span>
-		{#if chat.runningCount > 0}
-			<!-- 4c: parallel turns — the strip names how many run at once. -->
+		{#if chat.runningCount > 1}
+			<!-- 4c: parallel turns — the strip names how many run at once.
+			     One alone is what the activity beside it says already. -->
 			<span class="status-running" title={t('chat.runningTurnsHint')}>
 				{t('chat.runningTurns').replace('{n}', String(chat.runningCount))}
 			</span>
@@ -937,11 +936,18 @@ $effect(() => {
 			     streaming, provider test); several can run at once. -->
 			<span class="status-activity">
 				<span class="activity-spinner" aria-hidden="true"></span>
-				<span class="activity-label">{ui.activities.map((a) => a.label).join(' · ')}</span>
+				<!-- One at a time, the others on hover: a row of labels reads
+				     as noise. -->
+				<span class="activity-label" title={ui.activities.map((a) => a.label).join(' · ')}
+					>{ui.activities[0].label}</span
+				>
 			</span>
 		{/if}
 		{#if ui.statusMessage}
-			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'}>{ui.statusMessage}</span>
+			{@const said = statusText(ui.statusMessage)}
+			<span class={ui.statusKind === 'ok' ? 'status-ok' : 'status-error'} title={said.text}
+				>{said.key ? t(said.key).replace('{name}', () => said.name) : said.text}</span
+			>
 			<!-- C11: errors stay until replaced — give the user the dismiss
 			     click instead of a message they cannot clear. -->
 			<button
@@ -952,8 +958,6 @@ $effect(() => {
 				onclick={() => ui.setStatus(null)}>×</button
 			>
 		{/if}
-		<span class="spacer"></span>
-		{#if info}<span>{info.name} {info.version}</span>{/if}
 	</footer>
 </div>
 
