@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Command palette (Ctrl+K or Ctrl+Shift+P): finds a view, a chat or a recent
+  project by name and opens it. Ctrl+N starts a new chat, Ctrl+, opens the
+  settings.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

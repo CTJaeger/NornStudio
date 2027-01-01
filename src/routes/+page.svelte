@@ -38,6 +38,8 @@ import { sideFile } from '../lib/stores/sidefile.svelte';
 import TerminalPanel from '../lib/components/TerminalPanel.svelte';
 import ProjectRail from '../lib/components/ProjectRail.svelte';
 import { moduleName } from '../lib/components/settings/settingsSections';
+import CommandPalette from '../lib/components/CommandPalette.svelte';
+import type { PaletteEntry } from '../lib/palette';
 import { t } from '../lib/i18n';
 
 let info = $state<AppInfo | null>(null);
@@ -338,7 +340,71 @@ $effect(() => {
 	if (previewProject !== undefined && path !== previewProject && (preview.shown || preview.state.open)) preview.close();
 	previewProject = path;
 });
+// Command palette: every view, chat and recent project by name.
+let paletteOpen = $state(false);
+const paletteEntries = $derived.by((): PaletteEntry[] => {
+	if (!paletteOpen) return [];
+	const views = allModules()
+		// The editor and the image viewer open with a file, not by name.
+		.filter((m) => isActive(m) && m.id !== 'core.editor' && m.id !== 'core.imageviewer')
+		.map((m) => ({ id: `view:${m.id}`, label: moduleName(m), hint: t('palette.view') }));
+	const chats = chat.conversations
+		.filter((c) => c.title || c.messages.length > 0)
+		.map((c) => ({ id: `chat:${c.id}`, label: c.title || t('chat.newChat'), hint: t('palette.chat') }));
+	const folders = ui.recentFolders.map((path) => ({
+		id: `folder:${path}`,
+		label: path,
+		hint: t('palette.project')
+	}));
+	return [{ id: 'new-chat', label: t('chat.newChat') }, ...views, ...chats, ...folders];
+});
+
+function startChat(): void {
+	const provider = chat.activeProvider ?? chat.providers[0];
+	if (provider) chat.newConversation(provider);
+	ui.mainView = 'core.chat';
+}
+
+function pickPalette(id: string): void {
+	paletteOpen = false;
+	const rest = id.slice(id.indexOf(':') + 1);
+	if (id === 'new-chat') {
+		startChat();
+	} else if (id.startsWith('view:')) {
+		const mod = allModules().find((m) => m.id === rest);
+		if (mod?.surface === 'sidebar') {
+			if (ui.sidebarView !== rest) toggleSidebar(rest);
+		} else if (mod) {
+			ui.mainView = rest;
+		}
+	} else if (id.startsWith('chat:')) {
+		chat.openChatTab(rest);
+		ui.mainView = 'core.chat';
+	} else if (id.startsWith('folder:')) {
+		void ui.openWorkspace(rest);
+	}
+}
+
+/** Keys the terminal and the editor use themselves stay theirs. */
+function typingInTool(e: KeyboardEvent): boolean {
+	return e.target instanceof Element && e.target.closest('.xterm, .cm-editor') !== null;
+}
+
 function onShortcut(e: KeyboardEvent): void {
+	if (e.ctrlKey && !e.altKey && !e.metaKey && e.key !== 'Tab') {
+		const key = e.key.toLowerCase();
+		const palette = (key === 'k' && !e.shiftKey && !typingInTool(e)) || (key === 'p' && e.shiftKey);
+		const fresh = key === 'n' && !e.shiftKey && !typingInTool(e);
+		const prefs = e.key === ',' && !e.shiftKey;
+		if (!palette && !fresh && !prefs) return;
+		e.preventDefault();
+		e.stopPropagation();
+		if (e.repeat) return;
+		if (palette) paletteOpen = !paletteOpen;
+		else if (fresh) startChat();
+		else ui.mainView = 'core.settings';
+		return;
+	}
 	if (e.key !== 'Tab' || !e.ctrlKey || e.altKey || e.metaKey) return;
 	e.preventDefault();
 	e.stopPropagation();
@@ -403,6 +469,10 @@ $effect(() => {
 </script>
 
 <svelte:window onkeydowncapture={onShortcut} />
+
+{#if paletteOpen}
+	<CommandPalette entries={paletteEntries} onpick={pickPalette} onclose={() => (paletteOpen = false)} />
+{/if}
 
 <div
 	class="shell"
