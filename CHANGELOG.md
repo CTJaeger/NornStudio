@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The row of a generated picture names the model that drew it.
+
 ## [0.44.0] - 2027-01-01
 
 ### Added

@@ -87,10 +87,20 @@ function toolTarget(args: string): string {
 		// id so the line says WHAT was polled instead of rendering blank (the
 		// 180-line blank "Command" streak, user report 2026-12-16).
 		if (v.id !== undefined) return `#${String(v.id)}`;
+		// generate_image: the model asked for, until the result names the
+		// one that drew (imageModel).
+		if (typeof v.model === 'string') return v.model;
 		return '';
 	} catch {
 		return '';
 	}
+}
+
+/** The model that drew a picture, as the result of generate_image names
+ *  it — also where the call left the choice to the server. */
+function imageModel(tool: ToolActivity): string | null {
+	if (tool.name !== 'generate_image' || !tool.ok) return null;
+	return /\bmodel ([^()]+)\)\s*$/.exec(tool.detail ?? '')?.[1].trim() ?? null;
 }
 
 $effect(() => {
@@ -1373,7 +1383,7 @@ function newChat(): void {
 
 {#snippet toolRow(tool: ToolActivity)}
 	<span class="tool-name" title={tool.name}>{stepName(tool.name)}</span>
-	<span class="tool-arg">{toolTarget(tool.arguments)}</span>
+	<span class="tool-arg">{imageModel(tool) ?? toolTarget(tool.arguments)}</span>
 	{#if tool.unrun}
 		<span class="tool-unrun" title={tool.detail}>{t('chat.toolUnrun')}</span>
 	{:else if tool.ok === true}
