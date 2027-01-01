@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A file of the project that an answer names in code style is a link: a
+  click opens a page in the preview, a picture in the viewer and anything
+  else in the editor.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

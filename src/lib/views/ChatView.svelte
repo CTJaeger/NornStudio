@@ -32,6 +32,8 @@ import type { PlanStep } from '../plan';
 import { commandLine } from '../commandline';
 import { stripSuggestion } from '../suggestion';
 import { baseName } from '../paths';
+import { fileRefKind, resolveFileRef } from '../fileRefs';
+import { preview } from '../stores/preview.svelte';
 import { renderMarkdown, extractLocalImages, extractCitations } from '../markdown';
 import { externalHref } from '../links';
 import { restoreDraft, switchDraft, type ComposerDraft } from '../composer-drafts';
@@ -364,13 +366,26 @@ function onLinkClick(e: MouseEvent): void {
 	const url = externalHref(anchor.getAttribute('href'));
 	if (url) openCitation(url);
 }
+/** A file the answer names opens on a click: a page in the preview, a
+ *  picture in the viewer, anything else in the editor. */
+function onFileClick(e: MouseEvent): void {
+	const code = (e.target as Element | null)?.closest('code[data-file]');
+	const path = resolveFileRef(code?.getAttribute('data-file') ?? '', ui.workspacePath);
+	if (!path) return;
+	const kind = fileRefKind(path);
+	if (kind === 'page') void preview.openUrl(path);
+	else if (kind === 'image') void ui.openImage(path);
+	else void ui.openFile(path);
+}
 function copyButtons(node: HTMLElement): { destroy(): void } {
+	node.addEventListener('click', onFileClick);
 	node.addEventListener('click', onCopyClick);
 	node.addEventListener('click', onRunClick);
 	node.addEventListener('click', onLinkClick);
 	node.addEventListener('auxclick', onLinkClick);
 	return {
 		destroy: () => {
+			node.removeEventListener('click', onFileClick);
 			node.removeEventListener('click', onCopyClick);
 			node.removeEventListener('click', onRunClick);
 			node.removeEventListener('click', onLinkClick);
@@ -2945,6 +2960,18 @@ function newChat(): void {
 		padding: 1px 5px;
 		border-radius: 5px;
 		background: var(--bg-panel);
+	}
+	.body :global(code.file-ref),
+	.seg-prose :global(code.file-ref) {
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: var(--border);
+		text-underline-offset: 3px;
+	}
+	.body :global(code.file-ref:hover),
+	.seg-prose :global(code.file-ref:hover) {
+		color: var(--accent);
+		text-decoration-color: var(--accent);
 	}
 	.thumbs {
 		display: flex;
