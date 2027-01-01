@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under Settings → About). A failure reads in plain words where the cause
   is known, with the message on hover, and leaves after 20 seconds.
 
+- The row of a generated picture names the model that drew it.
+
 ## [0.47.0] - 2027-01-01
 
 ### Added
