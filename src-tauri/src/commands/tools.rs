@@ -763,6 +763,118 @@ fn resolve_image_model(
     Ok((family, unet.clone()))
 }
 
+/// What a ComfyUI server's models did so far: the one that drew last, and
+/// the ones that never drew and failed. A checkpoint list also holds models
+/// that draw nothing (segmentation, sound), and the first of the list is
+/// then the wrong default on every call — the model finds another by
+/// trying, each time anew.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ImageModelMemory {
+    #[serde(default)]
+    good: Option<String>,
+    #[serde(default)]
+    bad: Vec<String>,
+}
+
+impl ImageModelMemory {
+    /// The most names kept as failed.
+    const MAX_BAD: usize = 32;
+
+    fn drew(&mut self, model: &str) {
+        self.good = Some(model.to_string());
+        self.bad.retain(|b| b != model);
+    }
+
+    /// A render error. A model that has drawn before keeps its place: it
+    /// failed over this picture, not because it cannot draw.
+    fn failed(&mut self, model: &str) {
+        if self.good.as_deref() == Some(model) || self.bad.iter().any(|b| b == model) {
+            return;
+        }
+        self.bad.push(model.to_string());
+        let over = self.bad.len().saturating_sub(Self::MAX_BAD);
+        self.bad.drain(..over);
+    }
+}
+
+/// A checkpoint whose name says it draws no picture: segmentation (`sam3…`)
+/// and sound models sit in the same folder on many servers.
+fn names_no_image_model(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "audio" | "sfx" | "tts" | "music" | "speech" | "whisper"
+            ) || word
+                .strip_prefix("sam")
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+/// The model of a call that names none: the one that drew last on this
+/// server; else the first that neither failed before nor names another
+/// purpose. With nothing left it is the plain default, as before.
+fn default_image_model(
+    checkpoints: &[String],
+    unets: &[String],
+    memory: &ImageModelMemory,
+) -> Result<(&'static str, String), String> {
+    if let Some(good) = memory.good.as_deref()
+        && let Ok(found) = resolve_image_model(Some(good), checkpoints, unets)
+    {
+        return Ok(found);
+    }
+    let failed = |name: &String| memory.bad.iter().any(|b| b == name);
+    let fit_checkpoints: Vec<String> = checkpoints
+        .iter()
+        .filter(|c| !failed(c) && !names_no_image_model(c))
+        .cloned()
+        .collect();
+    let fit_unets: Vec<String> = unets.iter().filter(|u| !failed(u)).cloned().collect();
+    resolve_image_model(None, &fit_checkpoints, &fit_unets)
+        .or_else(|_| resolve_image_model(None, checkpoints, unets))
+}
+
+fn image_memory_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join("image-models.json"))
+}
+
+/// The memory of every server, by its address. Unreadable counts as empty.
+fn read_image_memory(
+    app: &tauri::AppHandle,
+) -> std::collections::HashMap<String, ImageModelMemory> {
+    image_memory_file(app)
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Notes how a render of `model` ended. Best effort: the picture does not
+/// depend on the note.
+fn note_image_model(app: &tauri::AppHandle, base: &str, model: &str, drew: bool) {
+    let Some(file) = image_memory_file(app) else {
+        return;
+    };
+    let mut all = read_image_memory(app);
+    let entry = all.entry(base.to_string()).or_default();
+    let before = entry.clone();
+    if drew {
+        entry.drew(model);
+    } else {
+        entry.failed(model);
+    }
+    if *entry == before {
+        return;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_vec_pretty(&all) {
+        let _ = std::fs::write(file, text);
+    }
+}
+
 /// One build request for `build_image_graph`; a struct keeps the call
 /// sites readable and inside clippy's argument limit.
 struct ImageGraphSpec<'a> {
@@ -1123,7 +1235,13 @@ pub async fn generate_image(
             )
         });
     }
-    let (family, model) = resolve_image_model(args.model.as_deref(), &checkpoints, &unets)?;
+    let (family, model) = match args.model.as_deref() {
+        Some(name) => resolve_image_model(Some(name), &checkpoints, &unets)?,
+        None => {
+            let memory = read_image_memory(app).remove(base).unwrap_or_default();
+            default_image_model(&checkpoints, &unets, &memory)?
+        }
+    };
     let steps = args
         .steps
         .unwrap_or(match family {
@@ -1218,6 +1336,7 @@ pub async fn generate_image(
             {
                 // Nothing left to take off the queue.
                 job.done = true;
+                note_image_model(app, base, &model, false);
                 return Err(match render_error(&entry) {
                     Some(why) => format!("generate_image: the render failed — {why}"),
                     None => "generate_image: the server reported a render error".to_string(),
@@ -1303,6 +1422,7 @@ pub async fn generate_image(
         width,
         height
     );
+    note_image_model(app, base, &model, true);
     // The latent rounds the asked size down to its grid: say what came out.
     let (width, height) = png_size(&bytes).unwrap_or((width, height));
     Ok(format!(
@@ -1506,6 +1626,63 @@ mod tests {
         );
         // Nothing installed anywhere.
         assert!(resolve_image_model(None, &[], &[]).is_err());
+    }
+
+    /// A call that names no model does not start with one that draws
+    /// nothing, and goes back to the one that drew.
+    #[test]
+    fn the_default_model_is_one_that_draws() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ckpts = names(&[
+            "sam3.1_multiplex_fp16.safetensors",
+            "stable_audio_3_small_sfx.safetensors",
+        ]);
+        let unets = names(&["other.safetensors", "flux3-image-klein-bf16.safetensors"]);
+        let mut memory = ImageModelMemory::default();
+        // Neither checkpoint draws: the diffusion model with a graph it is.
+        let klein = Ok(("flux3", unets[1].clone()));
+        assert_eq!(default_image_model(&ckpts, &unets, &memory), klein);
+        for name in [
+            "sam3.safetensors",
+            "SAM2_hiera.pt",
+            "x-audio-1.ckpt",
+            "voice_tts.safetensors",
+        ] {
+            assert!(names_no_image_model(name), "{name}");
+        }
+        for name in [
+            "samurai-xl.safetensors",
+            "animagine-xl-4.0.safetensors",
+            "sd_xl_base_1.0.safetensors",
+        ] {
+            assert!(!names_no_image_model(name), "{name}");
+        }
+        // A checkpoint that failed and never drew is passed over; one that
+        // drew comes first and keeps its place over a later failure.
+        let two = names(&["broken.safetensors", "works.safetensors"]);
+        assert_eq!(
+            default_image_model(&two, &[], &memory),
+            Ok(("checkpoint", two[0].clone()))
+        );
+        memory.failed(&two[0]);
+        assert_eq!(
+            default_image_model(&two, &[], &memory),
+            Ok(("checkpoint", two[1].clone()))
+        );
+        memory.drew(&two[1]);
+        memory.failed(&two[1]);
+        assert!(memory.bad == [two[0].clone()] && memory.good.as_deref() == Some(two[1].as_str()));
+        assert_eq!(
+            default_image_model(&two, &[], &memory),
+            Ok(("checkpoint", two[1].clone()))
+        );
+        // The remembered one is gone from the server: the next that fits.
+        assert_eq!(default_image_model(&two[..1], &unets, &memory), klein);
+        // Nothing fits: the plain default, as before.
+        assert_eq!(
+            default_image_model(&ckpts[..1], &[], &memory),
+            Ok(("checkpoint", ckpts[0].clone()))
+        );
     }
 
     /// Without a name the first model that can be rendered is taken, not
