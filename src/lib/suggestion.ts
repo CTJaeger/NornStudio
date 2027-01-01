@@ -51,10 +51,49 @@ export function lineLanguage(text: string): 'de' | 'en' | null {
 	return de > en ? 'de' : 'en';
 }
 
+/** The most replies offered side by side. */
+const MAX_REPLIES = 3;
+
 /** The proposed reply, or null when the answer does not end with one. */
 export function findSuggestion(text: string): string | null {
-	const end = new RegExp(`<${TAG}>([^<]*)(?:</${TAG}>)?\\s*$`).exec(text);
-	const reply = end?.[1].replace(/\s+/g, ' ').trim() ?? '';
+	return findSuggestions(text)[0] ?? null;
+}
+
+/** The replies the answer ends with, in its order: one, or up to three when
+ *  the question has that many answers. Empty when it ends with none. */
+export function findSuggestions(text: string): string[] {
+	const one = `<${TAG}>[^<]*(?:</${TAG}>)?\\s*`;
+	const end = new RegExp(`(?:${one})+$`).exec(text);
+	if (!end) return [];
+	const replies: string[] = [];
+	for (const part of end[0].matchAll(new RegExp(`<${TAG}>([^<]*)`, 'g'))) {
+		const short = checkedReply(text, part[1]);
+		const reply = short === null ? null : named(text, short);
+		if (reply !== null && !replies.includes(reply)) replies.push(reply);
+	}
+	return replies.slice(0, MAX_REPLIES);
+}
+
+/** A reply that is only the mark of a choice ("A", "2") with the name the
+ *  answer gave that choice: "A — Klassisch & seriös". A button that reads
+ *  "A" says nothing. The reply stays as it is when no such line is there. */
+function named(text: string, reply: string): string {
+	if (!/^(?:[A-Za-z]|\d{1,2})$/.test(reply)) return reply;
+	const mark = reply.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const line = new RegExp(
+		`^[ \\t]*(?:[-*+]|#{1,6})?[ \\t]*(?:\\*\\*|__)?(?:\\w+[ \\t]+)?${mark}[ \\t]*[—–:.)-][ \\t]*([^\\n]+)$`,
+		'im'
+	).exec(stripSuggestion(text));
+	if (!line) return reply;
+	// The name ends where the line goes on to something else: the closing
+	// bold mark, a bracket, a file name in code.
+	const name = line[1].split(/\*\*|__|[(`]/)[0].replace(/[\s:—–-]+$/, '').trim();
+	const full = `${reply} — ${name}`;
+	return name === '' || full.length > MAX_CHARS ? reply : full;
+}
+
+function checkedReply(text: string, raw: string): string | null {
+	const reply = raw.replace(/\s+/g, ' ').trim();
 	// A question is the model talking, not the user's answer to it.
 	if (reply === '' || reply.length > MAX_CHARS || /[?？]/.test(reply)) return null;
 	// Only an answer that asks has a reply to propose: after a report the
