@@ -35,6 +35,7 @@ pub mod skills;
 pub mod ssh_targets;
 pub mod subscription;
 pub mod terminal;
+pub mod tool_repair;
 pub mod tools;
 pub mod watch;
 pub mod web;

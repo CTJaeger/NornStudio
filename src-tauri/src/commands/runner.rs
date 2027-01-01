@@ -1500,7 +1500,7 @@ pub fn start_turn(
                     }
                     emit(event);
                 };
-                let outcome = match providers::stream_chat(
+                let mut outcome = match providers::stream_chat(
                     &config,
                     api_key.as_deref(),
                     &history,
@@ -1572,6 +1572,16 @@ pub fn start_turn(
                         tokens: anchored_estimate(round_estimate, anchor),
                         anchored: true,
                     });
+                }
+                // What a call's schema settles beyond doubt is put right
+                // before anything looks at the call: the history, the cards
+                // and the tools all see the call as it was meant.
+                if let Some(specs) = specs.as_deref() {
+                    for call in &mut outcome.tool_calls {
+                        if crate::commands::tool_repair::repair(call, specs) {
+                            log::debug!("tool call repaired: {} {}", call.name, call.arguments);
+                        }
+                    }
                 }
                 // Cut off at the output limit. A call that is whole still runs;
                 // a broken one goes back with the reason, because "invalid
