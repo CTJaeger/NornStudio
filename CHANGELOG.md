@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+<<<<<<< HEAD
 - "Send now" on a message that waits behind a running answer: stops the
   answer and sends the message at once, without a "cancelled" line in the
   chat. The model is told where the stopped answer stood (its step list and
   what it had run), so it goes on from there instead of starting over. The
   hint of a waiting message now says what happens to it: it is handed over
   at the next step.
+
+- Confined command mode (Windows, per chat, beside manual and auto):
+  commands run without a card — only the hard safety floor stops one — and
+  the operating system keeps every command from creating or changing a file
+  outside the project. Whether
+  commands may write inside the project folder is a switch of its own under
+  the mode: it marks the folder, asks first and can be taken back. Without
+  it commands only read, and files change through the file tools.
 
 ## [0.44.0] - 2027-01-01
 
