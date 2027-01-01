@@ -22,6 +22,7 @@ import {
 	type ToolActivity
 } from '../stores/chat.svelte';
 import { reach } from '../stores/reach.svelte';
+import { pickable } from '../reachList';
 import { rules } from '../stores/rules.svelte';
 import { settings } from '../stores/settings.svelte';
 import { advance } from '../smooth';
@@ -2655,11 +2656,20 @@ function newChat(): void {
 							aria-label={t('chat.model')}
 							value={JSON.stringify([chat.activeProvider?.id ?? '', chat.activeModel ?? ''])}
 							onchange={(e) => pickModel(e.currentTarget.value)}
+							onpointerdown={() => void reach.check()}
+							onfocus={() => void reach.check()}
 						>
 							{#each modelChoices as p (p.id)}
-								<optgroup label={p.name}>
+								{@const off = reach.of(p.id) === 'down'}
+								<optgroup label={off ? `${p.name} — ${t('chat.reach.off')}` : p.name}>
 									{#each p.models as m (m)}
-										<option value={JSON.stringify([p.id, m])}>{m || p.name}</option>
+										<option
+											value={JSON.stringify([p.id, m])}
+											disabled={!pickable(
+												reach.of(p.id),
+												p.id === chat.activeProvider?.id && m === (chat.activeModel ?? '')
+											)}>{m || p.name}</option
+										>
 									{/each}
 								</optgroup>
 							{/each}

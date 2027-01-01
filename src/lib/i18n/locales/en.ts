@@ -422,6 +422,7 @@ export default {
 	'chat.reach.ok': 'Reachable',
 	'chat.reach.down': 'Not reachable',
 	'chat.reach.unknown': 'Checking',
+	'chat.reach.off': 'off',
 	'chat.model': 'Model',
 	'chat.baseUrl': 'Base URL (optional)',
 	'chat.slotsTotal': 'Parallel slots (optional, for local servers)',

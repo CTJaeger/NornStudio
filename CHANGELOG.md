@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The model picker knows which servers answer: every provider is asked, not
+  only the chosen one, and a model of a server that does not answer is greyed
+  out and cannot be picked. The answer also keeps each list current — a model
+  loaded since shows, one taken away goes.
+
 ## [0.49.0] - 2027-01-01
 
 ### Added
