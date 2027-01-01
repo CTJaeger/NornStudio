@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An earlier message of yours can be edited and sent again ("Edit" beside
   it): the chat continues from there, what came after it is dropped.
 
+- Command palette (Ctrl+K or Ctrl+Shift+P): finds a view, a chat or a recent
+  project by name and opens it. Ctrl+N starts a new chat, Ctrl+, opens the
+  settings.
+
 ## [0.43.0] - 2027-01-01
 
 ### Added
