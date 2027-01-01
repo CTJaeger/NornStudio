@@ -92,6 +92,8 @@ pub fn run() {
             commands::conversations::conversations_load,
             commands::conversations::conversations_save,
             commands::conversations::conversations_set_aside,
+            commands::backup::backup_write,
+            commands::backup::backup_read,
             commands::memory::memory_path,
             commands::memory::memory_project_merge,
             commands::memory::memory_doc_exists,

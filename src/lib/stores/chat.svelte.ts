@@ -65,6 +65,7 @@ import { findSuggestion, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
 import { regenerateFrom } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
+import { freshChats } from '../backup';
 import { filesToRewind } from '../rewind-files';
 import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
 import { clearInjected, injectedIndex, type QueuedMsg } from '../queue';
@@ -1195,6 +1196,22 @@ class ChatStore {
 			}
 		}
 		return this.migrateLegacyConversations();
+	}
+
+	/** Adds the chats of a backup the history does not hold yet and saves
+	 *  them; returns how many came. Null when they could not be saved — the
+	 *  list is then as it was. */
+	async addFromBackup(raw: string): Promise<number | null> {
+		const before = this.conversations;
+		const fresh = freshChats(
+			before.map((c) => c.id),
+			this.parseStoredList(raw).good
+		).map(sanitizeConversation);
+		if (fresh.length === 0) return 0;
+		this.conversations = [...before, ...fresh];
+		if (await this.persistConversations()) return fresh.length;
+		this.conversations = before;
+		return null;
 	}
 
 	/** The pre-disk localStorage copy, if one is still there. */
