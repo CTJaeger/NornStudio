@@ -67,6 +67,7 @@ import { regenerateFrom } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
 import { filesToRewind } from '../rewind-files';
 import { markSaved, pendingWrites, type Saved, type StoredForm } from '../conversation-store';
+import { interruptedNote } from '../interrupted';
 import { clearInjected, injectedIndex, takeForSendNow, type QueuedMsg } from '../queue';
 import { droppedNames, freshNames } from '../attach-notice';
 import { stoppedStreams } from '../orphans';
@@ -2372,7 +2373,11 @@ class ChatStore {
 			const skipped = active.flatMap(placeholderNames);
 			const history: ChatMessage[] = active.map((m) => {
 				const atts = wireAttachments(m, provider, model);
-				return { role: m.role, content: m.content, ...(atts ? { attachments: atts } : {}) };
+				// A turn "Send now" stopped left no answer that says where it
+				// stood; the note does.
+				const note = m.sentOver ? interruptedNote(m) : '';
+				const content = note ? [m.content, note].filter(Boolean).join('\n\n') : m.content;
+				return { role: m.role, content, ...(atts ? { attachments: atts } : {}) };
 			});
 			// The calibration anchor counts attachment payload too, so it stays in
 			// the same units as the estimate (inContextChars).
