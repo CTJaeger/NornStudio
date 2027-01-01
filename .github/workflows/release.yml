@@ -136,3 +136,40 @@ jobs:
               --title "Norn Studio ${{ steps.ver.outputs.v }}" \
               --notes "Release ${{ steps.ver.outputs.v }} — Linux bundles, Windows installer and standalone app. See CHANGELOG.md."
           fi
+
+      # In-app updates (issue #117): sign the packages the updater can
+      # install and write the feed the app reads. The first release that
+      # ships this step still installs by hand everywhere — auto-update
+      # works from the release AFTER it, because the packages it replaces
+      # carry no updater yet.
+      #
+      # Ubuntu's minisign can't use our keys (SLH-DSA, minisign 2). The
+      # checksum was taken from a download whose signature by the author
+      # was checked.
+      - name: Install minisign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/minisign.tar.gz" https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          sudo install "$RUNNER_TEMP/minisign-linux/x86_64/minisign" /usr/local/bin/minisign
+
+      # The secret lives in this job only — the build jobs run npm, Cargo
+      # and third-party actions and never see it. Without it the step
+      # fails, so a release never ships an unsigned feed.
+      - name: Sign the update files and write latest.json
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: ./scripts/sign-update.sh release-assets "${{ steps.ver.outputs.v }}" "v${{ steps.ver.outputs.v }}"
+
+      - name: Attach the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.ver.outputs.v }}
+        run: gh release upload "$TAG" release-assets/latest.json --clobber
+
+      # A cheap guard: the address the app asks must answer with the file
+      # just uploaded.
+      - name: Check the feed answers
+        run: |
+          curl -fsSL "https://github.com/Test0rMaik/NornStudio/releases/download/v${{ steps.ver.outputs.v }}/latest.json" \
+            | jq -e --arg v "${{ steps.ver.outputs.v }}" '.version == $v' > /dev/null

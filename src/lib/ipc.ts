@@ -50,6 +50,33 @@ export function updateCheck(): Promise<UpdateInfo> {
 	return invoke<UpdateInfo>('update_check');
 }
 
+/** How this build can be updated (issue #117): in place, or notice only. */
+export type UpdateMode = 'installable' | 'notice_only';
+
+/** One progress report of the running download. */
+export interface UpdateProgress {
+	received: number;
+	/** 0 when unknown. */
+	total: number;
+}
+
+/** How this copy of the app can be updated. */
+export function updateMode(): Promise<UpdateMode> {
+	return invoke<UpdateMode>('update_mode');
+}
+
+/** Downloads, verifies and installs the newer release, then restarts.
+ *  Progress arrives on the `update://progress` named event; a failure is
+ *  one of the short codes the store turns into words. */
+export function updateInstall(): Promise<void> {
+	return invoke<void>('update_install');
+}
+
+/** Stops the running download. */
+export function updateCancel(): Promise<void> {
+	return invoke<void>('update_cancel');
+}
+
 /** Whether this build can hold commands to reading (confined mode). */
 export function commandConfineAvailable(): Promise<boolean> {
 	return invoke<boolean>('command_confine_available');

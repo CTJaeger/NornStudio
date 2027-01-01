@@ -927,7 +927,9 @@ wire guess vs post-turn server calibration) oscillating around every turn.
 - [ ] External module distribution: install from folder/git repo/registry, signature
       verification, module auto-update (extends the Phase 0 module contract)
 - [ ] Media-generation lab hooks (image/video model endpoints as providers)
-- [ ] Auto-update mechanism (Tauri updater)
+- [x] Auto-update mechanism (Tauri updater, 0.49.0): signed `latest.json`
+      feed from the release job; in-app install for AppImage/NSIS/MSI with
+      confirm + progress + cancel; notice-only for deb/rpm/pacman/DMG
 - [ ] Per-model context windows: the probe-cached window is provider-scoped,
       but Ollama's `/api/show` reports per-model values — a model-window map
       (schema + resolution + UI) would stop a smaller model's window applying

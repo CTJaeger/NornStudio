@@ -59,6 +59,7 @@ onMount(async () => {
 	void terminal.init();
 	void preview.init();
 	faults.init();
+	void update.init();
 	void update.checkAtStart();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup

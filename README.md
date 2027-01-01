@@ -129,6 +129,29 @@ npm run check && npm audit --audit-level=high
 - **`main`** only advances via controlled releases merged from `develop` —
   never with everyday commits. A release is a reviewed PR `develop` → `main`.
 
+### In-app updates (maintainers)
+
+The release job signs the packages the updater can install in place
+(AppImage, NSIS, MSI) with a minisign key and attaches a `latest.json`
+feed; the app offers them from the About page. Auto-update works from the
+release AFTER the one that ships this step — the packages it replaces carry
+no updater yet, so releases up to 0.49.0 keep the manual flow.
+
+- **Key:** `~/.config/norn-updater/norn-updater.key{,.pub}`, generated with
+  `minisign -G -W` (minisign 2 — SLH-DSA, no password). Do NOT use
+  `tauri signer generate`: its key format is unreadable by the minisign CLI
+  and its signatures are rejected. The public key is the base64 of the
+  `.pub` file in `tauri.conf.json` (`plugins.updater.pubkey`); `scripts/
+  sign-update.sh` reads it from there and verifies every signature with it
+  before the feed is written.
+- **Secret:** `UPDATE_SIGNING_KEY` = the file contents of the private key,
+  set as a repository secret. Only the release job sees it; the build jobs
+  never do. A release without the secret fails closed — no unsigned feed
+  ever ships.
+- **Backup:** keep the private key offline (password manager). Lost key =
+  no future in-app updates, only manual ones.
+- **Testing:** a debug build takes any feed address via `NORN_UPDATE_URL`.
+
 ## License
 
 MIT

@@ -29,7 +29,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // Remembers window size/position across sessions.
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        // In-app updates: the plugin fetches and verifies from Rust; the
+        // page only calls the custom commands in commands/update.rs.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::runner::ChatState::default())
+        .manage(commands::update::UpdaterState::default())
         .manage(commands::agents::AgentState::default())
         .manage(commands::watch::WatchState::default())
         .manage(commands::lifecycle::LifecycleState::default())
@@ -141,6 +145,9 @@ pub fn run() {
             commands::lifecycle::close_window_confirmed,
             commands::web::open_external_url,
             commands::update::update_check,
+            commands::update::update_mode,
+            commands::update::update_install,
+            commands::update::update_cancel,
             commands::web_search::search_config_get,
             commands::web_search::search_config_set,
             commands::web_search::search_service_test,

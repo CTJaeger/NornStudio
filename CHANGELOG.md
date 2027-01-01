@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2027-01-01
+
+### Added
+
+- The app updates itself. Settings → About offers a newer release with an
+  Install button: it asks before starting, shows the download progress and
+  can be cancelled. The download is checked against a signature made for
+  that exact version and file, so only the release the project published
+  can ever be installed. In place is possible for the AppImage and the
+  Windows installers; every other package (deb, rpm, pacman, macOS) gets
+  the notice and a link to the release page. Install waits while an answer
+  is running or an editor tab has unsaved changes. Releases up to 0.49.0
+  still install by hand — the in-app path starts with the next one.
+
 ## [0.48.0] - 2027-01-01
 
 ### Added

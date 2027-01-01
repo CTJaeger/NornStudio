@@ -8,6 +8,7 @@ import { t } from '../../i18n';
 import { appInfo, openExternalUrl, type AppInfo } from '../../ipc';
 import { settings } from '../../stores/settings.svelte';
 import { update } from '../../stores/update.svelte';
+import { progressLabel } from '../../installRules';
 import { allModules } from '../../modules/registry';
 import { moduleName } from './settingsSections';
 import SettingsSection from './SettingsSection.svelte';
@@ -36,6 +37,32 @@ const modules = $derived(allModules());
 			{#if update.info?.newer}
 				{@const found = update.info}
 				<span class="muted">{t('settings.updateAvailable').replace('{v}', () => found.latest)}</span>
+				{#if update.phase !== 'idle'}
+					<!-- Downloading, or restarting into the new version. -->
+					<span class="muted">
+						{update.phase === 'downloading' && update.progress
+							? progressLabel(update.progress)
+							: t('settings.updateRestarting')}
+					</span>
+					{#if update.phase === 'downloading'}
+						<button type="button" onclick={() => update.cancel()}>
+							{t('settings.updateCancel')}
+						</button>
+					{/if}
+				{:else if update.mode === 'installable'}
+					{@const blocked = update.blockedBy}
+					<button
+						type="button"
+						disabled={blocked !== null}
+						title={blocked !== null ? t(blocked) : undefined}
+						onclick={() => void update.install()}
+					>
+						{t('settings.updateInstall').replace('{v}', () => found.latest)}
+					</button>
+					{#if update.error}
+						<span class="muted error">{t(update.error)}</span>
+					{/if}
+				{/if}
 				<button type="button" onclick={() => void openExternalUrl(found.url)}>
 					{t('settings.updateOpen')}
 				</button>
@@ -72,5 +99,8 @@ const modules = $derived(allModules());
 	.muted {
 		font-size: 12px;
 		color: var(--fg-muted);
+	}
+	.error {
+		color: var(--fg-error);
 	}
 </style>
