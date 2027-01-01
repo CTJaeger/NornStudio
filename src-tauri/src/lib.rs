@@ -135,6 +135,7 @@ pub fn run() {
             commands::lifecycle::set_dirty_tabs,
             commands::lifecycle::close_window_confirmed,
             commands::web::open_external_url,
+            commands::update::update_check,
             commands::web_search::search_config_get,
             commands::web_search::search_config_set,
             commands::web_search::search_service_test,

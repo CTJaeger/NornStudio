@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- New version notice: Settings → About asks the release feed on a click and,
+  unless switched off there, once a day at start. Nothing is downloaded or
+  installed — a newer version shows with a link to its release page.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security
