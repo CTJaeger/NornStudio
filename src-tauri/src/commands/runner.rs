@@ -15,6 +15,7 @@ use tauri::Emitter;
 use tokio::sync::oneshot;
 
 use crate::commands::agents::{self, AgentState, AgentTask, TaskStatus, TaskTool};
+use crate::commands::confine;
 use crate::commands::exec;
 use crate::commands::file_tools;
 use crate::commands::keys;
@@ -696,6 +697,8 @@ struct ApprovalCtx {
     /// guard decide — safe reads and granted project work run, the rest ask;
     /// true (auto) runs everything the floor let through without a card.
     command_auto: bool,
+    /// Commands of this turn run confined: they read, they write nothing.
+    command_confined: bool,
     /// Registry + task so the parked card shows up in the follow view, and
     /// the app handle to push the snapshot with.
     app: tauri::AppHandle,
@@ -751,6 +754,9 @@ pub struct TurnRequest {
     /// safe reads and granted project work run, the rest ask; true (auto)
     /// runs every command the blocked floor let through without a card.
     pub command_auto: bool,
+    /// Confined commands: the cards are those of the manual mode, and the
+    /// operating system keeps every command from writing (confine module).
+    pub command_confined: bool,
     /// Task family for the follow view: "chat" or "review".
     pub kind: String,
     /// Human label: the model id for chat turns, the workflow name for reviews.
@@ -801,6 +807,7 @@ pub fn start_turn(
         exec_scope,
         auto_approve,
         command_auto,
+        command_confined,
         kind,
         label,
         report_finding,
@@ -1141,6 +1148,21 @@ pub fn start_turn(
             if plan_mode {
                 system_parts.push(PLAN_MODE_NOTE.to_string());
             }
+            // Without this a model reads each refused write as a fault to
+            // work around.
+            if command_confined && exec_tools.unwrap_or(false) {
+                let open = workspace_root
+                    .as_deref()
+                    .is_some_and(|root| confine::project_writable(std::path::Path::new(root)));
+                system_parts.push(
+                    if open {
+                        CONFINED_PROJECT_NOTE
+                    } else {
+                        CONFINED_NOTE
+                    }
+                    .to_string(),
+                );
+            }
             let system = if system_parts.is_empty() {
                 None
             } else {
@@ -1231,6 +1253,7 @@ pub fn start_turn(
                 approval_ids: approval_ids.clone(),
                 auto_approve,
                 command_auto,
+                command_confined,
                 app: app_for_task.clone(),
                 agents: agents.clone(),
                 task_id: channel_for_approval.clone(),
@@ -2285,6 +2308,14 @@ async fn await_approval(
                      to do and why.{hint}"
                 ));
             }
+            if ctx.command_confined {
+                // The operating system holds the command to the project (or
+                // to reading): what a card would ask about cannot happen.
+                // The floor above stays.
+                ctx.journal.decided("confined");
+                log::debug!("command ran without a card (confined): {target}");
+                return Ok(());
+            }
             if !command_auto && let Some(how) = command_guard::inline_code(&argv) {
                 ctx.journal.decided("blocked");
                 log::debug!("inline code refused in manual mode: {how}");
@@ -3051,7 +3082,13 @@ async fn run_command_approved(
             file_backups::keep(&base, &file)?;
         }
     }
-    exec::run_shown(&argv, cwd, exec::wants_background(arguments)).await
+    exec::run_shown(
+        &argv,
+        cwd,
+        exec::wants_background(arguments),
+        ctx.command_confined,
+    )
+    .await
 }
 
 /// Whether `path` lies in `own`, however it is spelled: judged by the deepest
@@ -3221,6 +3258,22 @@ fn is_absent(path: &std::path::Path) -> bool {
 fn new_file_free(path: &std::path::Path, root: &std::path::Path, rel: &str) -> bool {
     is_absent(path) && write_access::can_grant(root, rel)
 }
+
+/// What a turn with confined commands is told.
+const CONFINED_NOTE: &str = "Commands run confined in this chat: a command can read files and \
+     reach the network, but the operating system refuses it every write — no new file, no \
+     change, no build output, no install, anywhere. \"Access denied\" from a command is \
+     this rule, not a fault to work around. Change files with the file tools. When a step \
+     needs a command that writes (a build, a test run that writes, an install), say so and \
+     ask the user to switch the command mode; do not try other ways.";
+
+/// The same, where the user opened the project folder to confined commands.
+const CONFINED_PROJECT_NOTE: &str = "Commands run confined in this chat: a command can read \
+     files and reach the network, and it can create and change files inside the project \
+     folder — builds, tests and installs into the project work. The operating system refuses \
+     it every write outside the project folder. \"Access denied\" from a command is this \
+     rule, not a fault to work around: keep what a command writes inside the project, or say \
+     what needs to be written elsewhere and ask the user; do not try other ways.";
 
 /// What a turn in plan mode is told.
 const PLAN_MODE_NOTE: &str = "Plan mode is on: this turn plans, it does not do. Look at what      you need with the tools you have (reading, searching, the web), ask when a decision is      the user's, then answer with the plan: numbered steps, for each the files it touches,      and how the result will be checked. You cannot change a file or run a command in this      mode, so do not say you did. The user starts the work by leaving plan mode.";

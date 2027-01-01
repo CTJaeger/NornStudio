@@ -46,7 +46,10 @@ import {
 	type CheckpointInfo,
 	type RulesEnabled,
 	fsCreateFile,
-	writeTextFile
+	writeTextFile,
+	commandConfineAvailable,
+	commandConfineProject,
+	commandConfineProjectSet
 } from '../ipc';
 import { composer } from '../stores/composer.svelte';
 import { terminal } from '../stores/terminal.svelte';
@@ -711,6 +714,41 @@ async function sendEdit(): Promise<void> {
 	if (later > 0 && !window.confirm(t('chat.editConfirm').replace('{n}', () => String(later)))) return;
 	editing = null;
 	await chat.editAndResend(index, text);
+}
+
+/** Whether this system can hold commands to reading. */
+let confineAvailable = $state(false);
+void commandConfineAvailable()
+	.then((on) => (confineAvailable = on))
+	.catch(() => undefined);
+
+/** Whether confined commands can write in the open project folder: a mark
+ *  on the folder itself, so it is asked, not remembered. */
+let confineProject = $state(false);
+let confineProjectBusy = $state(false);
+$effect(() => {
+	const root = ui.workspacePath;
+	const shown = confineAvailable && chat.commandConfinedOn;
+	confineProject = false;
+	if (!root || !shown) return;
+	void commandConfineProject(root)
+		.then((on) => {
+			if (ui.workspacePath === root) confineProject = on;
+		})
+		.catch(() => undefined);
+});
+async function setConfineProject(on: boolean): Promise<void> {
+	const root = ui.workspacePath;
+	if (!root || confineProjectBusy) return;
+	if (on && !window.confirm(t('chat.confineProjectConfirm').replace('{path}', () => root))) return;
+	confineProjectBusy = true;
+	try {
+		confineProject = await commandConfineProjectSet(root, on);
+	} catch (err) {
+		ui.setStatus(String(err));
+	} finally {
+		confineProjectBusy = false;
+	}
 }
 
 /** Citation chips (Phase 1d): click opens the URL in the default browser
@@ -2425,15 +2463,36 @@ function newChat(): void {
 								<label for="command-mode">{t('chat.commandMode')}</label>
 								<select
 									id="command-mode"
-									value={chat.commandAutoOn ? 'auto' : 'manual'}
+									value={chat.commandAutoOn ? 'auto' : chat.commandConfinedOn ? 'confined' : 'manual'}
 									onchange={(e) =>
-										chat.setCommandAuto(e.currentTarget.value === 'auto')
+										chat.setCommandMode(e.currentTarget.value as 'manual' | 'auto' | 'confined')
 									}
 								>
 									<option value="manual">{t('chat.commandMode.manual')}</option>
 									<option value="auto">{t('chat.commandMode.auto')}</option>
+									<!-- Only where the operating system can hold a command
+									     to it. -->
+									{#if confineAvailable}
+										<option value="confined">{t('chat.commandMode.confined')}</option>
+									{/if}
 								</select>
 							</div>
+							<!-- A lasting mark on the project folder, so it is the
+							     user's click and a confirm, never a default. -->
+							{#if confineAvailable && chat.commandConfinedOn && ui.workspacePath}
+								<label class="rules-toggle">
+									<input
+										type="checkbox"
+										checked={confineProject}
+										disabled={confineProjectBusy}
+										onchange={(e) => {
+											const box = e.currentTarget;
+											void setConfineProject(box.checked).then(() => (box.checked = confineProject));
+										}}
+									/>
+									{t('chat.confineProject')}
+								</label>
+							{/if}
 							<!-- Approval mode: per-conversation opt-in that skips the
 							     write approval cards. Only meaningful with command
 							     tools on, so it hides with them. -->
