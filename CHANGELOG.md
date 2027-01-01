@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A project without `AGENTS.md` and `NORN.md` gets its rules from
+  `CLAUDE.md`, where it has one.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security
