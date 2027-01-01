@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A model server that cannot be reached is tried again for about two
+  minutes before the turn ends: a restart of the server or a short network
+  drop no longer costs the turn its work.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security
