@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A chat can be saved as a Markdown file ("⋯" menu of the chat): the
+  messages in order, each tool call as one line.
+
 ## [0.43.0] - 2027-01-01
 
 ### Added

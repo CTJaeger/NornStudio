@@ -44,7 +44,9 @@ import {
 	memoryPath,
 	type Attachment,
 	type CheckpointInfo,
-	type RulesEnabled
+	type RulesEnabled,
+	fsCreateFile,
+	writeTextFile
 } from '../ipc';
 import { composer } from '../stores/composer.svelte';
 import { terminal } from '../stores/terminal.svelte';
@@ -57,7 +59,8 @@ import {
 	sniffMime,
 	visionSupported
 } from '../attachments';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { conversationMarkdown, exportFileName } from '../chatExport';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import ProviderManager from './ProviderManager.svelte';
 import ImageThumb from '../components/ImageThumb.svelte';
@@ -666,6 +669,33 @@ const rightsOn = $derived(
 		settings.commandTools && chat.autoApproveOn && t('chat.autoApprove')
 	].filter((x): x is string => typeof x === 'string' && x !== '')
 );
+
+/** The active chat as a Markdown file, where the save dialog says. */
+async function saveAsMarkdown(): Promise<void> {
+	const conv = chat.active;
+	if (!conv) return;
+	const title = conv.title || t('chat.newChat');
+	const path = await save({
+		defaultPath: exportFileName(title),
+		filters: [{ name: 'Markdown', extensions: ['md'] }]
+	});
+	if (typeof path !== 'string') return;
+	const text = conversationMarkdown(title, conv.messages, {
+		user: t('chat.export.user'),
+		assistant: t('chat.export.assistant'),
+		summary: t('chat.export.summary'),
+		attachments: t('chat.export.attachments')
+	});
+	try {
+		// A new file has to exist before it is written; one the dialog
+		// already asked about is there.
+		await fsCreateFile(path).catch(() => undefined);
+		await writeTextFile(path, text, null);
+		ui.setStatus(t('chat.export.saved'));
+	} catch (err) {
+		ui.setStatus(String(err));
+	}
+}
 
 /** Citation chips (Phase 1d): click opens the URL in the default browser
  *  through the Rust guard (http/https only, no blocked ranges). The chip shows
@@ -1603,6 +1633,13 @@ function newChat(): void {
 								showMoreMenu = false;
 								toggleCheckpoints();
 							}}>{t('chat.checkpoints')}</button
+						>
+						<button
+							class="menu-item"
+							onclick={() => {
+								showMoreMenu = false;
+								void saveAsMarkdown();
+							}}>{t('chat.saveMarkdown')}</button
 						>
 					{/if}
 					<button
