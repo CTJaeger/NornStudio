@@ -37,6 +37,19 @@ export interface AppInfo {
 	version: string;
 }
 
+/** The newest release against this build. */
+export interface UpdateInfo {
+	current: string;
+	latest: string;
+	newer: boolean;
+	url: string;
+}
+
+/** Asks the project's release feed once; nothing is downloaded. */
+export function updateCheck(): Promise<UpdateInfo> {
+	return invoke<UpdateInfo>('update_check');
+}
+
 /** Lists one directory level; rejects invalid paths and >1000-entry dirs. */
 export function listDir(path: string): Promise<DirListing> {
 	return invoke<DirListing>('list_dir', { path });

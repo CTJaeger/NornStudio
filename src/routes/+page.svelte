@@ -34,6 +34,7 @@ import FilePanel from '../lib/components/FilePanel.svelte';
 import Icon from '../lib/components/Icon.svelte';
 import PreviewPanel from '../lib/components/PreviewPanel.svelte';
 import { faults } from '../lib/stores/faults.svelte';
+import { update } from '../lib/stores/update.svelte';
 import { sideFile } from '../lib/stores/sidefile.svelte';
 import TerminalPanel from '../lib/components/TerminalPanel.svelte';
 import ProjectRail from '../lib/components/ProjectRail.svelte';
@@ -57,6 +58,7 @@ onMount(async () => {
 	void terminal.init();
 	void preview.init();
 	faults.init();
+	void update.checkAtStart();
 	info = await appInfo();
 	// No skills scan here: ChatView's mount preload runs the same scan
 	// (pruning included) to fill the /name picker — a second scan at startup

@@ -38,6 +38,8 @@ interface PersistedSettings {
 	commandTools: boolean;
 	/** Tell the model the host names of the user's ssh config. */
 	sshTargets: boolean;
+	/** Ask the release feed once a day at start whether a newer version exists. */
+	updateCheck: boolean;
 	/** Faults of the previewed page go to the model on their own. Default on;
 	 *  the switch behind the preview's `!` sets the same value. */
 	faultsToModel: boolean;
@@ -85,6 +87,7 @@ function fallbackSettings(): PersistedSettings {
 		notifications: true,
 		commandTools: true,
 		sshTargets: true,
+		updateCheck: true,
 		faultsToModel: true,
 		chatTextSize: 'normal',
 		answerSymbols: true,
@@ -156,6 +159,7 @@ function load(): PersistedSettings {
 			commandTools:
 				typeof p.commandTools === 'boolean' ? p.commandTools : fallback.commandTools,
 			sshTargets: typeof p.sshTargets === 'boolean' ? p.sshTargets : fallback.sshTargets,
+			updateCheck: typeof p.updateCheck === 'boolean' ? p.updateCheck : fallback.updateCheck,
 			faultsToModel:
 				typeof p.faultsToModel === 'boolean' ? p.faultsToModel : fallback.faultsToModel,
 			chatTextSize: isChatTextSize(p.chatTextSize) ? p.chatTextSize : fallback.chatTextSize,
@@ -205,6 +209,7 @@ class SettingsStore {
 	webTools = $state<PersistedSettings['webTools']>(persisted.webTools);
 	commandTools = $state<PersistedSettings['commandTools']>(persisted.commandTools);
 	sshTargets = $state<PersistedSettings['sshTargets']>(persisted.sshTargets);
+	updateCheck = $state<PersistedSettings['updateCheck']>(persisted.updateCheck);
 	faultsToModel = $state<PersistedSettings['faultsToModel']>(persisted.faultsToModel);
 	chatTextSize = $state<PersistedSettings['chatTextSize']>(persisted.chatTextSize);
 	answerSymbols = $state<PersistedSettings['answerSymbols']>(persisted.answerSymbols);
@@ -310,6 +315,7 @@ class SettingsStore {
 			notifications: this.notifications,
 			commandTools: this.commandTools,
 			sshTargets: this.sshTargets,
+			updateCheck: this.updateCheck,
 			faultsToModel: this.faultsToModel,
 			chatTextSize: this.chatTextSize,
 			answerSymbols: this.answerSymbols,
@@ -375,6 +381,11 @@ class SettingsStore {
 
 	setSshTargets(on: boolean): void {
 		this.sshTargets = on;
+		this.persist();
+	}
+
+	setUpdateCheck(on: boolean): void {
+		this.updateCheck = on;
 		this.persist();
 	}
 

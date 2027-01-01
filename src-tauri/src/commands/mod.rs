@@ -37,6 +37,7 @@ pub mod ssh_targets;
 pub mod subscription;
 pub mod terminal;
 pub mod tools;
+pub mod update;
 pub mod watch;
 pub mod web;
 pub mod web_search;

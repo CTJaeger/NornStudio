@@ -5,12 +5,15 @@
  */
 import { onMount } from 'svelte';
 import { t } from '../../i18n';
-import { appInfo, type AppInfo } from '../../ipc';
+import { appInfo, openExternalUrl, type AppInfo } from '../../ipc';
+import { settings } from '../../stores/settings.svelte';
+import { update } from '../../stores/update.svelte';
 import { allModules } from '../../modules/registry';
 import { moduleName } from './settingsSections';
 import SettingsSection from './SettingsSection.svelte';
 import SettingGroup from './SettingGroup.svelte';
 import SettingRow from './SettingRow.svelte';
+import Toggle from './Toggle.svelte';
 
 let info = $state<AppInfo | null>(null);
 onMount(() => {
@@ -29,6 +32,31 @@ const modules = $derived(allModules());
 				<span class="muted">{info.name} {info.version}</span>
 			</SettingRow>
 		{/if}
+		<SettingRow label={t('settings.updateRow')}>
+			{#if update.info?.newer}
+				{@const found = update.info}
+				<span class="muted">{t('settings.updateAvailable').replace('{v}', () => found.latest)}</span>
+				<button type="button" onclick={() => void openExternalUrl(found.url)}>
+					{t('settings.updateOpen')}
+				</button>
+			{:else}
+				{#if update.info}
+					<span class="muted">{t('settings.updateNone')}</span>
+				{:else if update.failed}
+					<span class="muted">{t('settings.updateFailed')}</span>
+				{/if}
+				<button type="button" disabled={update.checking} onclick={() => void update.check()}>
+					{t('settings.updateCheckNow')}
+				</button>
+			{/if}
+		</SettingRow>
+		<SettingRow label={t('settings.updateAtStart')}>
+			<Toggle
+				checked={settings.updateCheck}
+				onchange={(v) => settings.setUpdateCheck(v)}
+				label={t('settings.updateAtStart')}
+			/>
+		</SettingRow>
 	</SettingGroup>
 
 	<SettingGroup label={t('settings.moduleVersions')}>

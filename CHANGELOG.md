@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and asks, and answers with a plan. "Carry out the plan" leaves the mode
   and starts the work.
 
+- New version notice: Settings → About asks the release feed on a click and,
+  unless switched off there, once a day at start. Nothing is downloaded or
+  installed — a newer version shows with a link to its release page.
+
 ### Security
 
 - `zbus` 5.19.2 → 5.19.3 and 6.11.1 → 6.12.0 (lock file only): clears the
