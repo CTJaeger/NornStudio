@@ -63,7 +63,7 @@ import {
 } from '../ipc';
 import { findSuggestion, stripSuggestion } from '../suggestion';
 import { calibrationTokens, noToolsFlag, turnEstimate } from '../turn-fidelity';
-import { regenerateFrom } from '../regenerate';
+import { canEditAt, regenerateFrom, turnsAfter } from '../regenerate';
 import { settledPlan, type PlanStep } from '../plan';
 import { freshChats } from '../backup';
 import { filesToRewind } from '../rewind-files';
@@ -2220,6 +2220,34 @@ class ChatStore {
 		const user = conv.messages[from];
 		conv.messages = conv.messages.slice(0, from);
 		await this.send(user.content, user.attachments ?? [], conv.id);
+	}
+
+	/** Whether the user message at `index` of the active conversation can
+	 *  be edited now. */
+	canEdit(index: number): boolean {
+		const conv = this.active;
+		return (
+			!!conv &&
+			!this.isBusy(conv.id) &&
+			!this.queued.some((q) => q.conversationId === conv.id) &&
+			canEditAt(conv.messages, index)
+		);
+	}
+
+	/** The turns of the user an edit at `index` drops besides its own. */
+	turnsAfter(index: number): number {
+		return this.active ? turnsAfter(this.active.messages, index) : 0;
+	}
+
+	/** Replaces the user message at `index` by `text` and sends it again;
+	 *  everything after it is dropped. What the dropped turns did to files
+	 *  stays as it is. */
+	async editAndResend(index: number, text: string): Promise<void> {
+		const conv = this.active;
+		if (!conv || !this.canEdit(index) || !text.trim()) return;
+		const attachments = conv.messages[index].attachments ?? [];
+		conv.messages = conv.messages.slice(0, index);
+		await this.send(text, attachments, conv.id);
 	}
 
 	async send(text: string, attachments: Attachment[] = [], convId?: string): Promise<boolean> {

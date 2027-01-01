@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat can be saved as a Markdown file ("⋯" menu of the chat): the
   messages in order, each tool call as one line.
 
+- An earlier message of yours can be edited and sent again ("Edit" beside
+  it): the chat continues from there, what came after it is dropped.
+
 ## [0.43.0] - 2027-01-01
 
 ### Added

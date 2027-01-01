@@ -30,3 +30,27 @@ export function regenerateFrom(messages: readonly Msg[]): number | null {
 	if (user.attachments?.some((a) => a.data === undefined)) return null;
 	return from;
 }
+
+/** Whether the user message at `index` can be edited and sent again: then
+ *  everything after it is dropped. A real user message of its own turn, with
+ *  no compaction at or after it (its summary stands for what came before and
+ *  would lose its place) and no attachment whose content is gone. */
+export function canEditAt(messages: readonly Msg[], index: number): boolean {
+	const user = messages[index];
+	if (!user || user.role !== 'user' || user.midTurn) return false;
+	if (user.attachments?.some((a) => a.data === undefined)) return false;
+	for (let i = index; i < messages.length; i++) {
+		const m = messages[i];
+		if (m.role === 'system' || m.compacted || m.superseded) return false;
+	}
+	return true;
+}
+
+/** How many later turns of the user an edit at `index` drops. */
+export function turnsAfter(messages: readonly Msg[], index: number): number {
+	let n = 0;
+	for (let i = index + 1; i < messages.length; i++) {
+		if (messages[i].role === 'user' && !messages[i].midTurn) n++;
+	}
+	return n;
+}
