@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `zbus` 5.19.2 → 5.19.3 and 6.11.1 → 6.12.0 (lock file only): clears the
+  advisory RUSTSEC-2026-0752 that `cargo audit` reports.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security
