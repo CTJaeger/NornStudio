@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The row of a generated picture names the model that drew it.
 
+### Fixed
+
+- `generate_image` without a named model no longer starts with a
+  checkpoint that draws nothing (segmentation, sound): it takes the model
+  that drew last on that server, and passes over one that failed and never
+  drew.
+
 ## [0.47.0] - 2027-01-01
 
 ### Added
