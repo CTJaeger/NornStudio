@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2027-01-01
+
 ### Added
 
 - A file of the project that an answer names in code style is a link: a
