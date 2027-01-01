@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileRef, fileRefKind, resolveFileRef } from './fileRefs.ts';
+import { fileRef, fileRefKind, projectImages, resolveFileRef } from './fileRefs.ts';
 
 test('a file name in code is told from other code', () => {
 	for (const name of ['.norn/mockups/mockup-a-klassisch.html', 'site/index.html', 'README.md', 'src\\lib\\a.ts', 'D:/p/x/a.css', './a/b.json']) {
@@ -26,4 +26,10 @@ test('a page, a picture and a text open differently', () => {
 	assert.equal(fileRefKind('a/b.HTML'), 'page');
 	assert.equal(fileRefKind('a.png'), 'image');
 	assert.equal(fileRefKind('a.rs'), 'text');
+});
+
+test('pictures named by a path inside the project are found', () => {
+	const text = 'Saved as `castle.png` (see ![x](img/a.jpg)), notes in `a.md`, also `castle.png`, `../b.png`, `D:/p/x/c.png`.';
+	assert.deepEqual(projectImages(text, 'D:/p/x'), ['D:/p/x/castle.png', 'D:/p/x/img/a.jpg']);
+	assert.deepEqual(projectImages(text, null), []);
 });

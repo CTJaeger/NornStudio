@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A file of the project that an answer names in code style is a link: a
   click opens a page in the preview, a picture in the viewer and anything
-  else in the editor.
+  else in the editor. A picture an answer names inside the project, or
+  that its turn wrote, shows under the answer; a page shows as a small
+  picture of itself (its own HTML in a frame that runs and loads nothing).
 
 ## [0.42.2] - 2026-12-31
 

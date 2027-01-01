@@ -30,6 +30,30 @@ export function resolveFileRef(ref: string, root: string | null): string | null 
 	return joinPath(root, ref.replace(/^\.[\\/]/, ''));
 }
 
+/** The pictures of the project an answer names by a path inside it — as
+ *  inline code or as a Markdown image — with their full paths. An answer
+ *  that says "saved as `castle.png`" shows the picture, as one that names
+ *  the whole path does. */
+export function projectImages(text: string, root: string | null): string[] {
+	return projectFiles(text, root, 'image');
+}
+
+/** The same for pages: `mockup-a.html`. */
+export function projectPages(text: string, root: string | null): string[] {
+	return projectFiles(text, root, 'page');
+}
+
+function projectFiles(text: string, root: string | null, kind: 'image' | 'page'): string[] {
+	const found: string[] = [];
+	for (const match of text.matchAll(/`([^`\n]+)`|!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+		const ref = fileRef(match[1] ?? match[2]);
+		if (ref === null || isAbsolutePath(ref) || fileRefKind(ref) !== kind) continue;
+		const path = resolveFileRef(ref, root);
+		if (path !== null && !found.includes(path)) found.push(path);
+	}
+	return found;
+}
+
 /** How a mentioned file opens. */
 export function fileRefKind(path: string): 'page' | 'image' | 'text' {
 	if (/\.html?$/i.test(path)) return 'page';
