@@ -658,6 +658,7 @@ const contextTitle = $derived.by(() => {
 });
 const rightsOn = $derived(
 	[
+		chat.planModeOn && t('chat.planMode'),
 		settings.webTools && chat.webToolsOn && t('chat.webTools'),
 		chat.activeWorkspace && chat.writeAccess && t('chat.writeAccess'),
 		settings.commandTools && chat.execToolsOn && t('chat.commandTools'),
@@ -1439,6 +1440,14 @@ function newChat(): void {
 	{/if}
 {/snippet}
 
+{#snippet planRun(msg: ChatMsg, index: number)}
+	{#if chat.planModeOn && msg.role === 'assistant' && !msg.failed && !chat.busy && index === (chat.active?.messages.length ?? 0) - 1}
+		<p class="failed muted">
+			<button class="resume" onclick={() => chat.runPlan()}>{t('chat.planRun')}</button>
+		</p>
+	{/if}
+{/snippet}
+
 {#snippet failure(msg: ChatMsg, index: number)}
 	{#if msg.failed}
 		<p
@@ -1759,6 +1768,7 @@ function newChat(): void {
 										</div>
 									{/if}
 									{@render failure(msg, i)}
+									{@render planRun(msg, i)}
 								</div>
 							{/if}
 							{@render changesLine(msg)}
@@ -1831,6 +1841,7 @@ function newChat(): void {
 								</div>
 							{/if}
 							{@render failure(msg, i)}
+							{@render planRun(msg, i)}
 						</div>
 						{/if}
 					</div>
@@ -2247,6 +2258,7 @@ function newChat(): void {
 					<button
 						class="rules-chip"
 						class:warn={(settings.commandTools && chat.autoApproveOn) || rulesTrouble}
+						class:plan={chat.planModeOn}
 						title={rightsOn.join(' · ')}
 						onclick={() => (showRightsMenu = !showRightsMenu)}
 					>
@@ -2254,6 +2266,16 @@ function newChat(): void {
 					</button>
 					{#if showRightsMenu}
 						<div class="rules-menu" role="menu">
+						<!-- Plan mode: the turn looks and asks, and answers with a
+						     plan. Above the rest, because it narrows all of it. -->
+						<label class="rules-toggle">
+							<input
+								type="checkbox"
+								checked={chat.planModeOn}
+								onchange={(e) => chat.setPlanMode(e.currentTarget.checked)}
+							/>
+							{t('chat.planMode')}
+						</label>
 						<!-- Web tools (Phase 1d): per-conversation toggle, default on.
 						     Hidden when the global Settings opt-out is active — the
 						     conversation toggle can only narrow, never re-enable. -->
@@ -3885,6 +3907,9 @@ function newChat(): void {
 	}
 	.rules-chip.warn {
 		color: var(--fg-warning, #b26a00);
+	}
+	.rules-chip.plan {
+		color: var(--accent);
 	}
 	.rules-menu {
 		position: absolute;

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plan mode (per chat, in the rights menu): the model only reads, searches
+  and asks, and answers with a plan. "Carry out the plan" leaves the mode
+  and starts the work.
+
 ## [0.42.2] - 2026-12-31
 
 ### Security

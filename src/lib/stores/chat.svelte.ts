@@ -287,6 +287,8 @@ export interface Conversation {
 	 *  command guard's safe verdicts run without a card; manual asks before
 	 *  every command. Also opt-in. */
 	commandAuto?: boolean;
+	/** Plan mode: turns only look and ask, and answer with a plan. */
+	planMode?: boolean;
 	/** Project folder this conversation belongs to (Phase 4a); absent =
 	 *  legacy/global chat. The send path runs turns against the
 	 *  conversation's workspace, and the Projects page counts these. */
@@ -1828,6 +1830,32 @@ class ChatStore {
 		const c = this.active;
 		return c ? c.autoApprove === true : this.newChatPrefs.autoApprove;
 	}
+	/** Plan mode picked before the chat has its first message. Not kept
+	 *  across starts: a new chat works unless the mode is picked for it. */
+	private planPending = $state(false);
+
+	get planModeOn(): boolean {
+		const c = this.active;
+		return c ? c.planMode === true : this.planPending;
+	}
+
+	/** Takes effect with the next message; a running turn ends as it began. */
+	setPlanMode(on: boolean): void {
+		const conv = this.active;
+		if (conv) {
+			conv.planMode = on || undefined;
+			void this.persistConversations();
+		} else {
+			this.planPending = on;
+		}
+	}
+
+	/** Leaves plan mode and has the plan carried out. */
+	runPlan(): void {
+		this.setPlanMode(false);
+		void this.send(t('chat.planRunPrompt'));
+	}
+
 	/** Command mode: absent means MANUAL (ask before every command), so this
 	 *  reads `=== true` like autoApproveOn. */
 	get commandAutoOn(): boolean {
@@ -1988,11 +2016,13 @@ class ChatStore {
 			execTools: this.newChatPrefs.execTools,
 			autoApprove: this.newChatPrefs.autoApprove,
 			commandAuto: this.newChatPrefs.commandAuto,
+			...(this.planPending ? { planMode: true } : {}),
 			// 4a: a chat created inside a project belongs to it — the send
 			// path runs its turns against this folder, not whatever happens
 			// to be open when the chat is reopened.
 			workspace: ui.workspacePath ?? undefined
 		};
+		this.planPending = false;
 		this.conversations = [conv, ...this.conversations];
 		this.chatTabs = [...this.chatTabs, conv.id];
 		this.activeId = conv.id;
@@ -2717,7 +2747,8 @@ class ChatStore {
 					// 2026-12-12).
 					settings.resolvedLanguage,
 					settings.answerSymbols,
-					settings.sshTargets
+					settings.sshTargets,
+					conv.planMode === true
 				);
 				// Stop may have landed while the invoke was in flight: the backend
 				// task is spawned by the time the invoke resolves, so a second

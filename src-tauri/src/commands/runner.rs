@@ -770,6 +770,10 @@ pub struct TurnRequest {
     pub answer_symbols: bool,
     /// Tell the model the host names of the user's ssh config.
     pub ssh_targets: bool,
+    /// Plan mode: the turn may look (read, search, web) and ask, nothing
+    /// else — no write, no command, no tool of an MCP server. It answers
+    /// with a plan the user starts by leaving the mode.
+    pub plan_mode: bool,
 }
 
 /// Starts one turn: books the governor slot, registers the follow-view task
@@ -804,7 +808,11 @@ pub fn start_turn(
         ui_language,
         answer_symbols,
         ssh_targets,
+        plan_mode,
     } = req;
+    // Nothing of the command surface exists in plan mode: not the tools, not
+    // the notes that speak of them.
+    let exec_tools = if plan_mode { Some(false) } else { exec_tools };
     // Kept for the memory injection further down: both are moved into the
     // task registration below.
     let exec_scope_for_mem = exec_scope.clone();
@@ -1129,6 +1137,9 @@ pub fn start_turn(
                      before the report."
                         .to_string(),
                 );
+            }
+            if plan_mode {
+                system_parts.push(PLAN_MODE_NOTE.to_string());
             }
             let system = if system_parts.is_empty() {
                 None
@@ -1482,6 +1493,9 @@ pub fn start_turn(
                 if file_tools_on && (generate_image_on || comfy_workflows_on) {
                     specs.push(save_generated_spec());
                 }
+                if plan_mode {
+                    specs.retain(|spec| plan_mode_allows(&spec.name));
+                }
                 let specs = (!specs.is_empty()).then_some(specs);
                 let round_estimate = estimate_history_tokens(&history, system.as_deref());
                 emit(ChatEvent::ContextSize {
@@ -1795,7 +1809,14 @@ pub fn start_turn(
                     // and could write outside any opened folder.
                     let mut change = None;
                     let mut shot = None;
-                    let result = if plan_call {
+                    let result = if plan_mode && !plan_mode_allows(&call.name) {
+                        // Not offered this turn; a call that comes anyway
+                        // must not reach the tool.
+                        Err(format!(
+                            "{} is not available in plan mode: describe the step in the plan instead",
+                            call.name
+                        ))
+                    } else if plan_call {
                         crate::commands::plan::parse(&call.arguments).map(|steps| {
                             let ack = crate::commands::plan::ack(&steps);
                             emit(ChatEvent::Plan { steps });
@@ -3199,6 +3220,61 @@ fn is_absent(path: &std::path::Path) -> bool {
 /// A write that creates a plain file in a project folder: no card needed.
 fn new_file_free(path: &std::path::Path, root: &std::path::Path, rel: &str) -> bool {
     is_absent(path) && write_access::can_grant(root, rel)
+}
+
+/// What a turn in plan mode is told.
+const PLAN_MODE_NOTE: &str = "Plan mode is on: this turn plans, it does not do. Look at what      you need with the tools you have (reading, searching, the web), ask when a decision is      the user's, then answer with the plan: numbered steps, for each the files it touches,      and how the result will be checked. You cannot change a file or run a command in this      mode, so do not say you did. The user starts the work by leaving plan mode.";
+
+/// The tools a turn in plan mode keeps: the ones that only look, the
+/// question to the user and the step list. Everything else — also every tool of an MCP server,
+/// whose effects nobody here knows — is neither offered nor run.
+fn plan_mode_allows(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_file"
+            | "list_dir"
+            | "search"
+            | "web_search"
+            | "web_fetch"
+            | "ask_user"
+            | "update_plan"
+    )
+}
+
+#[cfg(test)]
+mod plan_mode_tests {
+    use super::plan_mode_allows;
+
+    #[test]
+    fn plan_mode_keeps_the_tools_that_only_look() {
+        for tool in [
+            "read_file",
+            "list_dir",
+            "search",
+            "web_search",
+            "web_fetch",
+            "ask_user",
+            "update_plan",
+        ] {
+            assert!(plan_mode_allows(tool), "{tool}");
+        }
+        for tool in [
+            "write_file",
+            "edit_file",
+            "run_command",
+            "command_output",
+            "stop_command",
+            "preview_open",
+            "preview_act",
+            "memory_note",
+            "generate_image",
+            "save_attachment",
+            "mcp__server__anything",
+            "",
+        ] {
+            assert!(!plan_mode_allows(tool), "{tool}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -180,6 +180,7 @@ pub async fn chat_stream(
     ui_language: Option<String>,
     answer_symbols: Option<bool>,
     ssh_targets: Option<bool>,
+    plan_mode: Option<bool>,
 ) -> Result<(), String> {
     let agents = agents.inner().clone();
 
@@ -215,6 +216,7 @@ pub async fn chat_stream(
             ui_language,
             answer_symbols: answer_symbols.unwrap_or(true),
             ssh_targets: ssh_targets.unwrap_or(true),
+            plan_mode: plan_mode.unwrap_or(false),
         },
     )?;
     Ok(())
